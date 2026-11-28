@@ -750,6 +750,7 @@ add_custom_command(
     OUTPUT ${CMAKE_BINARY_DIR}/src/texislockd
     COMMENT "Copying texislockd"
     COMMAND cp "${PROJECT_BINARY_DIR}/extern/texis/apps/texislockd" ${CMAKE_BINARY_DIR}/src
+    DEPENDS "${PROJECT_BINARY_DIR}/extern/texis/apps/texislockd"
 )
 
 add_custom_target(texislockd-cp
