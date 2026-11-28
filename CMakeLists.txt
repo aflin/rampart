@@ -94,6 +94,14 @@ endif()
 
 #set(CMAKE_BUILD_TYPE Debug)
 
+# Clang (FreeBSD, macOS) warns on every K&R function definition in texis.
+# Test the positive form: Clang silently accepts unknown -Wno- options.
+include(CheckCCompilerFlag)
+check_c_compiler_flag(-Wdeprecated-non-prototype RP_HAVE_WDEPRECATED_NON_PROTOTYPE)
+if(RP_HAVE_WDEPRECATED_NON_PROTOTYPE)
+    add_compile_options($<$<COMPILE_LANGUAGE:C>:-Wno-deprecated-non-prototype>)
+endif()
+
 if (CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
 
     # -Wno-deprecated-non-prototype added in AppleClang 13+
