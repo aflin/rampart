@@ -709,6 +709,13 @@ function login(username, password, req) {
 
     lmdb.put(null, token, session);
 
+    var cookieName = conf.cookieName || "rp_session";
+
+    /* logging in over an existing session ends that session */
+    if (req && req.cookies && req.cookies[cookieName]) {
+        try { lmdb.del(null, req.cookies[cookieName]); } catch(e) {}
+    }
+
     /* onSessionCreated hook */
     if (hooks.onSessionCreated)
         hooks.onSessionCreated(user, session, req || {});
@@ -716,7 +723,6 @@ function login(username, password, req) {
     /* periodic cleanup of expired records */
     maybeCleanup();
 
-    var cookieName = conf.cookieName || "rp_session";
     var cookie = buildCookieString(cookieName, token, cookieFlags);
 
     return {
@@ -1236,6 +1242,7 @@ function registerHandler(req) {
     var html = '<h2>Create Account</h2>'
         + msgDiv(msg, isError, hasLink)
         + '<form method="POST" action="/apps/auth/register">'
+        + csrfField(req)
         + '<p>Username: <input type="text" name="username" required></p>'
         + '<p>Email: <input type="email" name="email" required></p>'
         + '<p>Name: <input type="text" name="name"></p>'
@@ -1302,6 +1309,7 @@ function resendVerificationHandler(req) {
     var html = '<h2>Resend Verification</h2>'
         + msgDiv(msg, isError)
         + '<form method="POST" action="/apps/auth/resend-verification">'
+        + csrfField(req)
         + '<p>Username or email: <input type="text" name="username" required></p>'
         + '<p><button type="submit">Resend</button></p>'
         + '</form>';
@@ -1332,6 +1340,7 @@ function requestResetHandler(req) {
     var html = '<h2>Reset Password</h2>'
         + msgDiv(msg, isError)
         + '<form method="POST" action="/apps/auth/request-reset">'
+        + csrfField(req)
         + '<p>Username: <input type="text" name="username" required></p>'
         + '<p><button type="submit">Send Reset Email</button></p>'
         + '</form>'
@@ -1357,6 +1366,7 @@ function loginHandler(req) {
             + '<h2>Login</h2>'
             + (msg ? msgDiv(msg, true, msg.indexOf('<a ') >= 0) : '')
             + '<form method="POST" action="/apps/auth/login">'
+            + csrfField(req)
             + '<input type="hidden" name="returnTo" value="' + sprintf("%H", safeReturnTo(returnTo)) + '">'
             + '<label for="username">Username</label>'
             + '<input type="text" name="username" id="username" required autofocus>'
@@ -1510,6 +1520,7 @@ function doResetHandler(req) {
     var html = '<h2>Reset Password</h2>'
         + msgDiv(msg, isError)
         + '<form method="POST" action="/apps/auth/do-reset">'
+        + csrfField(req)
         + '<input type="hidden" name="token" value="' + sprintf("%H", resetToken) + '">'
         + '<p>New Password: <input type="password" name="newPassword" required></p>'
         + '<p>Confirm: <input type="password" name="confirmPassword" required></p>'

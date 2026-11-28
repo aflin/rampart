@@ -57,6 +57,30 @@ v0.7.6
                             the old files.  sql.close() closes every
                             unused handle for the database, not one.
 
+    -rampart-langtools      Update llama.cpp (b12826).  Text embedding
+                            is faster; vectors change slightly, so
+                            re-embed stored vectors (image vectors
+                            especially).
+                            Fixed some progressive JPEGs failing to
+                            embed, and NaN CLIP image vectors on Metal.
+                            Fixed a crash when a llamacpp handle made in
+                            one thread was used after that thread exited.
+                            In a forked child, loads and SQL embed()
+                            that would crash on an inherited GPU now
+                            throw an error instead (also rampart-clip),
+                            and a forked CPU child no longer hangs
+                            embedding images.
+                            Macs with no Metal device now use the CPU.
+
+    -rampart-auth           A relative dbPath in authModConf is now
+                            relative to serverRoot, as in apps/auth.js;
+                            before, the session check read a different
+                            database, so req.userAuth was never set.
+                            Logging in, or resetting a password, while
+                            logged in as another user no longer fails
+                            with 403 Forbidden.  Logging in now ends the
+                            previous session.
+
     -rampart                Fixed a template literal at the very start of
                             a script or eval() string giving the wrong
                             value (without -t).

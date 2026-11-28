@@ -263,8 +263,20 @@ web_server/
     logs/                — access and error logs
 ```
 `apps/search.js` is served at `/apps/search.html` (or any extension) and
-`/apps/search/`; no route registration is needed.  Edited scripts are
-reloaded automatically.
+`/apps/search/`; no route registration is needed.
+
+**Scripts are hot-reloaded: do not restart the server after editing one.**
+Each request checks the script and the modules it `require()`s; a changed
+file is reloaded, and a new file in `apps/` is served at once.  Just save
+and request the URL again.  Restart (`rampart web_server_conf.js restart`)
+only after changing `web_server_conf.js` itself.
+- A reload runs the script again from the top, so values held in its
+  module-level variables are reset.
+- A script with an error, whether a syntax error or an exception while
+  it runs, answers **500** with a stack trace when `developerMode` is on,
+  and **404**, as if it were missing, when it is off.  Either way the
+  error is in `logs/error.log`; look there when a script that exists
+  returns 404.
 
 `start-mini-ide.sh` in the same directory starts a browser-based editor,
 terminal and searchable copy of this documentation.
@@ -392,9 +404,17 @@ var res = sql.exec("SELECT title FROM docs WHERE body LIKEP ?",
     ["search terms"], {maxRows: 20});
 ```
 `LIKEP` returns rows best match first.  **Do not add `ORDER BY $rank`**; it
-is slower and changes nothing.  `LIKEP` ranks the best `likepRows`
-candidates (100 by default), so it is for "the best results", not for
-counting every match.
+is slower and changes nothing.  `LIKEP` returns only the best `likepRows`
+rows (100 by default), however many match.  For the number of matching
+documents, add `includeCounts`:
+```javascript
+var res = sql.exec("SELECT title FROM docs WHERE body LIKEP ?",
+    ["search terms"], {maxRows: 20, includeCounts: true});
+res.countInfo.indexCount     // matching documents, e.g. 250 ("about 250 results")
+res.rows.length              // at most 20
+```
+Details: `rampart-sql.rst` *exec()*, under the `includeCounts` option and
+`countInfo`.
 
 ### Semantic and hybrid search
 Embedding runs inside the SQL engine.  Load a model on the connection, then
@@ -478,8 +498,11 @@ POST with `{post: {a: 1}}` (form) or `{post: jsonString, headers:
 7. **`eval()` runs in the global scope.**  It cannot read a function's local
    variables, and a `var` it declares becomes a global.  To pass a local
    value in, use `new Function("x", code)(value)`.
-8. **`DROP TABLE IF EXISTS` is a syntax error.**  `CREATE ... IF NOT EXISTS`
-   is supported.  A plain `DROP TABLE` of a missing table does not throw; it
+8. **`IF EXISTS` goes after the name when dropping:** `DROP TABLE docs IF
+   EXISTS` and `DROP INDEX docs_x IF EXISTS`.  The usual order (`DROP TABLE
+   IF EXISTS docs`) is a syntax error.  When creating it goes before the
+   name: `CREATE TABLE IF NOT EXISTS docs (...)`, `CREATE INDEX IF NOT
+   EXISTS ...`.  A plain `DROP TABLE` of a missing table does not throw; it
    only sets `sql.errMsg`.
 9. **`rampart.event.on()` callbacks receive `(uservar, triggerval)`.**  The
    value passed to `trigger()` is the second argument.

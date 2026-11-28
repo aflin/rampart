@@ -10402,27 +10402,41 @@ duk_ret_t duk_server_start(duk_context *ctx)
                             || strncmp(db_base, ":zip:", 5) == 0)
                             db_base = RP_script_path;
 
-                        if (duk_get_prop_string(ctx, -2, "dbPath"))
+                        /* a relative dbPath is relative to serverRoot, as in
+                           apps/auth.js; only the default lives in dataRoot. */
                         {
-                            const char *dbrel = duk_get_string(ctx, -1);
-                            if (dbrel && dbrel[0] != '/')
+                            const char *srv_base = NULL;
+                            if (duk_rp_GPS_icase(ctx, ob_idx, "serverRoot")
+                                && duk_is_string(ctx, -1))
+                                srv_base = duk_get_string(ctx, -1);
+                            if (!srv_base || !*srv_base
+                                || strncmp(srv_base, ":zip:", 5) == 0)
+                                srv_base = RP_script_path;
+                            /* stack: [ ... config dataRoot serverRoot ] */
+
+                            if (duk_get_prop_string(ctx, -3, "dbPath"))
                             {
-                                char resolved[PATH_MAX];
-                                snprintf(resolved, PATH_MAX, "%s/%s", db_base, dbrel);
-                                duk_pop(ctx);
-                                duk_push_string(ctx, resolved);
-                                duk_put_prop_string(ctx, -3, "dbPath");
+                                const char *dbrel = duk_get_string(ctx, -1);
+                                if (dbrel && dbrel[0] != '/')
+                                {
+                                    char resolved[PATH_MAX];
+                                    snprintf(resolved, PATH_MAX, "%s/%s", srv_base, dbrel);
+                                    duk_pop(ctx);
+                                    duk_push_string(ctx, resolved);
+                                    duk_put_prop_string(ctx, -4, "dbPath");
+                                }
+                                else
+                                    duk_pop(ctx);
                             }
                             else
+                            {
                                 duk_pop(ctx);
-                        }
-                        else
-                        {
-                            duk_pop(ctx);
-                            char resolved[PATH_MAX];
-                            snprintf(resolved, PATH_MAX, "%s/auth", db_base);
-                            duk_push_string(ctx, resolved);
-                            duk_put_prop_string(ctx, -3, "dbPath");
+                                char resolved[PATH_MAX];
+                                snprintf(resolved, PATH_MAX, "%s/auth", db_base);
+                                duk_push_string(ctx, resolved);
+                                duk_put_prop_string(ctx, -4, "dbPath");
+                            }
+                            duk_pop(ctx); /* pop serverRoot or undefined */
                         }
                         duk_pop(ctx); /* pop dataRoot or undefined */
                     }
