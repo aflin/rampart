@@ -8,7 +8,7 @@
   
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   
-  <title>Server Functions &mdash; Rampart 0.7.6 documentation</title>
+  <title>Server Functions &mdash; Rampart 0.7.7 documentation</title>
   
 
   
@@ -37,7 +37,7 @@
         <link rel="index" title="Index"
               href="genindex.html"/>
         <link rel="search" title="Search" href="search.html"/>
-    <link rel="top" title="Rampart 0.7.6 documentation" href="index.html"/>
+    <link rel="top" title="Rampart 0.7.7 documentation" href="index.html"/>
         <link rel="up" title="The rampart-sql module" href="sqltoc.html"/>
         <link rel="next" title="Server Properties" href="sql-set.html"/>
         <link rel="prev" title="Preface" href="rampart-sql.html"/> 
@@ -93,6 +93,7 @@
 <li class="toctree-l2"><a class="reference internal" href="rampart-sql.html">Preface</a></li>
 <li class="toctree-l2"><a class="reference internal" href="rampart-sql.html#loading-the-javascript-module">Loading the Javascript Module</a></li>
 <li class="toctree-l2"><a class="reference internal" href="rampart-sql.html#database-functions">Database Functions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="rampart-sql.html#replacing-a-database-or-its-files">Replacing a Database or its Files</a></li>
 <li class="toctree-l2"><a class="reference internal" href="rampart-sql.html#column-data-types">Column Data Types</a></li>
 <li class="toctree-l2"><a class="reference internal" href="rampart-sql.html#database-indexing">Database Indexing</a></li>
 <li class="toctree-l2"><a class="reference internal" href="rampart-sql.html#vector-search">Vector Search</a></li>
@@ -1387,8 +1388,8 @@ terms are visible. Also take care with URLs to try to show the
 start and end.</p>
 </li>
 <li><p class="first"><code class="docutils literal notranslate"><span class="pre">querysingleoffset</span></code> (4) -
-Like <code class="docutils literal notranslate"><span class="pre">querysingle</span></code>, but the abstract is prefixed with <code class="docutils literal notranslate"><span class="pre">&#64;start:</span> <span class="pre">``</span>
-<span class="pre">—</span> <span class="pre">the</span> <span class="pre">**byte**</span> <span class="pre">offset</span> <span class="pre">in</span> <span class="pre">``text</span></code> at which the abstract begins,
+Like <code class="docutils literal notranslate"><span class="pre">querysingle</span></code>, but the abstract is prefixed with <code class="docutils literal notranslate"><span class="pre">&#64;start:</span></code>
+and a space — the <strong>byte</strong> offset in <code class="docutils literal notranslate"><span class="pre">text</span></code> at which the abstract begins,
 e.g. <code class="docutils literal notranslate"><span class="pre">&#64;980:</span> <span class="pre">housekeeping</span> <span class="pre">data</span> <span class="pre">downlink…</span></code>.  Intended for making a
 search result clickable: the offset locates the passage in the
 original document.</p>
@@ -1399,7 +1400,7 @@ and no length would let a caller reproduce it by slicing.  When
 exact spans are needed, use
 <a class="reference internal" href="#excerpt"><span class="std std-ref">excerpt()</span></a>’s <code class="docutils literal notranslate"><span class="pre">offsets=1</span></code>
 option, whose passages are copied verbatim and carry
-<a href="#id1"><span class="problematic" id="id2">``</span></a>&#64;start+length: <a href="#id3"><span class="problematic" id="id4">``</span></a>.</p>
+<code class="docutils literal notranslate"><span class="pre">&#64;start+length:</span></code>.</p>
 <p>Works with the 5th (vector column) argument as well, where the
 offset names the start of the best-chunk snippet.</p>
 </li>
@@ -1507,9 +1508,9 @@ the signal that the document has no relevant chunk.  Guaranteed
 picks (<code class="docutils literal notranslate"><span class="pre">kw_hit</span></code>, <code class="docutils literal notranslate"><span class="pre">lead</span></code>) are exempt from the floor.</p>
 </li>
 <li><p class="first"><code class="docutils literal notranslate"><span class="pre">offsets</span></code> (default 0) — with <code class="docutils literal notranslate"><span class="pre">offsets=1</span></code>, each passage is
-prefixed with its location in the document as <code class="docutils literal notranslate"><span class="pre">&#64;start+length:</span> <span class="pre">``,</span>
-<span class="pre">e.g.</span> <span class="pre">``&#64;931+230:</span> <span class="pre">``.</span>&#160; <span class="pre">Both</span> <span class="pre">numbers</span> <span class="pre">are</span> <span class="pre">**byte**</span> <span class="pre">offsets</span> <span class="pre">into</span>
-<span class="pre">``text</span></code>, measured after the whitespace trim, so they name exactly
+prefixed with its location in the document as <code class="docutils literal notranslate"><span class="pre">&#64;start+length:</span></code>
+and a space, e.g. <code class="docutils literal notranslate"><span class="pre">&#64;931+230:</span></code>.  Both numbers are <strong>byte</strong> offsets into
+<code class="docutils literal notranslate"><span class="pre">text</span></code>, measured after the whitespace trim, so they name exactly
 the bytes that follow the prefix — <code class="docutils literal notranslate"><span class="pre">substr(Doc,</span> <span class="pre">start,</span> <span class="pre">length)</span></code>
 reproduces the passage.  Note this is a byte count, not a character
 count: a passage of 504 bytes is 464 characters if it contains
@@ -2909,7 +2910,7 @@ booleans as <span class="green">Booleans</span>, etc.).</p>
     <script type="text/javascript">
         var DOCUMENTATION_OPTIONS = {
             URL_ROOT:'./',
-            VERSION:'0.7.6',
+            VERSION:'0.7.7',
             COLLAPSE_INDEX:false,
             FILE_SUFFIX:'.html',
             HAS_SOURCE:  true,

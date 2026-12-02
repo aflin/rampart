@@ -38,6 +38,10 @@ v0.7.7
                             object passed directly to a call are not.
     -rampart-curl           Fixed postJSON with an Array throwing "object
                             required".
+    -rampart                New rampart.utils.checkProc() checks for or
+                            lists running processes without calling ps.
+                            The index updater and webserver no longer rely
+                            on "ps -p", which busybox (Alpine) lacks.
 
 v0.7.6
     -rampart-sql            Fixed fulltext searches returning some rows

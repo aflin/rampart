@@ -6356,6 +6356,479 @@ duk_ret_t duk_rp_kill(duk_context *ctx)
     return 1;
 }
 
+/* ------------------------------------------------------------------
+   checkProc(): read the process table directly (/proc on Linux, sysctl
+   on macOS and the BSDs), so it works without ps, which varies (busybox
+   has no -p) or may be missing.
+   ------------------------------------------------------------------ */
+
+typedef struct {
+    pid_t pid;
+    pid_t ppid;
+    uid_t uid;              /* effective */
+    char  comm[64];         /* kernel's process name, may be truncated */
+    char *argv0;            /* first argument, or NULL if unreadable */
+    char *cmd;              /* arguments joined by spaces, or NULL */
+} rp_procinfo;
+
+/* return nonzero to stop iterating */
+typedef int (*rp_proc_cb)(rp_procinfo *pi, void *arg);
+
+#define RP_PROC_MAXARGS (256*1024)
+
+/* args: argv strings separated by NULs, `len' bytes.  Fills argv0 and cmd. */
+static void rp_proc_setargs(rp_procinfo *pi, const char *args, size_t len)
+{
+    size_t i;
+
+    while (len && args[len-1] == '\0')
+        len--;
+    if (!len)
+        return;
+    pi->argv0 = strdup(args);
+    pi->cmd = malloc(len + 1);
+    if (!pi->cmd)
+        return;
+    for (i = 0; i < len; i++)
+        pi->cmd[i] = args[i] ? args[i] : ' ';
+    pi->cmd[len] = '\0';
+}
+
+static void rp_proc_free(rp_procinfo *pi)
+{
+    free(pi->argv0);
+    free(pi->cmd);
+    pi->argv0 = pi->cmd = NULL;
+}
+
+#if defined(__linux__)
+
+/* read a /proc file, which reports size 0, into a malloced nul-terminated buffer */
+static char *rp_proc_readfile(const char *path, size_t max, size_t *lenp)
+{
+    int fd = open(path, O_RDONLY);
+    size_t len = 0, cap = 4096;
+    ssize_t r;
+    char *buf;
+
+    if (fd < 0)
+        return NULL;
+    buf = malloc(cap + 1);
+    while (buf)
+    {
+        if (len == cap)
+        {
+            char *nb;
+            if (cap >= max)
+                break;
+            cap *= 2;
+            if (!(nb = realloc(buf, cap + 1)))
+            {
+                free(buf);
+                buf = NULL;
+                break;
+            }
+            buf = nb;
+        }
+        r = read(fd, buf + len, cap - len);
+        if (r <= 0)
+            break;
+        len += (size_t)r;
+    }
+    close(fd);
+    if (buf)
+        buf[len] = '\0';
+    if (lenp)
+        *lenp = len;
+    return buf;
+}
+
+/* fills `pi' for one pid; returns 0 if gone or a zombie */
+static int rp_proc_get(pid_t pid, rp_procinfo *pi)
+{
+    char path[64], *buf, *p, *e, state = 0;
+    size_t len;
+    unsigned int ruid, euid;
+    long ppid = 0;
+
+    memset(pi, 0, sizeof(*pi));
+    pi->pid = pid;
+
+    snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+    if (!(buf = rp_proc_readfile(path, 4096, NULL)))
+        return 0;
+    /* "pid (comm) S ppid ..." -- comm may itself hold ") " */
+    p = strchr(buf, '(');
+    e = strrchr(buf, ')');
+    if (!p || !e || e < p || sscanf(e + 1, " %c %ld", &state, &ppid) != 2 || state == 'Z' || state == 'X')
+    {
+        free(buf);
+        return 0;
+    }
+    len = (size_t)(e - p - 1);
+    if (len >= sizeof(pi->comm))
+        len = sizeof(pi->comm) - 1;
+    memcpy(pi->comm, p + 1, len);
+    pi->ppid = (pid_t)ppid;
+    free(buf);
+
+    snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
+    if (!(buf = rp_proc_readfile(path, 65536, NULL)))
+        return 0;
+    if (!(p = strstr(buf, "\nUid:")) || sscanf(p + 5, "%u %u", &ruid, &euid) != 2)
+    {
+        free(buf);
+        return 0;
+    }
+    pi->uid = (uid_t)euid;
+    free(buf);
+
+    snprintf(path, sizeof(path), "/proc/%d/cmdline", (int)pid);
+    if ((buf = rp_proc_readfile(path, RP_PROC_MAXARGS, &len)))
+    {
+        rp_proc_setargs(pi, buf, len);
+        free(buf);
+    }
+    return 1;
+}
+
+static int rp_proc_foreach(rp_proc_cb cb, void *arg)
+{
+    DIR *d = opendir("/proc");
+    struct dirent *de;
+    rp_procinfo pi;
+    int stop = 0;
+
+    if (!d)
+        return -1;
+    while (!stop && (de = readdir(d)))
+    {
+        char *end;
+        long pid = strtol(de->d_name, &end, 10);
+
+        if (*end || pid <= 0)
+            continue;
+        if (rp_proc_get((pid_t)pid, &pi))
+        {
+            stop = cb(&pi, arg);
+            rp_proc_free(&pi);
+        }
+    }
+    closedir(d);
+    return 0;
+}
+
+#elif defined(__APPLE__) || defined(__FreeBSD__)
+
+#ifdef __FreeBSD__
+#include <sys/user.h>
+#define RP_KP_PID(k)    ((k)->ki_pid)
+#define RP_KP_PPID(k)   ((k)->ki_ppid)
+#define RP_KP_UID(k)    ((k)->ki_uid)
+#define RP_KP_COMM(k)   ((k)->ki_comm)
+#define RP_KP_ZOMBIE(k) ((k)->ki_stat == SZOMB)
+#define RP_KP_ALL       KERN_PROC_PROC
+#else
+#define RP_KP_PID(k)    ((k)->kp_proc.p_pid)
+#define RP_KP_PPID(k)   ((k)->kp_eproc.e_ppid)
+#define RP_KP_UID(k)    ((k)->kp_eproc.e_ucred.cr_uid)
+#define RP_KP_COMM(k)   ((k)->kp_proc.p_comm)
+#define RP_KP_ZOMBIE(k) ((k)->kp_proc.p_stat == SZOMB)
+#define RP_KP_ALL       KERN_PROC_ALL
+#endif
+
+/* arguments of another user's process may be unreadable: argv0/cmd stay NULL */
+static void rp_proc_getargs(rp_procinfo *pi)
+{
+#ifdef __FreeBSD__
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ARGS, (int)pi->pid };
+    size_t len = RP_PROC_MAXARGS;
+    char *buf = malloc(len);
+
+    if (buf && sysctl(mib, 4, buf, &len, NULL, 0) == 0)
+        rp_proc_setargs(pi, buf, len);
+    free(buf);
+#else
+    /* KERN_PROCARGS2: int argc, exec path, NUL padding, then argc strings */
+    int mib[3] = { CTL_KERN, KERN_PROCARGS2, (int)pi->pid }, argc;
+    size_t len = RP_PROC_MAXARGS;
+    char *buf = malloc(len), *p, *end, *start;
+
+    if (buf && sysctl(mib, 3, buf, &len, NULL, 0) == 0 && len > sizeof(int))
+    {
+        memcpy(&argc, buf, sizeof(int));
+        end = buf + len;
+        p = buf + sizeof(int);
+        while (p < end && *p)           /* exec path */
+            p++;
+        while (p < end && !*p)          /* padding */
+            p++;
+        start = p;
+        while (p < end && argc > 0)
+        {
+            if (!*p)
+                argc--;
+            p++;
+        }
+        if (p > start)
+            rp_proc_setargs(pi, start, (size_t)(p - start));
+    }
+    free(buf);
+#endif
+}
+
+static int rp_proc_fromkp(struct kinfo_proc *kp, rp_procinfo *pi)
+{
+    memset(pi, 0, sizeof(*pi));
+    if (RP_KP_ZOMBIE(kp))
+        return 0;
+    pi->pid = RP_KP_PID(kp);
+    pi->ppid = RP_KP_PPID(kp);
+    pi->uid = RP_KP_UID(kp);
+    snprintf(pi->comm, sizeof(pi->comm), "%s", RP_KP_COMM(kp));
+    rp_proc_getargs(pi);
+    return 1;
+}
+
+static int rp_proc_get(pid_t pid, rp_procinfo *pi)
+{
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid };
+    struct kinfo_proc kp;
+    size_t len = sizeof(kp);
+
+    memset(pi, 0, sizeof(*pi));
+    if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0 || len < sizeof(kp) || RP_KP_PID(&kp) != pid)
+        return 0;
+    return rp_proc_fromkp(&kp, pi);
+}
+
+static int rp_proc_foreach(rp_proc_cb cb, void *arg)
+{
+    int mib[4] = { CTL_KERN, KERN_PROC, RP_KP_ALL, 0 }, tries;
+    struct kinfo_proc *kps = NULL;
+    size_t len = 0, i, n;
+    rp_procinfo pi;
+
+    /* the table can grow between the size query and the read */
+    for (tries = 0; tries < 5; tries++)
+    {
+        if (sysctl(mib, 3 + (RP_KP_ALL != KERN_PROC_ALL), NULL, &len, NULL, 0) != 0)
+            return -1;
+        len += len / 4;
+        free(kps);
+        if (!(kps = malloc(len)))
+            return -1;
+        if (sysctl(mib, 3 + (RP_KP_ALL != KERN_PROC_ALL), kps, &len, NULL, 0) == 0)
+            break;
+        if (errno != ENOMEM)
+        {
+            free(kps);
+            return -1;
+        }
+    }
+    n = len / sizeof(struct kinfo_proc);
+    for (i = 0; i < n; i++)
+    {
+        if (rp_proc_fromkp(&kps[i], &pi))
+        {
+            int stop = cb(&pi, arg);
+            rp_proc_free(&pi);
+            if (stop)
+                break;
+        }
+    }
+    free(kps);
+    return 0;
+}
+
+#else
+#define RP_PROC_UNSUPPORTED 1
+#endif
+
+typedef struct {
+    duk_context *ctx;
+    duk_idx_t    name_idx;  /* string, RegExp, or undefined/null for any */
+    int          is_regex;
+    int          sameuser;
+    uid_t        myuid;
+    pid_t        mypid;
+    duk_uarridx_t n;        /* entries pushed to the result array */
+} rp_proc_match;
+
+/* program name: the kernel's name (possibly truncated) or argv[0]'s basename */
+static int rp_proc_name_matches(rp_procinfo *pi, const char *name)
+{
+    size_t clen = strlen(pi->comm);
+
+    if (!strcmp(pi->comm, name))
+        return 1;
+    /* truncated kernel names: 15 chars on Linux, 16 on macOS, 19 on FreeBSD */
+    if (clen >= 15 && !strncmp(pi->comm, name, clen))
+        return 1;
+    if (pi->argv0)
+    {
+        const char *b = strrchr(pi->argv0, '/');
+        if (!strcmp(b ? b + 1 : pi->argv0, name))
+            return 1;
+    }
+    return 0;
+}
+
+static int rp_proc_matches(rp_proc_match *m, rp_procinfo *pi)
+{
+    duk_context *ctx = m->ctx;
+    int ret;
+
+    if (m->sameuser && pi->uid != m->myuid)
+        return 0;
+    if (duk_is_null_or_undefined(ctx, m->name_idx))
+        return 1;
+    if (!m->is_regex)
+        return rp_proc_name_matches(pi, duk_get_string(ctx, m->name_idx));
+
+    /* RegExp: tested against the whole command line; reset lastIndex for /g */
+    duk_push_int(ctx, 0);
+    duk_put_prop_string(ctx, m->name_idx, "lastIndex");
+    duk_push_string(ctx, "test");
+    duk_push_string(ctx, pi->cmd ? pi->cmd : pi->comm);
+    duk_call_prop(ctx, m->name_idx, 1);
+    ret = duk_to_boolean(ctx, -1);
+    duk_pop(ctx);
+    return ret;
+}
+
+static void rp_proc_push(duk_context *ctx, rp_procinfo *pi)
+{
+    duk_push_object(ctx);
+    duk_push_int(ctx, (duk_int_t)pi->pid);
+    duk_put_prop_string(ctx, -2, "pid");
+    duk_push_int(ctx, (duk_int_t)pi->ppid);
+    duk_put_prop_string(ctx, -2, "ppid");
+    duk_push_number(ctx, (double)pi->uid);
+    duk_put_prop_string(ctx, -2, "uid");
+    duk_push_string(ctx, pi->comm);
+    duk_put_prop_string(ctx, -2, "name");
+    duk_push_string(ctx, pi->cmd ? pi->cmd : "");
+    duk_put_prop_string(ctx, -2, "command");
+}
+
+static int rp_proc_list_cb(rp_procinfo *pi, void *arg)
+{
+    rp_proc_match *m = (rp_proc_match *)arg;
+
+    if (pi->pid != m->mypid && rp_proc_matches(m, pi))
+    {
+        rp_proc_push(m->ctx, pi);
+        duk_put_prop_index(m->ctx, -2, m->n++);
+    }
+    return 0;
+}
+
+/**
+ * rampart.utils.checkProc(name[, pid[, sameUser]])
+ * rampart.utils.checkProc({name:, pid:, sameUser:})
+ *
+ * name: string (program name), RegExp (tested on the command line),
+ *       or null/undefined for any process.
+ * With pid: true if that process is running and matches, else false.
+ * Without: an array of {pid, ppid, uid, name, command}, excluding this process.
+ * sameUser (default false): only processes running as this user.
+ */
+duk_ret_t duk_rp_checkproc(duk_context *ctx)
+{
+    rp_proc_match m;
+    duk_idx_t name_idx, pid_idx, su_idx;
+    pid_t pid = 0;
+    int arg0_is_regex = 0;
+
+    if (duk_get_top(ctx) > 3)
+        duk_set_top(ctx, 3);
+    if (duk_is_object(ctx, 0))
+    {
+        duk_get_global_string(ctx, "RegExp");
+        arg0_is_regex = duk_instanceof(ctx, 0, -1);
+        duk_pop(ctx);
+    }
+
+    if (duk_is_object(ctx, 0) && !duk_is_function(ctx, 0) && !duk_is_array(ctx, 0) && !arg0_is_regex)
+    {
+        duk_get_prop_string(ctx, 0, "name");
+        name_idx = duk_get_top_index(ctx);
+        duk_get_prop_string(ctx, 0, "pid");
+        pid_idx = duk_get_top_index(ctx);
+        duk_get_prop_string(ctx, 0, "sameUser");
+        su_idx = duk_get_top_index(ctx);
+    }
+    else
+    {
+        duk_set_top(ctx, 3);
+        name_idx = 0;
+        pid_idx = 1;
+        su_idx = 2;
+    }
+
+    memset(&m, 0, sizeof(m));
+    m.ctx = ctx;
+    m.name_idx = name_idx;
+    m.myuid = geteuid();
+    m.mypid = getpid();
+
+    if (!duk_is_null_or_undefined(ctx, name_idx))
+    {
+        if (duk_is_string(ctx, name_idx))
+        {
+            if (!*duk_get_string(ctx, name_idx))
+                RP_THROW(ctx, "rampart.utils.checkProc - name must not be empty");
+        }
+        else
+        {
+            duk_get_global_string(ctx, "RegExp");
+            if (!duk_instanceof(ctx, name_idx, -1))
+                RP_THROW(ctx, "rampart.utils.checkProc - name must be a String, a RegExp or null");
+            duk_pop(ctx);
+            m.is_regex = 1;
+        }
+    }
+
+    if (!duk_is_null_or_undefined(ctx, pid_idx))
+    {
+        double d;
+
+        if (!duk_is_number(ctx, pid_idx))
+            RP_THROW(ctx, "rampart.utils.checkProc - pid must be a positive integer");
+        d = duk_get_number(ctx, pid_idx);
+        if (d < 1 || d != (double)(pid_t)d)
+            RP_THROW(ctx, "rampart.utils.checkProc - pid must be a positive integer");
+        pid = (pid_t)d;
+    }
+
+    if (!duk_is_null_or_undefined(ctx, su_idx))
+        m.sameuser = REQUIRE_BOOL(ctx, su_idx, "rampart.utils.checkProc - sameUser must be a Boolean");
+
+#ifdef RP_PROC_UNSUPPORTED
+    RP_THROW(ctx, "rampart.utils.checkProc - not supported on this platform");
+#else
+    if (pid)
+    {
+        rp_procinfo pi;
+        int ret = 0;
+
+        if (rp_proc_get(pid, &pi))
+        {
+            ret = rp_proc_matches(&m, &pi);
+            rp_proc_free(&pi);
+        }
+        duk_push_boolean(ctx, ret);
+        return 1;
+    }
+
+    duk_push_array(ctx);
+    if (rp_proc_foreach(rp_proc_list_cb, &m) != 0)
+        RP_THROW(ctx, "rampart.utils.checkProc - could not read the process table: %s", strerror(errno));
+    return 1;
+#endif
+}
+
 /**
  * Creates a directory with the name given as a path
  * @param {path} - the directory to be created
@@ -8458,6 +8931,8 @@ void duk_rampart_init(duk_context *ctx)
     duk_put_prop_string(ctx, -2, "shell");
     duk_push_c_function(ctx, duk_rp_kill, 3);
     duk_put_prop_string(ctx, -2, "kill");
+    duk_push_c_function(ctx, duk_rp_checkproc, DUK_VARARGS);
+    duk_put_prop_string(ctx, -2, "checkProc");
     duk_push_c_function(ctx, duk_rp_mkdir, 2);
     duk_put_prop_string(ctx, -2, "mkdir");
     duk_push_c_function(ctx, duk_rp_mkdir, 2);

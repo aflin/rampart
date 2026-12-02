@@ -1176,6 +1176,59 @@ testFeature("deepCopy - Error inside Map value", function() {
     return got instanceof TypeError && got.message === "inMap";
 });
 
+/* checkProc: a known child process, pid 1 (another user's unless root), and bad input */
+var cpChild = exec("sleep", "37", {background: true}).pid;
+sleep(0.2);
+
+testFeature("checkProc - name and pid of a running process", function() {
+    return checkProc("sleep", cpChild) === true &&
+           checkProc({name: "sleep", pid: cpChild}) === true &&
+           checkProc("nosuchprogram", cpChild) === false;
+});
+
+testFeature("checkProc - RegExp tests the command line", function() {
+    var re = /sleep 37/g;
+    return checkProc(re, cpChild) === true &&
+           checkProc(re, cpChild) === true &&   /* lastIndex reset */
+           checkProc(/sleep 38/, cpChild) === false;
+});
+
+testFeature("checkProc - pid alone, including another user's process", function() {
+    return checkProc(null, cpChild) === true &&
+           checkProc({pid: 1}) === true &&
+           checkProc(null, process.getpid()) === true;
+});
+
+testFeature("checkProc - sameUser", function() {
+    var mine = checkProc({name: "sleep", pid: cpChild, sameUser: true});
+    var pid1 = checkProc({pid: 1, sameUser: true});
+    var root = trim(exec("id", "-u").stdout) === "0";
+    return mine === true && pid1 === root;
+});
+
+testFeature("checkProc - list by name, without this process", function() {
+    var l = checkProc("sleep"), all = checkProc();
+    var me = all.some(function(p) { return p.pid === process.getpid(); });
+    var hit = l.filter(function(p) { return p.pid === cpChild; })[0];
+    return !me && all.length > 1 && !!hit && hit.name === "sleep" &&
+           /sleep 37/.test(hit.command) && typeof hit.ppid === "number" &&
+           typeof hit.uid === "number";
+});
+
+testFeature("checkProc - a killed process is not running", function() {
+    kill(cpChild, "SIGKILL");
+    for (var i = 0; i < 50 && checkProc(null, cpChild); i++) sleep(0.05);
+    return checkProc(null, cpChild) === false && checkProc("sleep", cpChild) === false;
+});
+
+testFeature("checkProc - bad arguments throw", function() {
+    var bad = 0;
+    [[5], ["sleep", -1], ["sleep", 1.5], ["sleep", "12"], [""], ["sleep", 1, "yes"]].forEach(function(a) {
+        try { checkProc.apply(null, a); } catch(e) { bad++; }
+    });
+    return bad === 6;
+});
+
 try { rmdir(tmpdir); } catch(e) {} /* remove if empty */
 
 testFeature.exit();

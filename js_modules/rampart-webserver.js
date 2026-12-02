@@ -415,16 +415,13 @@ function getPid(name,nolog) {
     return ret;
 }
 
-/* pid from server.pid if that process is alive and is rampart.  Uses ps,
-   not kill(pid,0), which fails for a root-owned server when not root. */
+/* pid from server.pid if that process is alive and is rampart (or this
+   bundle's own name), whoever runs it -- a recycled pid is not a server */
 function runningServerPid() {
     var pid = getPid('server', true);
     if (!pid) return 0;
-    var cmd = trim(exec('ps', '-p', '' + pid, '-o', 'command=').stdout || '');
-    var me = ('' + process.argv0).replace(/.*\//, '');
-    if (!cmd || (cmd.indexOf('rampart') == -1 && cmd.indexOf(me) == -1))
-        return 0;
-    return pid;
+    var me = ('' + process.argv0).replace(/.*\//, '').replace(/[^A-Za-z0-9_-]/g, '\\$&');
+    return utils.checkProc(new RegExp(me ? 'rampart|' + me : 'rampart'), pid) ? pid : 0;
 }
 
 function killPid(name, sig) {

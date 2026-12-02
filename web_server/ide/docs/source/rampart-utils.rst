@@ -1947,6 +1947,80 @@ Example:
    */
 
 
+checkProc
+'''''''''
+
+Check whether a process is running, or list running processes, optionally
+matching a program name or command line.  The process table is read directly
+(not through ``ps``), so the result does not depend on which ``ps`` is
+installed.
+
+Usage:
+
+.. code-block:: javascript
+
+   var ret = rampart.utils.checkProc(name [, pid [, sameUser]]);
+
+   /* or */
+
+   var ret = rampart.utils.checkProc({name: name, pid: pid, sameUser: sameUser});
+
+Where:
+   * ``name`` is one of:
+
+     * a :green:`String` - the program name, which must match exactly
+       (e.g. ``"texislockd"``).
+     * a :green:`RegExp` - tested against the full command line
+       (e.g. ``/web_server_conf\.js/``).
+     * ``null`` or ``undefined`` - any process.
+
+   * ``pid`` is a :green:`Number`, a process id.  If given, only that process
+     is checked.
+
+   * ``sameUser`` - :green:`Boolean` - only match processes running as the
+     current user.  Default is ``false``.
+
+Return Value:
+   With ``pid``: a :green:`Boolean`, ``true`` if that process is running and
+   matches.  A pid that has been reused by a different program returns
+   ``false``.
+
+   Without ``pid``: an :green:`Array` of :green:`Objects`, one for each
+   matching process other than the calling process, each with:
+
+   * ``pid`` - :green:`Number`, the process id.
+   * ``ppid`` - :green:`Number`, the parent process id.
+   * ``uid`` - :green:`Number`, the user id the process runs as.
+   * ``name`` - :green:`String`, the program name.
+   * ``command`` - :green:`String`, the full command line, or ``""`` if it
+     cannot be read.
+
+Note:
+   Unlike ``kill(pid, 0)``, ``checkProc(null, pid)`` also reports a process
+   owned by another user as running.  On macOS, the command line of another
+   user's process cannot be read without root, so a :green:`RegExp` is then
+   tested against the program name only.  Only processes visible to the
+   caller are seen, e.g. those in the same container.
+
+Example:
+
+.. code-block:: javascript
+
+   rampart.globalize(rampart.utils);
+
+   var pid = exec("sleep", "100", {background:true}).pid;
+
+   console.log(checkProc("sleep", pid));      /* true */
+   console.log(checkProc(/sleep 100/, pid));  /* true */
+   console.log(checkProc("ls", pid));         /* false */
+
+   checkProc({name: "sleep", sameUser: true}).forEach(function(p) {
+       printf("%d %s\n", p.pid, p.command);
+   });
+
+   kill(pid);
+
+
 getcwd
 ''''''
 

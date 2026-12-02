@@ -240,12 +240,9 @@ function thrmsg(msg) {
     process.exit(1);
 }
 
-/* any live process with this pid, whoever owns it (kill(pid,0) is false on EPERM) */
+/* any live process with this pid, whoever owns it */
 function pidAlive(pid) {
-    if (!(pid > 0)) return false;
-    try {
-        return rampart.utils.exec('ps', '-o', 'pid=', '-p', String(pid)).stdout.trim() !== '';
-    } catch (e) { return true; }
+    return pid > 0 && rampart.utils.checkProc(null, pid);
 }
 
 /* Remove temp index files left by a crashed fulltext OPTIMIZE.  texis
@@ -276,11 +273,7 @@ function sweepStaleTemps(db) {
 
 /* true if pid is alive AND is an index updater (guards against pid reuse) */
 function isUpdaterPid(pid) {
-    if (!(pid > 0) || !rampart.utils.kill(pid, 0)) return false;
-    try {
-        var r = rampart.utils.exec('ps', '-o', 'args=', '-p', String(pid));
-        return r.stdout.indexOf('rampart indexUpdater') !== -1;
-    } catch (e) { return true; } /* can't tell: be conservative */
+    return pid > 0 && rampart.utils.checkProc(/rampart indexUpdater/, pid);
 }
 
 /* Atomically claim the updater slot for a database.  POSIX link(2) is

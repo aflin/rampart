@@ -8,7 +8,7 @@
   
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   
-  <title>rampart.utils &mdash; Rampart 0.7.6 documentation</title>
+  <title>rampart.utils &mdash; Rampart 0.7.7 documentation</title>
   
 
   
@@ -37,7 +37,7 @@
         <link rel="index" title="Index"
               href="genindex.html"/>
         <link rel="search" title="Search" href="search.html"/>
-    <link rel="top" title="Rampart 0.7.6 documentation" href="index.html"/>
+    <link rel="top" title="Rampart 0.7.7 documentation" href="index.html"/>
         <link rel="next" title="Rampart Thread Functions" href="rampart-thread.html"/>
         <link rel="prev" title="Introduction to Rampart" href="rampart-main.html"/> 
 
@@ -125,6 +125,7 @@
 <li class="toctree-l3"><a class="reference internal" href="#daemon">daemon</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#forkpty">forkpty</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#kill">kill</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#checkproc">checkProc</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#getcwd">getcwd</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#chdir">chdir</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#mkdir">mkdir</a></li>
@@ -2089,6 +2090,76 @@ is not <code class="docutils literal notranslate"><span class="pre">true</span><
 <span class="cm">   process is still running</span>
 <span class="cm">   and now is dead</span>
 <span class="cm">*/</span>
+</pre></div>
+</div>
+</div>
+<div class="section" id="checkproc">
+<h3>checkProc<a class="headerlink" href="#checkproc" title="Permalink to this headline">¶</a></h3>
+<p>Check whether a process is running, or list running processes, optionally
+matching a program name or command line.  The process table is read directly
+(not through <code class="docutils literal notranslate"><span class="pre">ps</span></code>), so the result does not depend on which <code class="docutils literal notranslate"><span class="pre">ps</span></code> is
+installed.</p>
+<p>Usage:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">ret</span> <span class="o">=</span> <span class="nx">rampart</span><span class="p">.</span><span class="nx">utils</span><span class="p">.</span><span class="nx">checkProc</span><span class="p">(</span><span class="nx">name</span> <span class="p">[,</span> <span class="nx">pid</span> <span class="p">[,</span> <span class="nx">sameUser</span><span class="p">]]);</span>
+
+<span class="cm">/* or */</span>
+
+<span class="kd">var</span> <span class="nx">ret</span> <span class="o">=</span> <span class="nx">rampart</span><span class="p">.</span><span class="nx">utils</span><span class="p">.</span><span class="nx">checkProc</span><span class="p">({</span><span class="nx">name</span><span class="o">:</span> <span class="nx">name</span><span class="p">,</span> <span class="nx">pid</span><span class="o">:</span> <span class="nx">pid</span><span class="p">,</span> <span class="nx">sameUser</span><span class="o">:</span> <span class="nx">sameUser</span><span class="p">});</span>
+</pre></div>
+</div>
+<dl class="docutils">
+<dt>Where:</dt>
+<dd><ul class="first last simple">
+<li><code class="docutils literal notranslate"><span class="pre">name</span></code> is one of:<ul>
+<li>a <span class="green">String</span> - the program name, which must match exactly
+(e.g. <code class="docutils literal notranslate"><span class="pre">&quot;texislockd&quot;</span></code>).</li>
+<li>a <span class="green">RegExp</span> - tested against the full command line
+(e.g. <code class="docutils literal notranslate"><span class="pre">/web_server_conf\.js/</span></code>).</li>
+<li><code class="docutils literal notranslate"><span class="pre">null</span></code> or <code class="docutils literal notranslate"><span class="pre">undefined</span></code> - any process.</li>
+</ul>
+</li>
+<li><code class="docutils literal notranslate"><span class="pre">pid</span></code> is a <span class="green">Number</span>, a process id.  If given, only that process
+is checked.</li>
+<li><code class="docutils literal notranslate"><span class="pre">sameUser</span></code> - <span class="green">Boolean</span> - only match processes running as the
+current user.  Default is <code class="docutils literal notranslate"><span class="pre">false</span></code>.</li>
+</ul>
+</dd>
+<dt>Return Value:</dt>
+<dd><p class="first">With <code class="docutils literal notranslate"><span class="pre">pid</span></code>: a <span class="green">Boolean</span>, <code class="docutils literal notranslate"><span class="pre">true</span></code> if that process is running and
+matches.  A pid that has been reused by a different program returns
+<code class="docutils literal notranslate"><span class="pre">false</span></code>.</p>
+<p>Without <code class="docutils literal notranslate"><span class="pre">pid</span></code>: an <span class="green">Array</span> of <span class="green">Objects</span>, one for each
+matching process other than the calling process, each with:</p>
+<ul class="last simple">
+<li><code class="docutils literal notranslate"><span class="pre">pid</span></code> - <span class="green">Number</span>, the process id.</li>
+<li><code class="docutils literal notranslate"><span class="pre">ppid</span></code> - <span class="green">Number</span>, the parent process id.</li>
+<li><code class="docutils literal notranslate"><span class="pre">uid</span></code> - <span class="green">Number</span>, the user id the process runs as.</li>
+<li><code class="docutils literal notranslate"><span class="pre">name</span></code> - <span class="green">String</span>, the program name.</li>
+<li><code class="docutils literal notranslate"><span class="pre">command</span></code> - <span class="green">String</span>, the full command line, or <code class="docutils literal notranslate"><span class="pre">&quot;&quot;</span></code> if it
+cannot be read.</li>
+</ul>
+</dd>
+<dt>Note:</dt>
+<dd>Unlike <code class="docutils literal notranslate"><span class="pre">kill(pid,</span> <span class="pre">0)</span></code>, <code class="docutils literal notranslate"><span class="pre">checkProc(null,</span> <span class="pre">pid)</span></code> also reports a process
+owned by another user as running.  On macOS, the command line of another
+user’s process cannot be read without root, so a <span class="green">RegExp</span> is then
+tested against the program name only.  Only processes visible to the
+caller are seen, e.g. those in the same container.</dd>
+</dl>
+<p>Example:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="nx">rampart</span><span class="p">.</span><span class="nx">globalize</span><span class="p">(</span><span class="nx">rampart</span><span class="p">.</span><span class="nx">utils</span><span class="p">);</span>
+
+<span class="kd">var</span> <span class="nx">pid</span> <span class="o">=</span> <span class="nx">exec</span><span class="p">(</span><span class="s2">&quot;sleep&quot;</span><span class="p">,</span> <span class="s2">&quot;100&quot;</span><span class="p">,</span> <span class="p">{</span><span class="nx">background</span><span class="o">:</span><span class="kc">true</span><span class="p">}).</span><span class="nx">pid</span><span class="p">;</span>
+
+<span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="nx">checkProc</span><span class="p">(</span><span class="s2">&quot;sleep&quot;</span><span class="p">,</span> <span class="nx">pid</span><span class="p">));</span>      <span class="cm">/* true */</span>
+<span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="nx">checkProc</span><span class="p">(</span><span class="sr">/sleep 100/</span><span class="p">,</span> <span class="nx">pid</span><span class="p">));</span>  <span class="cm">/* true */</span>
+<span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="nx">checkProc</span><span class="p">(</span><span class="s2">&quot;ls&quot;</span><span class="p">,</span> <span class="nx">pid</span><span class="p">));</span>         <span class="cm">/* false */</span>
+
+<span class="nx">checkProc</span><span class="p">({</span><span class="nx">name</span><span class="o">:</span> <span class="s2">&quot;sleep&quot;</span><span class="p">,</span> <span class="nx">sameUser</span><span class="o">:</span> <span class="kc">true</span><span class="p">}).</span><span class="nx">forEach</span><span class="p">(</span><span class="kd">function</span><span class="p">(</span><span class="nx">p</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">printf</span><span class="p">(</span><span class="s2">&quot;%d %s\n&quot;</span><span class="p">,</span> <span class="nx">p</span><span class="p">.</span><span class="nx">pid</span><span class="p">,</span> <span class="nx">p</span><span class="p">.</span><span class="nx">command</span><span class="p">);</span>
+<span class="p">});</span>
+
+<span class="nx">kill</span><span class="p">(</span><span class="nx">pid</span><span class="p">);</span>
 </pre></div>
 </div>
 </div>
@@ -5475,7 +5546,7 @@ the <cite>hll</cite> to disk using a command such as <a class="reference interna
     <script type="text/javascript">
         var DOCUMENTATION_OPTIONS = {
             URL_ROOT:'./',
-            VERSION:'0.7.6',
+            VERSION:'0.7.7',
             COLLAPSE_INDEX:false,
             FILE_SUFFIX:'.html',
             HAS_SOURCE:  true,

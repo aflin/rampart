@@ -1484,8 +1484,8 @@ Metamorph query to look for:
   start and end.
 
 * ``querysingleoffset`` (4) -
-  Like ``querysingle``, but the abstract is prefixed with ``@start: ``
-  — the **byte** offset in ``text`` at which the abstract begins,
+  Like ``querysingle``, but the abstract is prefixed with ``@start:``
+  and a space — the **byte** offset in ``text`` at which the abstract begins,
   e.g. ``@980: housekeeping data downlink…``.  Intended for making a
   search result clickable: the offset locates the passage in the
   original document.
@@ -1497,7 +1497,7 @@ Metamorph query to look for:
   exact spans are needed, use
   :ref:`excerpt() <sql-server-funcs:excerpt>`\ 's ``offsets=1``
   option, whose passages are copied verbatim and carry
-  ``@start+length: ``.
+  ``@start+length:``.
 
   Works with the 5th (vector column) argument as well, where the
   offset names the start of the best-chunk snippet.
@@ -1618,8 +1618,8 @@ key):
     picks (``kw_hit``, ``lead``) are exempt from the floor.
 
 *   ``offsets`` (default 0) — with ``offsets=1``, each passage is
-    prefixed with its location in the document as ``@start+length: ``,
-    e.g. ``@931+230: ``.  Both numbers are **byte** offsets into
+    prefixed with its location in the document as ``@start+length:``
+    and a space, e.g. ``@931+230:``.  Both numbers are **byte** offsets into
     ``text``, measured after the whitespace trim, so they name exactly
     the bytes that follow the prefix — ``substr(Doc, start, length)``
     reproduces the passage.  Note this is a byte count, not a character
