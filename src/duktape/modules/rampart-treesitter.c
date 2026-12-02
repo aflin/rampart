@@ -10,6 +10,9 @@
  *   ts.languages                     -> ['javascript']
  *   ts.extractSymbols(src, lang)     -> {symbols:[...], hasErrors, extract()}
  *      each symbol: {name, kind, line, column, signature, startByte, endByte}
+ *   ts.query(src, lang, pattern)     -> {matches:[{pattern, captures}], ...}
+ *   ts.extractReferences(src, lang)  -> {references:[{name, kind, caller, ...}]}
+ *   ts.grammarInfo(lang)             -> {nodeTypes, fields}
  *
  * Source extraction: extractSymbols retains a reference to `src` (a
  * hidden-symbol property on the result — duktape strings are
@@ -41,6 +44,9 @@
 #include <tree_sitter/api.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>
+#include <regex.h>
+#include <pthread.h>
 
 /* Grammar entry points. `tree_sitter_javascript` lives in the main
  * rampart binary (transpiler uses it) and resolves at dlopen. The rest
@@ -105,7 +111,8 @@ static const lang_def_t LANGUAGES[] = {
     {
         "javascript",
         tree_sitter_javascript,
-        { "function_declaration", "class_declaration", "method_definition", NULL },
+        { "function_declaration", "generator_function_declaration",
+          "class_declaration", "method_definition", NULL },
         "name",
         { NULL }
     },
@@ -195,7 +202,8 @@ static const lang_def_t LANGUAGES[] = {
     {
         "typescript",
         tree_sitter_typescript,
-        { "function_declaration", "class_declaration", "method_definition",
+        { "function_declaration", "generator_function_declaration",
+          "class_declaration", "method_definition",
           "abstract_class_declaration", "abstract_method_signature",
           "interface_declaration", "type_alias_declaration",
           "enum_declaration", NULL },
@@ -207,7 +215,8 @@ static const lang_def_t LANGUAGES[] = {
         tree_sitter_tsx,
         /* TSX is a superset of TypeScript syntax for files that include
          * JSX expressions; its symbol-extraction shape is identical. */
-        { "function_declaration", "class_declaration", "method_definition",
+        { "function_declaration", "generator_function_declaration",
+          "class_declaration", "method_definition",
           "abstract_class_declaration", "abstract_method_signature",
           "interface_declaration", "type_alias_declaration",
           "enum_declaration", NULL },
@@ -500,6 +509,32 @@ static TSNode c_proto_declarator(TSNode decl)
     return (TSNode){0};
 }
 
+/* Follow a C/C++ declarator chain to the declared name: identifier,
+ * field_identifier (in-class method), operator_name or destructor_name.
+ * The first identifier in source order can be a parameter instead. */
+static TSNode c_declarator_name(TSNode d)
+{
+    for (int depth = 0; depth < 32 && !ts_node_is_null(d); depth++) {
+        const char *t = ts_node_type(d);
+        if (!strcmp(t, "identifier") || !strcmp(t, "field_identifier") ||
+            !strcmp(t, "operator_name") || !strcmp(t, "destructor_name") ||
+            !strcmp(t, "type_identifier"))
+            return d;
+        TSNode n;
+        if (!strcmp(t, "qualified_identifier") || !strcmp(t, "template_function") ||
+            !strcmp(t, "template_type"))
+            n = ts_node_child_by_field_name(d, "name", 4);
+        else {
+            n = ts_node_child_by_field_name(d, "declarator", 10);
+            /* reference_declarator & co. carry the inner declarator unnamed */
+            if (ts_node_is_null(n) && ts_node_named_child_count(d))
+                n = ts_node_named_child(d, 0);
+        }
+        d = n;
+    }
+    return (TSNode){0};
+}
+
 /* Visit `node`. If it's a definition we care about, push one object
  * onto the array at `arr_idx`. Then recurse into children — class
  * bodies contain method_definitions which we want to surface.
@@ -515,53 +550,166 @@ static TSNode c_proto_declarator(TSNode decl)
  *     kind="function_declaration" so callers can filter; the name
  *     extraction uses the same declarator-subtree narrowing.
  */
-static void walk_collect(duk_context *ctx, const char *src,
-                         const lang_def_t *lang,
-                         TSNode node, duk_idx_t arr_idx, duk_uarridx_t *out_i)
+static int is_js_family(const lang_def_t *lang)
+{
+    return !strcmp(lang->name, "javascript") || !strcmp(lang->name, "typescript") ||
+           !strcmp(lang->name, "tsx");
+}
+
+/* The function a JS binding holds, looking through parentheses, or null. */
+static TSNode js_fn_value(TSNode v)
+{
+    while (!ts_node_is_null(v) && !strcmp(ts_node_type(v), "parenthesized_expression") &&
+           ts_node_named_child_count(v) == 1)
+        v = ts_node_named_child(v, 0);
+    if (ts_node_is_null(v)) return v;
+    const char *t = ts_node_type(v);
+    if (!strcmp(t, "arrow_function") || !strcmp(t, "function_expression") ||
+        !strcmp(t, "generator_function"))
+        return v;
+    return (TSNode){0};
+}
+
+/* A property of an object passed straight to a call -- an options bag like
+ * f({ try: () => ... }) -- names no definition of its own. */
+static int js_pair_in_call_args(TSNode pair)
+{
+    TSNode obj = ts_node_parent(pair);
+    if (ts_node_is_null(obj) || strcmp(ts_node_type(obj), "object")) return 0;
+    TSNode up = ts_node_parent(obj);
+    return !ts_node_is_null(up) && !strcmp(ts_node_type(up), "arguments");
+}
+
+/* For a JS binding symbol (`const f = () => {}` and the like), the
+ * function node itself; null for other symbols. */
+static TSNode js_binding_fn(const lang_def_t *lang, TSNode node)
+{
+    const char *t = ts_node_type(node);
+    if (!is_js_family(lang)) return (TSNode){0};
+    if (!strcmp(t, "variable_declarator") || (!strcmp(t, "pair") && !js_pair_in_call_args(node)))
+        return js_fn_value(ts_node_child_by_field_name(node, "value", 5));
+    if (!strcmp(t, "assignment_expression"))
+        return js_fn_value(ts_node_child_by_field_name(node, "right", 5));
+    return (TSNode){0};
+}
+
+/* If `node` is a symbol extractSymbols would emit, set *name_node (may be
+ * null) and *kind, and return 1. Shared by walk_collect and the
+ * enclosing-symbol lookup in extractReferences. */
+static int symbol_info(const lang_def_t *lang, TSNode node,
+                       TSNode *name_node, const char **kind)
 {
     const char *type = ts_node_type(node);
+    int emit       = is_fn_node(lang, type);
+    TSNode subject = node;     /* node-wide name search by default */
 
-    /* Determine whether this node should be emitted, what subtree to
-     * search for the name, and what kind label to attach. */
-    int emit               = is_fn_node(lang, type);
-    const char *kind_label = type;
-    TSNode subject         = node;     /* node-wide name search by default */
+    *kind = type;
+    *name_node = (TSNode){0};
 
     if (is_c_family(lang)) {
+        int spec = !strcmp(type, "struct_specifier") || !strcmp(type, "union_specifier") ||
+                   !strcmp(type, "enum_specifier") || !strcmp(type, "class_specifier");
+        /* `struct tm *t` uses a type; only a body defines one */
+        if (emit && spec && ts_node_is_null(ts_node_child_by_field_name(node, "body", 4)))
+            return 0;
+        /* name from the node itself, never from a member inside the body */
+        if (emit && spec) {
+            *name_node = ts_node_child_by_field_name(node, "name", 4);
+            if (!ts_node_is_null(*name_node))
+                *name_node = c_declarator_name(*name_node);
+            return 1;
+        }
+        if (emit && !strcmp(type, "type_definition")) {
+            *name_node = c_declarator_name(ts_node_child_by_field_name(node, "declarator", 10));
+            return 1;
+        }
         if (strcmp(type, "function_definition") == 0) {
-            /* Narrow the name search to the declarator subtree so the
-             * return type's type_identifier (e.g., duk_ret_t) can't be
-             * mistaken for the function name via depth-first match. */
             TSNode d = ts_node_child_by_field_name(node, "declarator", 10);
-            if (!ts_node_is_null(d)) subject = d;
-        } else if (!emit && strcmp(type, "declaration") == 0) {
-            /* Function prototype detection. Only emit when the
-             * declarator is a function_declarator; ordinary variable
-             * and typedef-extern declarations stay invisible. */
-            TSNode d = c_proto_declarator(node);
             if (!ts_node_is_null(d)) {
-                emit       = 1;
-                kind_label = "function_declaration";
-                subject    = d;
+                *name_node = c_declarator_name(d);
+                if (!ts_node_is_null(*name_node)) return 1;
+                subject = d;    /* keep return types out of the fallback */
+            }
+        } else if (!emit && strcmp(type, "declaration") == 0) {
+            /* A prototype -- but not inside a block, where C++ parses
+             * `Type var(args);` as one (the "most vexing parse"). */
+            TSNode par = ts_node_parent(node);
+            TSNode d = c_proto_declarator(node);
+            if (!ts_node_is_null(d) && !(!ts_node_is_null(par) &&
+                    !strcmp(ts_node_type(par), "compound_statement"))) {
+                *kind = "function_declaration";
+                *name_node = c_declarator_name(d);
+                if (!ts_node_is_null(*name_node)) return 1;
+                emit    = 1;
+                subject = d;
+            }
+        }
+    }
+    /* JS/TS functions held in a binding: `const f = () => {}`,
+     * `{ f: function () {} }`, `exports.f = function () {}`. */
+    if (!emit && is_js_family(lang)) {
+        TSNode v = (TSNode){0}, nm = (TSNode){0};
+        if (!strcmp(type, "variable_declarator")) {
+            v = ts_node_child_by_field_name(node, "value", 5);
+            nm = ts_node_child_by_field_name(node, "name", 4);
+        } else if (!strcmp(type, "pair") && !js_pair_in_call_args(node)) {
+            v = ts_node_child_by_field_name(node, "value", 5);
+            nm = ts_node_child_by_field_name(node, "key", 3);
+        } else if (!strcmp(type, "assignment_expression")) {
+            v = ts_node_child_by_field_name(node, "right", 5);
+            nm = ts_node_child_by_field_name(node, "left", 4);
+            if (!ts_node_is_null(nm) && !strcmp(ts_node_type(nm), "member_expression"))
+                nm = ts_node_child_by_field_name(nm, "property", 8);
+        }
+        v = js_fn_value(v);
+        if (!ts_node_is_null(v) && !ts_node_is_null(nm)) {
+            const char *nt = ts_node_type(nm);
+            if (!strcmp(nt, "identifier") || !strcmp(nt, "property_identifier") ||
+                !strcmp(nt, "string") || !strcmp(nt, "private_property_identifier")) {
+                *kind = ts_node_type(v);
+                *name_node = nm;
+                return 1;
             }
         }
     }
 
-    if (emit) {
-        TSNode name_node = (TSNode){0};
-        /* Field-name lookup is meaningless on a `declaration` node
-         * (its top-level field is `declarator`, not `name`); skip it
-         * when we routed through the prototype branch above. The
-         * existing field-name lookup is fine for everything else. */
-        int try_field = lang->name_field &&
-                        !(is_c_family(lang) &&
-                          strcmp(type, "declaration") == 0);
-        if (try_field) {
-            name_node = ts_node_child_by_field_name(
-                node, lang->name_field, (uint32_t)strlen(lang->name_field));
+    if (!emit) return 0;
+
+    /* OCaml: name a `let` by its pattern only; the body holds other names. */
+    if (!strcmp(lang->name, "ocaml") && !strcmp(type, "value_definition")) {
+        uint32_t c = ts_node_named_child_count(node);
+        for (uint32_t i = 0; i < c; i++) {
+            TSNode lb = ts_node_named_child(node, i);
+            if (strcmp(ts_node_type(lb), "let_binding")) continue;
+            TSNode pat = ts_node_child_by_field_name(lb, "pattern", 7);
+            if (!ts_node_is_null(pat)) {
+                *name_node = find_fallback_name(lang, pat);
+                return 1;
+            }
+            break;
         }
-        if (ts_node_is_null(name_node))
-            name_node = find_fallback_name(lang, subject);
+    }
+
+    /* Field-name lookup is meaningless on a C `declaration` node (its
+     * top-level field is `declarator`, not `name`). */
+    int try_field = lang->name_field &&
+                    !(is_c_family(lang) && strcmp(type, "declaration") == 0);
+    if (try_field)
+        *name_node = ts_node_child_by_field_name(
+            node, lang->name_field, (uint32_t)strlen(lang->name_field));
+    if (ts_node_is_null(*name_node))
+        *name_node = find_fallback_name(lang, subject);
+    return 1;
+}
+
+static void walk_collect(duk_context *ctx, const char *src,
+                         const lang_def_t *lang,
+                         TSNode node, duk_idx_t arr_idx, duk_uarridx_t *out_i)
+{
+    TSNode name_node;
+    const char *kind_label;
+
+    if (symbol_info(lang, node, &name_node, &kind_label)) {
         TSPoint p = ts_node_start_point(node);
 
         duk_push_object(ctx);
@@ -893,10 +1041,926 @@ static duk_ret_t es_extractSymbols(duk_context *ctx)
 }
 
 /* **************************************************
+   Queries
+   ************************************************** */
+
+#define TSQ_ERRSZ 512
+
+/* Compile a query; on failure fill err with a message naming the offending
+ * token and its line/column within the pattern, and return NULL. */
+static TSQuery *compile_query(const TSLanguage *language, const char *lang_name,
+                              const char *pat, uint32_t pat_len, char *err)
+{
+    uint32_t off = 0;
+    TSQueryError et = TSQueryErrorNone;
+    TSQuery *q = ts_query_new(language, pat, pat_len, &off, &et);
+    if (q) return q;
+
+    uint32_t line = 1, col = 1, i, tlen = 0;
+    for (i = 0; i < off && i < pat_len; i++) {
+        if (pat[i] == '\n') { line++; col = 1; } else col++;
+    }
+    while (off + tlen < pat_len && tlen < 64) {
+        char c = pat[off + tlen];
+        if (!(c == '_' || c == '-' || c == '.' || (c >= '0' && c <= '9') ||
+              (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
+            break;
+        tlen++;
+    }
+    const char *what =
+        et == TSQueryErrorNodeType ? "unknown node type" :
+        et == TSQueryErrorField    ? "unknown field name" :
+        et == TSQueryErrorCapture  ? "unknown capture name" :
+        et == TSQueryErrorStructure? "impossible pattern structure" :
+        et == TSQueryErrorLanguage ? "language error" : "syntax error";
+    if (tlen && (et == TSQueryErrorNodeType || et == TSQueryErrorField ||
+                 et == TSQueryErrorCapture))
+        snprintf(err, TSQ_ERRSZ,
+                 "%s '%.*s' for language '%s' at line %u, column %u of the "
+                 "pattern (see grammarInfo('%s') for valid names)",
+                 what, (int)tlen, pat + off, lang_name, line, col, lang_name);
+    else
+        snprintf(err, TSQ_ERRSZ, "%s at line %u, column %u of the pattern",
+                 what, line, col);
+    return NULL;
+}
+
+/* Text predicates.  Tree-sitter parses #eq? etc. but leaves evaluating
+ * them to the binding.  Directives ending in '!' are accepted and ignored. */
+enum { PR_EQ, PR_MATCH, PR_ANYOF };
+
+typedef struct {
+    int op, negate, any;
+    uint32_t cap;
+    int rhs_cap_ok;  uint32_t rhs_cap;       /* #eq? @a @b */
+    const char *str; uint32_t str_len;      /* #eq? @a "x" */
+    regex_t re; int re_ok;                  /* #match? */
+    uint32_t set_start, set_n;              /* #any-of?: string ids */
+    uint32_t pattern;
+} tsq_pred_t;
+
+typedef struct {
+    tsq_pred_t *p;
+    uint32_t n;
+    uint32_t *set;                          /* string ids for #any-of? */
+    uint32_t nset;
+} tsq_preds_t;
+
+typedef struct { char *buf; size_t sz; } tsq_scratch_t;   /* per call */
+
+static void preds_free(tsq_preds_t *ps)
+{
+    for (uint32_t i = 0; i < ps->n; i++)
+        if (ps->p[i].re_ok) regfree(&ps->p[i].re);
+    free(ps->p);
+    free(ps->set);
+    memset(ps, 0, sizeof(*ps));
+}
+
+/* Collect and validate every predicate of q.  Returns 0 and fills err on
+ * an unknown predicate, bad arguments or a bad regex. */
+static int preds_build(TSQuery *q, tsq_preds_t *ps, char *err)
+{
+    uint32_t np = ts_query_pattern_count(q);
+    memset(ps, 0, sizeof(*ps));
+
+    for (uint32_t pi = 0; pi < np; pi++) {
+        uint32_t nsteps = 0;
+        const TSQueryPredicateStep *st = ts_query_predicates_for_pattern(q, pi, &nsteps);
+        uint32_t i = 0;
+        while (i < nsteps) {
+            uint32_t s = i, nargs;
+            while (i < nsteps && st[i].type != TSQueryPredicateStepTypeDone) i++;
+            nargs = i - s;              /* includes the predicate name */
+            i++;                        /* skip Done */
+            if (!nargs || st[s].type != TSQueryPredicateStepTypeString) {
+                snprintf(err, TSQ_ERRSZ, "malformed predicate in pattern %u", pi);
+                return 0;
+            }
+            uint32_t nl;
+            const char *name = ts_query_string_value_for_id(q, st[s].value_id, &nl);
+            if (nl && name[nl - 1] == '!') continue;     /* directive */
+
+            tsq_pred_t pr;
+            memset(&pr, 0, sizeof(pr));
+            pr.pattern = pi;
+            const char *base = name;
+            if (!strncmp(base, "not-", 4)) { pr.negate = 1; base += 4; }
+            if (!strncmp(base, "any-", 4)) { pr.any = 1;    base += 4; }
+            if (!pr.negate && !strncmp(base, "not-", 4)) { pr.negate = 1; base += 4; }
+
+            if      (!strcmp(base, "eq?"))    pr.op = PR_EQ;
+            else if (!strcmp(base, "match?")) pr.op = PR_MATCH;
+            else if (!strcmp(base, "any-of?") || (pr.any && !strcmp(base, "of?"))) {
+                pr.op = PR_ANYOF; pr.any = 0;
+            }
+            else {
+                snprintf(err, TSQ_ERRSZ, "unsupported predicate '#%.*s' (supported: "
+                         "#eq? #not-eq? #any-eq? #match? #not-match? #any-match? "
+                         "#any-of? #not-any-of?)", (int)nl, name);
+                return 0;
+            }
+            if (nargs < 3 || st[s + 1].type != TSQueryPredicateStepTypeCapture) {
+                snprintf(err, TSQ_ERRSZ, "#%.*s needs a capture followed by "
+                         "at least one argument", (int)nl, name);
+                return 0;
+            }
+            pr.cap = st[s + 1].value_id;
+
+            if (pr.op == PR_EQ) {
+                if (nargs != 3) {
+                    snprintf(err, TSQ_ERRSZ, "#%.*s takes exactly two arguments", (int)nl, name);
+                    return 0;
+                }
+                if (st[s + 2].type == TSQueryPredicateStepTypeCapture) {
+                    pr.rhs_cap_ok = 1;
+                    pr.rhs_cap = st[s + 2].value_id;
+                } else
+                    pr.str = ts_query_string_value_for_id(q, st[s + 2].value_id, &pr.str_len);
+            } else if (pr.op == PR_MATCH) {
+                if (nargs != 3 || st[s + 2].type != TSQueryPredicateStepTypeString) {
+                    snprintf(err, TSQ_ERRSZ, "#%.*s takes a capture and a regex string", (int)nl, name);
+                    return 0;
+                }
+                uint32_t rl;
+                const char *rx = ts_query_string_value_for_id(q, st[s + 2].value_id, &rl);
+                int rc = regcomp(&pr.re, rx, REG_EXTENDED | REG_NOSUB);
+                if (rc) {
+                    char rerr[128];
+                    regerror(rc, &pr.re, rerr, sizeof(rerr));
+                    snprintf(err, TSQ_ERRSZ, "bad regex /%.*s/ in #%.*s: %s",
+                             (int)rl, rx, (int)nl, name, rerr);
+                    return 0;
+                }
+                pr.re_ok = 1;
+            } else {
+                pr.set_start = ps->nset;
+                for (uint32_t a = s + 2; a < s + nargs; a++) {
+                    if (st[a].type != TSQueryPredicateStepTypeString) {
+                        snprintf(err, TSQ_ERRSZ, "#%.*s takes a capture and strings", (int)nl, name);
+                        return 0;
+                    }
+                    uint32_t *ns = realloc(ps->set, sizeof(uint32_t) * (ps->nset + 1));
+                    if (!ns) { snprintf(err, TSQ_ERRSZ, "out of memory"); return 0; }
+                    ps->set = ns;
+                    ps->set[ps->nset++] = st[a].value_id;
+                    pr.set_n++;
+                }
+            }
+            tsq_pred_t *np2 = realloc(ps->p, sizeof(tsq_pred_t) * (ps->n + 1));
+            if (!np2) {
+                if (pr.re_ok) regfree(&pr.re);
+                snprintf(err, TSQ_ERRSZ, "out of memory");
+                return 0;
+            }
+            ps->p = np2;
+            ps->p[ps->n++] = pr;
+        }
+    }
+    return 1;
+}
+
+static int node_text_eq(const char *src, TSNode n, const char *s, uint32_t len)
+{
+    uint32_t a = ts_node_start_byte(n), b = ts_node_end_byte(n);
+    return (b - a) == len && memcmp(src + a, s, len) == 0;
+}
+
+static int pred_test_node(TSQuery *q, tsq_preds_t *ps, tsq_pred_t *pr,
+                          const TSQueryMatch *m, const char *src, TSNode n,
+                          tsq_scratch_t *sc)
+{
+    int r = 0;
+    if (pr->op == PR_EQ) {
+        if (pr->rhs_cap_ok) {
+            for (uint16_t i = 0; i < m->capture_count; i++) {
+                if (m->captures[i].index == pr->rhs_cap) {
+                    TSNode o = m->captures[i].node;
+                    uint32_t a = ts_node_start_byte(o);
+                    r = node_text_eq(src, n, src + a, ts_node_end_byte(o) - a);
+                    break;
+                }
+            }
+        } else
+            r = node_text_eq(src, n, pr->str, pr->str_len);
+    } else if (pr->op == PR_MATCH) {
+        uint32_t a = ts_node_start_byte(n), len = ts_node_end_byte(n) - a;
+        if ((size_t)len + 1 > sc->sz) {
+            char *nb = realloc(sc->buf, (size_t)len + 1);
+            if (!nb) return 0;
+            sc->buf = nb;
+            sc->sz = (size_t)len + 1;
+        }
+        memcpy(sc->buf, src + a, len);
+        sc->buf[len] = '\0';
+        r = regexec(&pr->re, sc->buf, 0, NULL, 0) == 0;
+    } else {
+        for (uint32_t k = 0; k < pr->set_n && !r; k++) {
+            uint32_t sl;
+            const char *sv = ts_query_string_value_for_id(q, ps->set[pr->set_start + k], &sl);
+            r = node_text_eq(src, n, sv, sl);
+        }
+    }
+    return pr->negate ? !r : r;
+}
+
+/* Apply the match's predicates.  Plain forms require every node of the
+ * capture to pass (vacuously true); any-* forms require one. */
+static int preds_pass(TSQuery *q, tsq_preds_t *ps, const TSQueryMatch *m,
+                      const char *src, tsq_scratch_t *sc)
+{
+    for (uint32_t k = 0; k < ps->n; k++) {
+        tsq_pred_t *pr = &ps->p[k];
+        if (pr->pattern != m->pattern_index) continue;
+        int seen = 0, passed = 0;
+        for (uint16_t i = 0; i < m->capture_count; i++) {
+            if (m->captures[i].index != pr->cap) continue;
+            seen++;
+            if (pred_test_node(q, ps, pr, m, src, m->captures[i].node, sc)) passed++;
+        }
+        if (pr->any ? passed == 0 : passed != seen) return 0;
+    }
+    return 1;
+}
+
+/* Compiled-query cache.  Compiling costs about as much as parsing a few
+ * hundred lines, so queries are compiled once and shared.  A TSQuery and
+ * its predicates are read-only after building; each call keeps its own
+ * cursor and regex scratch buffer.  Entries are refcounted; an entry is
+ * private (freed on release) when every slot is busy. */
+#define QCACHE_N 32
+
+typedef struct {
+    const lang_def_t *lang;
+    char *pat;
+    uint32_t pat_len;
+    TSQuery *q;
+    tsq_preds_t ps;
+    int refs, priv;
+    uint64_t used;
+} qent_t;
+
+static qent_t qcache[QCACHE_N];
+static uint64_t qcache_tick;
+static pthread_mutex_t qcache_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t qcache_once = PTHREAD_ONCE_INIT;
+
+static void qcache_prefork(void)  { pthread_mutex_lock(&qcache_lock); }
+static void qcache_postfork(void) { pthread_mutex_unlock(&qcache_lock); }
+/* the child has only the forking thread: other threads' refs are gone */
+static void qcache_child(void)
+{
+    for (int i = 0; i < QCACHE_N; i++) qcache[i].refs = 0;
+    pthread_mutex_unlock(&qcache_lock);
+}
+static void qcache_init(void)
+{
+    pthread_atfork(qcache_prefork, qcache_postfork, qcache_child);
+}
+
+static void qent_free(qent_t *e)
+{
+    preds_free(&e->ps);
+    if (e->q) ts_query_delete(e->q);
+    free(e->pat);
+    memset(e, 0, sizeof(*e));
+}
+
+/* Return a compiled query for (lang, pat), or NULL with err filled. */
+static qent_t *qcache_get(const lang_def_t *lang, const char *pat,
+                          uint32_t pat_len, char *err)
+{
+    int i;
+    pthread_mutex_lock(&qcache_lock);
+    for (i = 0; i < QCACHE_N; i++) {
+        qent_t *e = &qcache[i];
+        if (e->q && e->lang == lang && e->pat_len == pat_len &&
+            !memcmp(e->pat, pat, pat_len)) {
+            e->refs++;
+            e->used = ++qcache_tick;
+            pthread_mutex_unlock(&qcache_lock);
+            return e;
+        }
+    }
+    pthread_mutex_unlock(&qcache_lock);
+
+    qent_t n;
+    memset(&n, 0, sizeof(n));
+    n.q = compile_query(lang->get_language(), lang->name, pat, pat_len, err);
+    if (!n.q) return NULL;
+    if (!preds_build(n.q, &n.ps, err) || !(n.pat = malloc(pat_len ? pat_len : 1))) {
+        if (!n.pat && !err[0]) snprintf(err, TSQ_ERRSZ, "out of memory");
+        qent_free(&n);
+        return NULL;
+    }
+    memcpy(n.pat, pat, pat_len);
+    n.pat_len = pat_len;
+    n.lang = lang;
+    n.refs = 1;
+
+    pthread_mutex_lock(&qcache_lock);
+    int slot = -1;
+    for (i = 0; i < QCACHE_N; i++) {
+        qent_t *e = &qcache[i];
+        if (!e->q) { if (slot < 0) slot = i; continue; }
+        if (e->lang == lang && e->pat_len == pat_len &&
+            !memcmp(e->pat, pat, pat_len)) {      /* another thread won */
+            e->refs++;
+            e->used = ++qcache_tick;
+            pthread_mutex_unlock(&qcache_lock);
+            qent_free(&n);
+            return e;
+        }
+    }
+    if (slot < 0) {                              /* evict least recently used */
+        for (i = 0; i < QCACHE_N; i++)
+            if (!qcache[i].refs && (slot < 0 || qcache[i].used < qcache[slot].used))
+                slot = i;
+        if (slot >= 0) qent_free(&qcache[slot]);
+    }
+    qent_t *e;
+    if (slot >= 0) {
+        e = &qcache[slot];
+        *e = n;
+        e->used = ++qcache_tick;
+    } else {
+        e = malloc(sizeof(qent_t));
+        if (e) { *e = n; e->priv = 1; }
+    }
+    pthread_mutex_unlock(&qcache_lock);
+    if (!e) {
+        qent_free(&n);
+        snprintf(err, TSQ_ERRSZ, "out of memory");
+    }
+    return e;
+}
+
+static void qcache_release(qent_t *e)
+{
+    pthread_mutex_lock(&qcache_lock);
+    if (e->priv) {
+        pthread_mutex_unlock(&qcache_lock);
+        qent_free(e);
+        free(e);
+        return;
+    }
+    e->refs--;
+    pthread_mutex_unlock(&qcache_lock);
+}
+
+static void push_pos_props(duk_context *ctx, duk_idx_t obj, TSNode n)
+{
+    TSPoint sp = ts_node_start_point(n), ep = ts_node_end_point(n);
+    duk_push_uint(ctx, sp.row + 1);     duk_put_prop_string(ctx, obj, "line");
+    duk_push_uint(ctx, sp.column + 1);  duk_put_prop_string(ctx, obj, "column");
+    duk_push_uint(ctx, ep.row + 1);     duk_put_prop_string(ctx, obj, "endLine");
+    duk_push_uint(ctx, ep.column + 1);  duk_put_prop_string(ctx, obj, "endColumn");
+    duk_push_uint(ctx, ts_node_start_byte(n)); duk_put_prop_string(ctx, obj, "startByte");
+    duk_push_uint(ctx, ts_node_end_byte(n));   duk_put_prop_string(ctx, obj, "endByte");
+}
+
+typedef struct {
+    int strict;
+    duk_uarridx_t limit;            /* 0 = no limit */
+    uint32_t start_line, end_line;  /* 1-based inclusive; 0 = unset */
+} tsq_opts_t;
+
+static void get_query_opts(duk_context *ctx, duk_idx_t idx, tsq_opts_t *o)
+{
+    memset(o, 0, sizeof(*o));
+    if (!duk_is_object(ctx, idx)) return;
+    if (duk_get_prop_string(ctx, idx, "strict")) o->strict = duk_to_boolean(ctx, -1);
+    duk_pop(ctx);
+    if (duk_get_prop_string(ctx, idx, "limit") && duk_is_number(ctx, -1))
+        o->limit = (duk_uarridx_t)duk_get_uint(ctx, -1);
+    duk_pop(ctx);
+    if (duk_get_prop_string(ctx, idx, "startLine") && duk_is_number(ctx, -1))
+        o->start_line = (uint32_t)duk_get_uint(ctx, -1);
+    duk_pop(ctx);
+    if (duk_get_prop_string(ctx, idx, "endLine") && duk_is_number(ctx, -1))
+        o->end_line = (uint32_t)duk_get_uint(ctx, -1);
+    duk_pop(ctx);
+}
+
+static void set_cursor_range(TSQueryCursor *cur, const tsq_opts_t *o)
+{
+    if (!o->start_line && !o->end_line) return;
+    TSPoint s = { o->start_line ? o->start_line - 1 : 0, 0 };
+    TSPoint e = { o->end_line ? o->end_line : UINT32_MAX, 0 };
+    ts_query_cursor_set_point_range(cur, s, e);
+}
+
+/* ts.query(source, language, pattern [, opts]) */
+static duk_ret_t es_query(duk_context *ctx)
+{
+    duk_size_t src_sz, pat_sz;
+    const char *src = REQUIRE_LSTRING(ctx, 0, &src_sz,
+        "query: first argument must be the source string");
+    const char *lang_name = REQUIRE_STRING(ctx, 1,
+        "query: second argument must be the language name");
+    const char *pat = REQUIRE_LSTRING(ctx, 2, &pat_sz,
+        "query: third argument must be the query pattern string");
+    tsq_opts_t o;
+    char err[TSQ_ERRSZ];
+
+    get_query_opts(ctx, 3, &o);
+    const lang_def_t *lang = find_language(lang_name);
+    if (!lang)
+        RP_THROW(ctx, "query: unsupported language '%s'", lang_name);
+
+    /* compile before parsing so a bad pattern fails fast */
+    err[0] = '\0';
+    qent_t *qe = qcache_get(lang, pat, (uint32_t)pat_sz, err);
+    if (!qe)
+        RP_THROW(ctx, "query: %s", err);
+    TSQuery *q = qe->q;
+    tsq_preds_t *ps = &qe->ps;
+    tsq_scratch_t sc = { NULL, 0 };
+
+    TSParser *parser = ts_parser_new();
+    TSTree *tree = NULL;
+    if (parser && ts_parser_set_language(parser, lang->get_language()))
+        tree = ts_parser_parse_string(parser, NULL, src, (uint32_t)src_sz);
+    if (parser) ts_parser_delete(parser);
+    if (!tree) {
+        qcache_release(qe);
+        RP_THROW(ctx, "query: parse failed");
+    }
+    TSNode root = ts_tree_root_node(tree);
+    int has_error = ts_node_has_error(root) ? 1 : 0;
+    if (o.strict && has_error) {
+        ts_tree_delete(tree);
+        qcache_release(qe);
+        RP_THROW(ctx, "query: parse error(s) detected in %s source (strict mode)", lang_name);
+    }
+
+    TSQueryCursor *cur = ts_query_cursor_new();
+    set_cursor_range(cur, &o);
+    ts_query_cursor_exec(cur, q, root);
+
+    duk_idx_t obj = duk_push_object(ctx);
+    duk_idx_t arr = duk_push_array(ctx);
+    duk_uarridx_t nm = 0;
+    int truncated = 0;
+    TSQueryMatch m;
+
+    while (ts_query_cursor_next_match(cur, &m)) {
+        if (ps->n && !preds_pass(q, ps, &m, src, &sc)) continue;
+        if (o.limit && nm >= o.limit) { truncated = 1; break; }
+
+        duk_idx_t mo = duk_push_object(ctx);
+        duk_push_uint(ctx, m.pattern_index);
+        duk_put_prop_string(ctx, mo, "pattern");
+        duk_idx_t ca = duk_push_array(ctx);
+        duk_uarridx_t nc = 0;
+        for (uint16_t i = 0; i < m.capture_count; i++) {
+            uint32_t cl;
+            const char *cn = ts_query_capture_name_for_id(q, m.captures[i].index, &cl);
+            if (cl && cn[0] == '_') continue;      /* private capture */
+            TSNode n = m.captures[i].node;
+            duk_idx_t co = duk_push_object(ctx);
+            duk_push_lstring(ctx, cn, cl);
+            duk_put_prop_string(ctx, co, "name");
+            duk_push_string(ctx, ts_node_type(n));
+            duk_put_prop_string(ctx, co, "type");
+            push_node_text(ctx, src, n);
+            duk_put_prop_string(ctx, co, "text");
+            push_pos_props(ctx, co, n);
+            duk_put_prop_index(ctx, ca, nc++);
+        }
+        duk_put_prop_string(ctx, mo, "captures");
+        duk_put_prop_index(ctx, arr, nm++);
+    }
+    duk_put_prop_string(ctx, obj, "matches");
+    duk_push_boolean(ctx, has_error);
+    duk_put_prop_string(ctx, obj, "hasErrors");
+    duk_push_boolean(ctx, truncated);
+    duk_put_prop_string(ctx, obj, "truncated");
+
+    ts_query_cursor_delete(cur);
+    ts_tree_delete(tree);
+    free(sc.buf);
+    qcache_release(qe);
+    return 1;
+}
+
+/* Built-in reference patterns.  Each pattern captures @name and one
+ * @ref.<kind> node: call = bare name, member = a.b() / a->b() / A::b(),
+ * new = constructor, macro = rust macro!, command = shell command. */
+typedef struct { const char *lang; const char *pattern; } ref_def_t;
+
+#define JS_REFS \
+    "(call_expression function: (identifier) @name) @ref.call\n" \
+    "(call_expression function: (member_expression property: (property_identifier) @name)) @ref.member\n" \
+    "(new_expression constructor: (identifier) @name) @ref.new\n" \
+    "(new_expression constructor: (member_expression property: (property_identifier) @name)) @ref.new\n"
+
+static const ref_def_t REF_DEFS[] = {
+    { "c",
+      "(call_expression function: (identifier) @name) @ref.call\n"
+      "(call_expression function: (field_expression field: (field_identifier) @name)) @ref.member\n" },
+    /* qualified/template names are reduced to the final name in C */
+    { "cpp",
+      "(call_expression function: (identifier) @name (#not-eq? @name \"typeid\")) @ref.call\n"
+      "(call_expression function: (template_function name: (identifier) @_n) @name\n"
+      "  (#not-any-of? @_n \"static_cast\" \"dynamic_cast\" \"reinterpret_cast\" \"const_cast\")) @ref.call\n"
+      "(call_expression function: (qualified_identifier) @name) @ref.member\n"
+      "(call_expression function: (field_expression field: (field_identifier) @name)) @ref.member\n"
+      "(call_expression function: (field_expression field: (template_method) @name)) @ref.member\n"
+      "(new_expression type: [(type_identifier) (qualified_identifier) (template_type)] @name) @ref.new\n"
+      "(declaration type: [(type_identifier) (qualified_identifier) (template_type)] @name\n"
+      "  declarator: (init_declarator value: (argument_list))) @ref.new\n"
+      "(compound_statement (declaration type: [(type_identifier) (qualified_identifier) (template_type)] @name\n"
+      "  declarator: (function_declarator)) @ref.new)\n" },
+    { "javascript", JS_REFS },
+    { "typescript", JS_REFS },
+    { "tsx",        JS_REFS },
+    { "python",
+      "(call function: (identifier) @name) @ref.call\n"
+      "(call function: (attribute attribute: (identifier) @name)) @ref.member\n" },
+    { "java",
+      "(method_invocation !object name: (identifier) @name) @ref.call\n"
+      "(method_invocation object: (_) name: (identifier) @name) @ref.member\n"
+      "(object_creation_expression type: (type_identifier) @name) @ref.new\n"
+      "(object_creation_expression type: (generic_type (type_identifier) @name)) @ref.new\n" },
+    { "go",
+      "(call_expression function: (identifier) @name) @ref.call\n"
+      "(call_expression function: (selector_expression field: (field_identifier) @name)) @ref.member\n" },
+    { "rust",
+      "(call_expression function: (identifier) @name) @ref.call\n"
+      "(call_expression function: (field_expression field: (field_identifier) @name)) @ref.member\n"
+      "(call_expression function: (scoped_identifier name: (identifier) @name)) @ref.member\n"
+      "(call_expression function: (generic_function function: (identifier) @name)) @ref.call\n"
+      "(call_expression function: (generic_function function: (scoped_identifier name: (identifier) @name))) @ref.member\n"
+      "(macro_invocation macro: (identifier) @name) @ref.macro\n" },
+    { "csharp",
+      "(invocation_expression function: (identifier) @name) @ref.call\n"
+      "(invocation_expression function: (generic_name (identifier) @name)) @ref.call\n"
+      "(invocation_expression function: (member_access_expression name: (identifier) @name)) @ref.member\n"
+      "(invocation_expression function: (member_access_expression name: (generic_name (identifier) @name))) @ref.member\n"
+      "(object_creation_expression type: (identifier) @name) @ref.new\n"
+      "(object_creation_expression type: (generic_name (identifier) @name)) @ref.new\n" },
+    { "ruby",
+      "(call receiver: (constant) @name method: (identifier) @_m (#eq? @_m \"new\")) @ref.new\n"
+      "(call receiver: (_) method: (identifier) @name) @ref.member\n"
+      "(call !receiver method: (identifier) @name) @ref.call\n" },
+    { "bash",
+      "(command name: (command_name (word) @name)) @ref.command\n" },
+    { "kotlin",
+      "(call_expression . (simple_identifier) @name) @ref.call\n"
+      "(call_expression . (navigation_expression (navigation_suffix (simple_identifier) @name))) @ref.member\n" },
+    { "swift",
+      "(call_expression . (simple_identifier) @name) @ref.call\n"
+      "(call_expression . (navigation_expression (navigation_suffix (simple_identifier) @name))) @ref.member\n" },
+    { "php",
+      "(function_call_expression function: (name) @name) @ref.call\n"
+      "(function_call_expression function: (qualified_name (name) @name)) @ref.call\n"
+      "(member_call_expression name: (name) @name) @ref.member\n"
+      "(nullsafe_member_call_expression name: (name) @name) @ref.member\n"
+      "(scoped_call_expression name: (name) @name) @ref.member\n"
+      "(object_creation_expression (name) @name) @ref.new\n"
+      "(object_creation_expression (qualified_name (name) @name)) @ref.new\n" },
+    { "lua",
+      "(function_call name: (identifier) @name) @ref.call\n"
+      "(function_call name: (dot_index_expression field: (identifier) @name)) @ref.member\n"
+      "(function_call name: (method_index_expression method: (identifier) @name)) @ref.member\n" },
+    { "dart",
+      "(_ (identifier) @name @ref.call . (selector (argument_part)))\n"
+      "(_ (selector (unconditional_assignable_selector (identifier) @name @ref.member)) . (selector (argument_part)))\n" },
+    { "scala",
+      "(call_expression function: (identifier) @name) @ref.call\n"
+      "(call_expression function: (field_expression field: (identifier) @name)) @ref.member\n"
+      "(call_expression function: (generic_function function: (identifier) @name)) @ref.call\n"
+      "(instance_expression (type_identifier) @name) @ref.new\n" },
+    { "haskell",
+      "(apply function: (variable) @name) @ref.call\n"
+      "(apply function: (qualified (variable) @name)) @ref.member\n" },
+    { "ocaml",
+      "(application_expression function: (value_path . (value_name) @name .)) @ref.call\n"
+      "(application_expression function: (value_path (module_path) (value_name) @name)) @ref.member\n" },
+    { NULL, NULL }
+};
+
+/* Reduce a qualified or templated name (a::b::c, f<T>, v<int>) to its
+ * final plain name. */
+static TSNode ref_name_node(TSNode n)
+{
+    for (int depth = 0; depth < 32; depth++) {
+        const char *t = ts_node_type(n);
+        TSNode inner = (TSNode){0};
+        if (!strcmp(t, "qualified_identifier") || !strcmp(t, "template_function") ||
+            !strcmp(t, "template_type") || !strcmp(t, "template_method") ||
+            !strcmp(t, "scoped_identifier") || !strcmp(t, "scoped_type_identifier"))
+            inner = ts_node_child_by_field_name(n, "name", 4);
+        if (ts_node_is_null(inner)) return n;
+        n = inner;
+    }
+    return n;
+}
+
+static const ref_def_t *find_ref_def(const char *name)
+{
+    for (int i = 0; REF_DEFS[i].lang; i++)
+        if (!strcmp(REF_DEFS[i].lang, name)) return &REF_DEFS[i];
+    return NULL;
+}
+
+/* Variable bindings that extractSymbols lists; as a caller they matter
+ * only when no function encloses them. */
+static int is_binding_kind(const char *k)
+{
+    return !strcmp(k, "property_declaration") || !strcmp(k, "val_definition") ||
+           !strcmp(k, "val_declaration");
+}
+
+/* Nearest enclosing symbol of n (as extractSymbols reports it).  Dart puts
+ * a function's body beside its signature, so look at the body's sibling. */
+static int enclosing_symbol(const lang_def_t *lang, TSNode n,
+                            TSNode *sym, TSNode *name_node, const char **kind)
+{
+    int dart = !strcmp(lang->name, "dart");
+    TSNode b_sym = (TSNode){0}, b_name = (TSNode){0};
+    const char *b_kind = NULL;
+
+    for (TSNode p = ts_node_parent(n); !ts_node_is_null(p); p = ts_node_parent(p)) {
+        TSNode fn = js_binding_fn(lang, p);
+        if (!ts_node_is_null(fn) && (ts_node_start_byte(n) < ts_node_start_byte(fn) ||
+                                     ts_node_end_byte(n) > ts_node_end_byte(fn)))
+            continue;   /* e.g. the left side of `x.f = function(){}` */
+        if (symbol_info(lang, p, name_node, kind)) {
+            if (!is_binding_kind(*kind)) { *sym = p; return 1; }
+            if (!b_kind) { b_sym = p; b_name = *name_node; b_kind = *kind; }
+            continue;
+        }
+        /* JS/TS `const f = wrap(function () {...})`: the variable names the
+         * code when no function does (Effect.fn, useCallback and the like) */
+        if (!b_kind && is_js_family(lang) && !strcmp(ts_node_type(p), "variable_declarator")) {
+            TSNode v = ts_node_child_by_field_name(p, "value", 5);
+            TSNode nm = ts_node_child_by_field_name(p, "name", 4);
+            if (!ts_node_is_null(v) && !ts_node_is_null(nm) &&
+                !strcmp(ts_node_type(nm), "identifier") &&
+                ts_node_start_byte(n) >= ts_node_start_byte(v) &&
+                ts_node_end_byte(n) <= ts_node_end_byte(v)) {
+                b_sym = p; b_name = nm; b_kind = "variable_declarator";
+            }
+        }
+        if (dart && !strcmp(ts_node_type(p), "function_body")) {
+            TSNode sig = ts_node_prev_named_sibling(p);
+            if (ts_node_is_null(sig)) continue;
+            if (symbol_info(lang, sig, name_node, kind)) { *sym = sig; return 1; }
+            uint32_t c = ts_node_named_child_count(sig);
+            for (uint32_t i = 0; i < c; i++) {
+                TSNode ch = ts_node_named_child(sig, i);
+                if (symbol_info(lang, ch, name_node, kind)) { *sym = ch; return 1; }
+            }
+        }
+    }
+    if (b_kind) { *sym = b_sym; *name_node = b_name; *kind = b_kind; return 1; }
+    return 0;
+}
+
+typedef struct {
+    TSNode name, ref;
+    const char *kind;
+    uint32_t pattern;
+} ref_hit_t;
+
+static int cmp_ref_hit(const void *a, const void *b)
+{
+    const ref_hit_t *x = a, *y = b;
+    uint32_t xs = ts_node_start_byte(x->ref), ys = ts_node_start_byte(y->ref);
+    if (xs != ys) return xs < ys ? -1 : 1;
+    uint32_t xe = ts_node_end_byte(x->ref), ye = ts_node_end_byte(y->ref);
+    if (xe != ye) return xe > ye ? -1 : 1;      /* outer call first */
+    if (x->pattern != y->pattern) return x->pattern < y->pattern ? -1 : 1;
+    return 0;
+}
+
+/* Push the trimmed source line containing byte `at`, capped. */
+#define CONTEXT_MAX 200
+static void push_line_context(duk_context *ctx, const char *src, duk_size_t src_sz,
+                              uint32_t at)
+{
+    duk_size_t s = at, e = at;
+    while (s > 0 && src[s - 1] != '\n') s--;
+    while (e < src_sz && src[e] != '\n' && src[e] != '\r') e++;
+    while (s < e && (src[s] == ' ' || src[s] == '\t')) s++;
+    while (e > s && (src[e - 1] == ' ' || src[e - 1] == '\t')) e--;
+    if (e - s > CONTEXT_MAX) {
+        duk_push_lstring(ctx, src + s, CONTEXT_MAX);
+        duk_push_string(ctx, "...");
+        duk_concat(ctx, 2);
+    } else
+        duk_push_lstring(ctx, src + s, e - s);
+}
+
+/* ts.extractReferences(source, language [, opts]) */
+static duk_ret_t es_extractReferences(duk_context *ctx)
+{
+    duk_size_t src_sz;
+    const char *src = REQUIRE_LSTRING(ctx, 0, &src_sz,
+        "extractReferences: first argument must be the source string");
+    const char *lang_name = REQUIRE_STRING(ctx, 1,
+        "extractReferences: second argument must be the language name");
+    tsq_opts_t o;
+    const char *want = NULL;
+    duk_size_t want_len = 0;
+    char err[TSQ_ERRSZ];
+
+    get_query_opts(ctx, 2, &o);
+    if (duk_is_object(ctx, 2)) {
+        if (duk_get_prop_string(ctx, 2, "name") && duk_is_string(ctx, -1))
+            want = duk_get_lstring(ctx, -1, &want_len);   /* opts holds it */
+        duk_pop(ctx);
+    }
+    const lang_def_t *lang = find_language(lang_name);
+    if (!lang)
+        RP_THROW(ctx, "extractReferences: unsupported language '%s'", lang_name);
+    const ref_def_t *rd = find_ref_def(lang_name);
+    if (!rd)
+        RP_THROW(ctx, "extractReferences: '%s' has no built-in reference "
+                      "patterns; use query() instead", lang_name);
+
+    err[0] = '\0';
+    qent_t *qe = qcache_get(lang, rd->pattern, (uint32_t)strlen(rd->pattern), err);
+    if (!qe)
+        RP_THROW(ctx, "extractReferences: internal pattern for %s: %s", lang_name, err);
+    TSQuery *q = qe->q;
+    tsq_preds_t *ps = &qe->ps;
+    tsq_scratch_t sc = { NULL, 0 };
+
+    TSParser *parser = ts_parser_new();
+    TSTree *tree = NULL;
+    if (parser && ts_parser_set_language(parser, lang->get_language()))
+        tree = ts_parser_parse_string(parser, NULL, src, (uint32_t)src_sz);
+    if (parser) ts_parser_delete(parser);
+    if (!tree) {
+        qcache_release(qe);
+        RP_THROW(ctx, "extractReferences: parse failed");
+    }
+    TSNode root = ts_tree_root_node(tree);
+    int has_error = ts_node_has_error(root) ? 1 : 0;
+    if (o.strict && has_error) {
+        ts_tree_delete(tree);
+        qcache_release(qe);
+        RP_THROW(ctx, "extractReferences: parse error(s) detected in %s source "
+                      "(strict mode)", lang_name);
+    }
+
+    TSQueryCursor *cur = ts_query_cursor_new();
+    set_cursor_range(cur, &o);
+    ts_query_cursor_exec(cur, q, root);
+
+    /* Collect, then sort by reference node and pattern so that a node
+     * matched by several patterns is reported once, by the first. */
+    ref_hit_t *hits = NULL;
+    size_t nh = 0, cap = 0;
+    TSQueryMatch m;
+
+    while (ts_query_cursor_next_match(cur, &m)) {
+        ref_hit_t h;
+        memset(&h, 0, sizeof(h));
+        for (uint16_t i = 0; i < m.capture_count; i++) {
+            uint32_t cl;
+            const char *cn = ts_query_capture_name_for_id(q, m.captures[i].index, &cl);
+            if (cl == 4 && !memcmp(cn, "name", 4)) h.name = ref_name_node(m.captures[i].node);
+            else if (cl > 4 && !memcmp(cn, "ref.", 4)) {
+                h.ref = m.captures[i].node;
+                h.kind = cn + 4;     /* tree-sitter NUL-terminates names */
+            }
+        }
+        if (ts_node_is_null(h.name) || ts_node_is_null(h.ref)) continue;
+        if (ps->n && !preds_pass(q, ps, &m, src, &sc)) continue;
+        if (want) {
+            uint32_t ns = ts_node_start_byte(h.name), ne = ts_node_end_byte(h.name);
+            if (!((duk_size_t)(ne - ns) == want_len && !memcmp(src + ns, want, want_len)))
+                continue;
+        }
+        h.pattern = m.pattern_index;
+        if (nh == cap) {
+            size_t ncap = cap ? cap * 2 : 256;
+            ref_hit_t *nhits = realloc(hits, ncap * sizeof(ref_hit_t));
+            if (!nhits) {
+                free(hits);
+                free(sc.buf);
+                ts_query_cursor_delete(cur);
+                ts_tree_delete(tree);
+                qcache_release(qe);
+                RP_THROW(ctx, "extractReferences: out of memory");
+            }
+            hits = nhits;
+            cap = ncap;
+        }
+        hits[nh++] = h;
+    }
+    if (nh > 1) qsort(hits, nh, sizeof(ref_hit_t), cmp_ref_hit);
+
+    duk_idx_t obj = duk_push_object(ctx);
+    duk_idx_t arr = duk_push_array(ctx);
+    duk_uarridx_t nr = 0;
+    int truncated = 0;
+
+    for (size_t hi = 0; hi < nh; hi++) {
+        if (hi && ts_node_start_byte(hits[hi].ref) == ts_node_start_byte(hits[hi - 1].ref) &&
+                  ts_node_end_byte(hits[hi].ref) == ts_node_end_byte(hits[hi - 1].ref))
+            continue;
+        if (o.limit && nr >= o.limit) { truncated = 1; break; }
+        TSNode name_n = hits[hi].name, ref_n = hits[hi].ref;
+        const char *kind = hits[hi].kind;
+        uint32_t ns = ts_node_start_byte(name_n);
+
+        duk_idx_t ro = duk_push_object(ctx);
+        push_node_text(ctx, src, name_n);
+        duk_put_prop_string(ctx, ro, "name");
+        /* kind is the capture suffix, NUL-terminated by tree-sitter */
+        duk_push_string(ctx, kind);
+        duk_put_prop_string(ctx, ro, "kind");
+        TSPoint p = ts_node_start_point(name_n);
+        duk_push_uint(ctx, p.row + 1);    duk_put_prop_string(ctx, ro, "line");
+        duk_push_uint(ctx, p.column + 1); duk_put_prop_string(ctx, ro, "column");
+        push_line_context(ctx, src, src_sz, ns);
+        duk_put_prop_string(ctx, ro, "context");
+
+        TSNode sym, sym_name;
+        const char *sym_kind;
+        if (enclosing_symbol(lang, ref_n, &sym, &sym_name, &sym_kind)) {
+            if (!ts_node_is_null(sym_name)) push_node_text(ctx, src, sym_name);
+            else duk_push_string(ctx, "(anonymous)");
+            duk_put_prop_string(ctx, ro, "caller");
+            duk_push_string(ctx, sym_kind);
+            duk_put_prop_string(ctx, ro, "callerKind");
+            duk_push_uint(ctx, ts_node_start_point(sym).row + 1);
+            duk_put_prop_string(ctx, ro, "callerLine");
+        } else {
+            duk_push_null(ctx);
+            duk_put_prop_string(ctx, ro, "caller");
+        }
+        duk_put_prop_index(ctx, arr, nr++);
+    }
+    duk_put_prop_string(ctx, obj, "references");
+    duk_push_boolean(ctx, has_error);
+    duk_put_prop_string(ctx, obj, "hasErrors");
+    duk_push_boolean(ctx, truncated);
+    duk_put_prop_string(ctx, obj, "truncated");
+
+    free(hits);
+    free(sc.buf);
+    ts_query_cursor_delete(cur);
+    ts_tree_delete(tree);
+    qcache_release(qe);
+    return 1;
+}
+
+/* ts.grammarInfo(language) -> {nodeTypes:[...], fields:[...]} */
+static duk_ret_t es_grammarInfo(duk_context *ctx)
+{
+    const char *lang_name = REQUIRE_STRING(ctx, 0,
+        "grammarInfo: argument must be the language name");
+    const lang_def_t *lang = find_language(lang_name);
+    if (!lang)
+        RP_THROW(ctx, "grammarInfo: unsupported language '%s'", lang_name);
+    const TSLanguage *l = lang->get_language();
+
+    duk_push_object(ctx);
+    duk_push_object(ctx);       /* name set, for de-duplication */
+    duk_idx_t seen = duk_get_top_index(ctx);
+    duk_idx_t arr = duk_push_array(ctx);
+    duk_uarridx_t n = 0;
+    uint32_t cnt = ts_language_symbol_count(l);
+    for (uint32_t i = 0; i < cnt; i++) {
+        if (ts_language_symbol_type(l, (TSSymbol)i) != TSSymbolTypeRegular) continue;
+        const char *nm = ts_language_symbol_name(l, (TSSymbol)i);
+        if (!nm || nm[0] == '_' || duk_has_prop_string(ctx, seen, nm)) continue;
+        duk_push_true(ctx);
+        duk_put_prop_string(ctx, seen, nm);
+        duk_push_string(ctx, nm);
+        duk_put_prop_index(ctx, arr, n++);
+    }
+    duk_put_prop_string(ctx, -3, "nodeTypes");
+    duk_pop(ctx);               /* seen */
+
+    arr = duk_push_array(ctx);
+    n = 0;
+    cnt = ts_language_field_count(l);
+    for (uint32_t i = 1; i <= cnt; i++) {
+        const char *nm = ts_language_field_name_for_id(l, (TSFieldId)i);
+        if (!nm) continue;
+        duk_push_string(ctx, nm);
+        duk_put_prop_index(ctx, arr, n++);
+    }
+    duk_put_prop_string(ctx, -2, "fields");
+    return 1;
+}
+
+/* **************************************************
    Initialize module
    ************************************************** */
 duk_ret_t duk_open_module(duk_context *ctx)
 {
+    /* the query cache's fork handlers must outlive any dlclose */
+    rp_module_no_unload();
+    pthread_once(&qcache_once, qcache_init);
+
     duk_push_object(ctx);
 
     /* extractSymbols(source, language [, opts]) — three args, opts
@@ -909,6 +1973,23 @@ duk_ret_t duk_open_module(duk_context *ctx)
      * per-node shape. */
     duk_push_c_function(ctx, es_parse, 3);
     duk_put_prop_string(ctx, -2, "parse");
+
+    duk_push_c_function(ctx, es_query, 4);
+    duk_put_prop_string(ctx, -2, "query");
+
+    duk_push_c_function(ctx, es_extractReferences, 3);
+    duk_put_prop_string(ctx, -2, "extractReferences");
+
+    duk_push_c_function(ctx, es_grammarInfo, 1);
+    duk_put_prop_string(ctx, -2, "grammarInfo");
+
+    /* languages with built-in extractReferences patterns */
+    duk_idx_t arr_refs = duk_push_array(ctx);
+    for (int i = 0; REF_DEFS[i].lang; i++) {
+        duk_push_string(ctx, REF_DEFS[i].lang);
+        duk_put_prop_index(ctx, arr_refs, (duk_uarridx_t)i);
+    }
+    duk_put_prop_string(ctx, -2, "referenceLanguages");
 
     /* .languages — ALL bundled grammars. parse() works for every
      * name in this list. extractSymbols works for the subset whose

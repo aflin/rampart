@@ -1,3 +1,44 @@
+v0.7.7
+    -TextDecoder            utf-8 decoding is now native: a 450 KB file
+                            decodes in milliseconds instead of ~30
+                            seconds.  Invalid input with {fatal:true}
+                            now throws as the spec requires, and
+                            replacement characters and a BOM split
+                            across streamed chunks match other engines.
+    -rampart-server         Fixed: a handler that ran longer than
+                            connectTimeout had its reply dropped and the
+                            connection closed.  connectTimeout now only
+                            limits how long a client may stay silent while
+                            the server waits on it, and idle keep-alive
+                            connections still close on time.
+    -rampart-treesitter     New query(): search source with tree-sitter
+                            query patterns, including the #eq?, #match?
+                            and #any-of? predicates.
+                            New extractReferences(): lists the calls in a
+                            file with the function each one is in, for 20
+                            languages, with no patterns to write.
+                            New grammarInfo(): a grammar's node types and
+                            field names.
+                            extractSymbols: fixed C++ methods defined in
+                            a class body being named after a parameter,
+                            destructors now named ~Name, a local
+                            `Type var(args);` no longer listed as a
+                            function, OCaml `let () = ...` no longer
+                            named after a call in its body, and
+                            JavaScript/TypeScript generator functions
+                            now listed.  C/C++ structs, unions, enums and
+                            classes are listed only where defined (not
+                            where used, as in `struct tm *t`), and a
+                            typedef is named by its declarator.
+                            JavaScript/TypeScript: a function or arrow
+                            function held in a variable, object property
+                            or assignment (`const f = () => {}`,
+                            `exports.f = function () {}`) is now a symbol,
+                            named by what holds it.  Properties of an
+                            object passed directly to a call are not.
+    -rampart-curl           Fixed postJSON with an Array throwing "object
+                            required".
+
 v0.7.6
     -rampart-sql            Fixed fulltext searches returning some rows
                             twice after CREATE FULLTEXT INDEX or ALTER

@@ -115,14 +115,19 @@
 </li>
 <li class="toctree-l2"><a class="reference internal" href="#properties">Properties</a><ul>
 <li class="toctree-l3"><a class="reference internal" href="#languages">languages</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#referencelanguages">referenceLanguages</a></li>
 </ul>
 </li>
 <li class="toctree-l2"><a class="reference internal" href="#functions">Functions</a><ul>
 <li class="toctree-l3"><a class="reference internal" href="#extractsymbols">extractSymbols</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#parse">parse</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#query">query</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#extractreferences">extractReferences</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#grammarinfo">grammarInfo</a></li>
 </ul>
 </li>
 <li class="toctree-l2"><a class="reference internal" href="#examples">Examples</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#finding-callers">Finding Callers</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#extracting-symbols">Extracting Symbols</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#extracting-a-symbol-s-source">Extracting a Symbol’s Source</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#inspecting-the-ast">Inspecting the AST</a></li>
@@ -415,6 +420,13 @@ as <code class="docutils literal notranslate"><span class="pre">&quot;yaml&quot;
 </div>
 </div></blockquote>
 </div>
+<div class="section" id="referencelanguages">
+<h3>referenceLanguages<a class="headerlink" href="#referencelanguages" title="Permalink to this headline">¶</a></h3>
+<blockquote>
+<div>A read-only <span class="green">Array</span> of <span class="green">String</span> values listing the
+languages for which <code class="docutils literal notranslate"><span class="pre">extractReferences</span></code> has built-in patterns:
+every <code class="docutils literal notranslate"><span class="pre">extractSymbols</span></code> language except <code class="docutils literal notranslate"><span class="pre">css</span></code>.</div></blockquote>
+</div>
 </div>
 <div class="section" id="functions">
 <h2>Functions<a class="headerlink" href="#functions" title="Permalink to this headline">¶</a></h2>
@@ -581,9 +593,219 @@ is <code class="docutils literal notranslate"><span class="pre">true</span></cod
 </dl>
 </div></blockquote>
 </div>
+<div class="section" id="query">
+<h3>query<a class="headerlink" href="#query" title="Permalink to this headline">¶</a></h3>
+<blockquote>
+<div><p>The <code class="docutils literal notranslate"><span class="pre">query</span></code> function searches the syntax tree with a Tree-sitter
+query pattern and returns every match.  The matching runs in C, so
+it is much faster than walking the result of <code class="docutils literal notranslate"><span class="pre">parse</span></code> in
+JavaScript.</p>
+<p>Usage:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">ts</span> <span class="o">=</span> <span class="nx">require</span><span class="p">(</span><span class="s2">&quot;rampart-treesitter&quot;</span><span class="p">);</span>
+
+<span class="kd">var</span> <span class="nx">result</span> <span class="o">=</span> <span class="nx">ts</span><span class="p">.</span><span class="nx">query</span><span class="p">(</span><span class="nx">source</span><span class="p">,</span> <span class="nx">language</span><span class="p">,</span> <span class="nx">pattern</span><span class="p">[,</span> <span class="nx">options</span><span class="p">]);</span>
+</pre></div>
+</div>
+<p>Where:</p>
+<ul>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">source</span></code> is a <span class="green">String</span>, the source code to search.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">language</span></code> is a <span class="green">String</span>, any name in <code class="docutils literal notranslate"><span class="pre">ts.languages</span></code>.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">pattern</span></code> is a <span class="green">String</span>, one or more patterns in the
+<a class="reference external" href="https://tree-sitter.github.io/tree-sitter/using-parsers/queries/">Tree-sitter query syntax</a>.
+A pattern names node types and fields, and marks the nodes to
+return with <code class="docutils literal notranslate"><span class="pre">&#64;capture</span></code> names.  For example, every call to a
+plain function name in C:</p>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>(call_expression function: (identifier) @fn)
+</pre></div>
+</div>
+<p>These predicates filter matches by the text of a capture:</p>
+<ul class="simple">
+<li><code class="docutils literal notranslate"><span class="pre">(#eq?</span> <span class="pre">&#64;a</span> <span class="pre">&quot;text&quot;)</span></code>, <code class="docutils literal notranslate"><span class="pre">(#eq?</span> <span class="pre">&#64;a</span> <span class="pre">&#64;b)</span></code> and <code class="docutils literal notranslate"><span class="pre">#not-eq?</span></code>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">(#match?</span> <span class="pre">&#64;a</span> <span class="pre">&quot;regex&quot;)</span></code> and <code class="docutils literal notranslate"><span class="pre">#not-match?</span></code>.  The regex is
+POSIX extended (<code class="docutils literal notranslate"><span class="pre">regcomp(3)</span></code>).</li>
+<li><code class="docutils literal notranslate"><span class="pre">(#any-of?</span> <span class="pre">&#64;a</span> <span class="pre">&quot;x&quot;</span> <span class="pre">&quot;y&quot;</span> <span class="pre">...)</span></code> and <code class="docutils literal notranslate"><span class="pre">#not-any-of?</span></code>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">#any-eq?</span></code>, <code class="docutils literal notranslate"><span class="pre">#any-not-eq?</span></code>, <code class="docutils literal notranslate"><span class="pre">#any-match?</span></code> and
+<code class="docutils literal notranslate"><span class="pre">#any-not-match?</span></code> for captures that can match several nodes:
+one node passing is enough.  The plain forms require every
+node to pass.</li>
+</ul>
+<p>Directives ending in <code class="docutils literal notranslate"><span class="pre">!</span></code> (such as <code class="docutils literal notranslate"><span class="pre">#set!</span></code>) are accepted and
+ignored.  Captures whose names begin with <code class="docutils literal notranslate"><span class="pre">_</span></code> (<code class="docutils literal notranslate"><span class="pre">&#64;_fn</span></code>) can be
+used in predicates and are left out of the results.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">options</span></code> is an <span class="green">Object</span> with the following optional
+properties:</p>
+<ul class="simple">
+<li><code class="docutils literal notranslate"><span class="pre">limit</span></code> - A <span class="green">Number</span>, the maximum number of matches to
+return.  Default <code class="docutils literal notranslate"><span class="pre">0</span></code>: no limit.</li>
+<li><code class="docutils literal notranslate"><span class="pre">startLine</span></code> / <code class="docutils literal notranslate"><span class="pre">endLine</span></code> - <span class="green">Numbers</span>, 1-based and
+inclusive.  Only matches that touch this range of lines are
+returned.</li>
+<li><code class="docutils literal notranslate"><span class="pre">strict</span></code> - A <span class="green">Boolean</span>.  When <code class="docutils literal notranslate"><span class="pre">true</span></code>, throws if the
+source has parse errors.  Default <code class="docutils literal notranslate"><span class="pre">false</span></code>.</li>
+</ul>
+</li>
+</ul>
+<dl class="docutils">
+<dt>Return Value:</dt>
+<dd><p class="first">An <span class="green">Object</span> with these properties:</p>
+<ul class="last simple">
+<li><code class="docutils literal notranslate"><span class="pre">matches</span></code> - An <span class="green">Array</span>, one entry per match, in
+source order.  Each entry has:<ul>
+<li><code class="docutils literal notranslate"><span class="pre">pattern</span></code> - A <span class="green">Number</span>, which pattern matched
+(0-based, in the order they appear in <code class="docutils literal notranslate"><span class="pre">pattern</span></code>).</li>
+<li><code class="docutils literal notranslate"><span class="pre">captures</span></code> - An <span class="green">Array</span> of <span class="green">Objects</span> with
+<code class="docutils literal notranslate"><span class="pre">name</span></code> (the capture name without the <code class="docutils literal notranslate"><span class="pre">&#64;</span></code>), <code class="docutils literal notranslate"><span class="pre">type</span></code>
+(the node type), <code class="docutils literal notranslate"><span class="pre">text</span></code>, <code class="docutils literal notranslate"><span class="pre">line</span></code>, <code class="docutils literal notranslate"><span class="pre">column</span></code>,
+<code class="docutils literal notranslate"><span class="pre">endLine</span></code>, <code class="docutils literal notranslate"><span class="pre">endColumn</span></code>, <code class="docutils literal notranslate"><span class="pre">startByte</span></code> and <code class="docutils literal notranslate"><span class="pre">endByte</span></code>.
+Lines and columns are 1-based; <code class="docutils literal notranslate"><span class="pre">endColumn</span></code> is one past
+the last character.</li>
+</ul>
+</li>
+<li><code class="docutils literal notranslate"><span class="pre">hasErrors</span></code> - A <span class="green">Boolean</span>, <code class="docutils literal notranslate"><span class="pre">true</span></code> if the source
+had parse errors.</li>
+<li><code class="docutils literal notranslate"><span class="pre">truncated</span></code> - A <span class="green">Boolean</span>, <code class="docutils literal notranslate"><span class="pre">true</span></code> if <code class="docutils literal notranslate"><span class="pre">limit</span></code>
+stopped the search early.</li>
+</ul>
+</dd>
+</dl>
+<p>An invalid pattern throws an error naming the problem and where it
+is in the pattern, for example
+<code class="docutils literal notranslate"><span class="pre">unknown</span> <span class="pre">node</span> <span class="pre">type</span> <span class="pre">'call_expresion'</span> <span class="pre">...</span> <span class="pre">at</span> <span class="pre">line</span> <span class="pre">1,</span> <span class="pre">column</span> <span class="pre">2</span></code>.
+Use <code class="docutils literal notranslate"><span class="pre">grammarInfo</span></code> to list the valid names.</p>
+<p>Compiled patterns are cached and shared between threads, so
+running the same pattern over many files only compiles it once.</p>
+</div></blockquote>
+</div>
+<div class="section" id="extractreferences">
+<h3>extractReferences<a class="headerlink" href="#extractreferences" title="Permalink to this headline">¶</a></h3>
+<blockquote>
+<div><p>The <code class="docutils literal notranslate"><span class="pre">extractReferences</span></code> function lists the calls in a source
+file, each with the function or method it is in.  It uses
+built-in patterns for each language, so no query needs to be
+written.  It answers questions such as “where is this function
+called, and from where?”.</p>
+<p>Usage:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">ts</span> <span class="o">=</span> <span class="nx">require</span><span class="p">(</span><span class="s2">&quot;rampart-treesitter&quot;</span><span class="p">);</span>
+
+<span class="kd">var</span> <span class="nx">result</span> <span class="o">=</span> <span class="nx">ts</span><span class="p">.</span><span class="nx">extractReferences</span><span class="p">(</span><span class="nx">source</span><span class="p">,</span> <span class="nx">language</span><span class="p">[,</span> <span class="nx">options</span><span class="p">]);</span>
+</pre></div>
+</div>
+<p>Where:</p>
+<ul class="simple">
+<li><code class="docutils literal notranslate"><span class="pre">source</span></code> is a <span class="green">String</span>, the source code.</li>
+<li><code class="docutils literal notranslate"><span class="pre">language</span></code> is a <span class="green">String</span>, any name in
+<code class="docutils literal notranslate"><span class="pre">ts.referenceLanguages</span></code>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">options</span></code> is an <span class="green">Object</span> with the following optional
+properties:<ul>
+<li><code class="docutils literal notranslate"><span class="pre">name</span></code> - A <span class="green">String</span>.  Return only references to this
+exact name.</li>
+<li><code class="docutils literal notranslate"><span class="pre">limit</span></code>, <code class="docutils literal notranslate"><span class="pre">startLine</span></code>, <code class="docutils literal notranslate"><span class="pre">endLine</span></code> and <code class="docutils literal notranslate"><span class="pre">strict</span></code> - as for
+<code class="docutils literal notranslate"><span class="pre">query</span></code>.</li>
+</ul>
+</li>
+</ul>
+<dl class="docutils">
+<dt>Return Value:</dt>
+<dd><p class="first">An <span class="green">Object</span> with <code class="docutils literal notranslate"><span class="pre">hasErrors</span></code> and <code class="docutils literal notranslate"><span class="pre">truncated</span></code> as for
+<code class="docutils literal notranslate"><span class="pre">query</span></code>, and:</p>
+<ul class="last simple">
+<li><code class="docutils literal notranslate"><span class="pre">references</span></code> - An <span class="green">Array</span> in source order.  Each
+entry has:<ul>
+<li><code class="docutils literal notranslate"><span class="pre">name</span></code> - A <span class="green">String</span>, the name called.  For
+<code class="docutils literal notranslate"><span class="pre">a.b.c()</span></code> or <code class="docutils literal notranslate"><span class="pre">ns::f&lt;T&gt;()</span></code> it is the last name: <code class="docutils literal notranslate"><span class="pre">c</span></code>
+or <code class="docutils literal notranslate"><span class="pre">f</span></code>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">kind</span></code> - A <span class="green">String</span>, one of:<ul>
+<li><code class="docutils literal notranslate"><span class="pre">&quot;call&quot;</span></code> - a plain name: <code class="docutils literal notranslate"><span class="pre">f(x)</span></code>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">&quot;member&quot;</span></code> - a qualified name: <code class="docutils literal notranslate"><span class="pre">obj.f()</span></code>,
+<code class="docutils literal notranslate"><span class="pre">p-&gt;f()</span></code>, <code class="docutils literal notranslate"><span class="pre">Mod.f</span></code>, <code class="docutils literal notranslate"><span class="pre">A::f()</span></code>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">&quot;new&quot;</span></code> - a constructor: <code class="docutils literal notranslate"><span class="pre">new</span> <span class="pre">Foo()</span></code>, Ruby
+<code class="docutils literal notranslate"><span class="pre">Foo.new</span></code>, C++ <code class="docutils literal notranslate"><span class="pre">Foo</span> <span class="pre">x(args);</span></code>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">&quot;macro&quot;</span></code> - a Rust macro: <code class="docutils literal notranslate"><span class="pre">println!</span></code>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">&quot;command&quot;</span></code> - a shell command in <code class="docutils literal notranslate"><span class="pre">bash</span></code>.</li>
+</ul>
+</li>
+<li><code class="docutils literal notranslate"><span class="pre">line</span></code> and <code class="docutils literal notranslate"><span class="pre">column</span></code> - <span class="green">Numbers</span>, 1-based,
+where the name is.</li>
+<li><code class="docutils literal notranslate"><span class="pre">context</span></code> - A <span class="green">String</span>, the source line,
+trimmed (cut at 200 bytes).</li>
+<li><code class="docutils literal notranslate"><span class="pre">caller</span></code> - A <span class="green">String</span>, the name of the
+enclosing symbol as <code class="docutils literal notranslate"><span class="pre">extractSymbols</span></code> reports it, or
+<code class="docutils literal notranslate"><span class="pre">null</span></code> for code outside any symbol.  Local variables
+(<code class="docutils literal notranslate"><span class="pre">val</span> <span class="pre">x</span> <span class="pre">=</span> <span class="pre">f()</span></code> inside a function) are skipped in favor
+of the function.  In JavaScript and TypeScript, code
+outside any function but inside a variable’s initializer
+is attributed to that variable, so a function made by a
+wrapper (<code class="docutils literal notranslate"><span class="pre">const</span> <span class="pre">f</span> <span class="pre">=</span> <span class="pre">wrap(function</span> <span class="pre">()</span> <span class="pre">{...})</span></code>) is named
+<code class="docutils literal notranslate"><span class="pre">f</span></code>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">callerKind</span></code> and <code class="docutils literal notranslate"><span class="pre">callerLine</span></code> - the enclosing symbol’s
+node type and line.  Present when <code class="docutils literal notranslate"><span class="pre">caller</span></code> is not
+<code class="docutils literal notranslate"><span class="pre">null</span></code>.</li>
+</ul>
+</li>
+</ul>
+</dd>
+</dl>
+<p>References are found by name, not resolved the way a compiler
+resolves them: two functions with the same name in different
+files are not told apart.  Calls made through macros and calls
+through function pointers or variables are reported by the name
+written in the source.  In C, code in every <code class="docutils literal notranslate"><span class="pre">#if</span></code> branch is
+included.  In C++, base-class and member initializers
+(<code class="docutils literal notranslate"><span class="pre">:</span> <span class="pre">Base(x),</span> <span class="pre">m(y)</span></code>) are not reported.</p>
+</div></blockquote>
+</div>
+<div class="section" id="grammarinfo">
+<h3>grammarInfo<a class="headerlink" href="#grammarinfo" title="Permalink to this headline">¶</a></h3>
+<blockquote>
+<div><p>The <code class="docutils literal notranslate"><span class="pre">grammarInfo</span></code> function returns the names a pattern can use
+for a language.</p>
+<p>Usage:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">info</span> <span class="o">=</span> <span class="nx">ts</span><span class="p">.</span><span class="nx">grammarInfo</span><span class="p">(</span><span class="nx">language</span><span class="p">);</span>
+</pre></div>
+</div>
+<dl class="docutils">
+<dt>Return Value:</dt>
+<dd>An <span class="green">Object</span> with <code class="docutils literal notranslate"><span class="pre">nodeTypes</span></code>, an <span class="green">Array</span> of the
+grammar’s named node types, and <code class="docutils literal notranslate"><span class="pre">fields</span></code>, an <span class="green">Array</span> of
+its field names.</dd>
+</dl>
+</div></blockquote>
+</div>
 </div>
 <div class="section" id="examples">
 <h2>Examples<a class="headerlink" href="#examples" title="Permalink to this headline">¶</a></h2>
+<div class="section" id="finding-callers">
+<h3>Finding Callers<a class="headerlink" href="#finding-callers" title="Permalink to this headline">¶</a></h3>
+<blockquote>
+<div><p>List every function in a C file that calls <code class="docutils literal notranslate"><span class="pre">malloc</span></code>:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="nx">rampart</span><span class="p">.</span><span class="nx">globalize</span><span class="p">(</span><span class="nx">rampart</span><span class="p">.</span><span class="nx">utils</span><span class="p">);</span>
+<span class="kd">var</span> <span class="nx">ts</span> <span class="o">=</span> <span class="nx">require</span><span class="p">(</span><span class="s2">&quot;rampart-treesitter&quot;</span><span class="p">);</span>
+
+<span class="kd">var</span> <span class="nx">src</span> <span class="o">=</span> <span class="nx">readFile</span><span class="p">(</span><span class="s2">&quot;myfile.c&quot;</span><span class="p">,</span> <span class="kc">true</span><span class="p">);</span>
+<span class="kd">var</span> <span class="nx">res</span> <span class="o">=</span> <span class="nx">ts</span><span class="p">.</span><span class="nx">extractReferences</span><span class="p">(</span><span class="nx">src</span><span class="p">,</span> <span class="s2">&quot;c&quot;</span><span class="p">,</span> <span class="p">{</span><span class="nx">name</span><span class="o">:</span> <span class="s2">&quot;malloc&quot;</span><span class="p">});</span>
+
+<span class="nx">res</span><span class="p">.</span><span class="nx">references</span><span class="p">.</span><span class="nx">forEach</span><span class="p">(</span><span class="kd">function</span><span class="p">(</span><span class="nx">r</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">printf</span><span class="p">(</span><span class="s2">&quot;%4d  %-24s %s\n&quot;</span><span class="p">,</span> <span class="nx">r</span><span class="p">.</span><span class="nx">line</span><span class="p">,</span> <span class="nx">r</span><span class="p">.</span><span class="nx">caller</span><span class="p">,</span> <span class="nx">r</span><span class="p">.</span><span class="nx">context</span><span class="p">);</span>
+<span class="p">});</span>
+</pre></div>
+</div>
+<p>The same search with <code class="docutils literal notranslate"><span class="pre">query</span></code>, matching only calls whose first
+argument is a <code class="docutils literal notranslate"><span class="pre">sizeof</span></code> expression:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">res</span> <span class="o">=</span> <span class="nx">ts</span><span class="p">.</span><span class="nx">query</span><span class="p">(</span><span class="nx">src</span><span class="p">,</span> <span class="s2">&quot;c&quot;</span><span class="p">,</span>
+    <span class="s1">&#39;(call_expression function: (identifier) @_f &#39;</span> <span class="o">+</span>
+    <span class="s1">&#39;  arguments: (argument_list . (sizeof_expression)) &#39;</span> <span class="o">+</span>
+    <span class="s1">&#39;  (#eq? @_f &quot;malloc&quot;)) @call&#39;</span><span class="p">);</span>
+
+<span class="nx">res</span><span class="p">.</span><span class="nx">matches</span><span class="p">.</span><span class="nx">forEach</span><span class="p">(</span><span class="kd">function</span><span class="p">(</span><span class="nx">m</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">printf</span><span class="p">(</span><span class="s2">&quot;%4d  %s\n&quot;</span><span class="p">,</span> <span class="nx">m</span><span class="p">.</span><span class="nx">captures</span><span class="p">[</span><span class="mi">0</span><span class="p">].</span><span class="nx">line</span><span class="p">,</span> <span class="nx">m</span><span class="p">.</span><span class="nx">captures</span><span class="p">[</span><span class="mi">0</span><span class="p">].</span><span class="nx">text</span><span class="p">);</span>
+<span class="p">});</span>
+</pre></div>
+</div>
+</div></blockquote>
+</div>
 <div class="section" id="extracting-symbols">
 <h3>Extracting Symbols<a class="headerlink" href="#extracting-symbols" title="Permalink to this headline">¶</a></h3>
 <div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">ts</span> <span class="o">=</span> <span class="nx">require</span><span class="p">(</span><span class="s2">&quot;rampart-treesitter&quot;</span><span class="p">);</span>

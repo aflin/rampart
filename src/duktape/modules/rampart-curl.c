@@ -830,9 +830,8 @@ int copt_post(CSOS_ARGS)
     }
     else if(subopt && duk_is_array(ctx, -1) ) //json array
     {
-        /* save this to be freed after transaction is finished */
+        /* duk_json_encode replaces the array in place; the caller pops it */
         postdata = sopts->postdata = strdup(duk_json_encode(ctx, -1));
-        duk_pop(ctx);
         len = (duk_size_t) strlen(postdata);
     }
     else

@@ -193,6 +193,13 @@ languages
             "css", "yaml", "toml", "markdown", "markdown_inline",
             "elixir"] */
 
+referenceLanguages
+~~~~~~~~~~~~~~~~~~
+
+    A read-only :green:`Array` of :green:`String` values listing the
+    languages for which ``extractReferences`` has built-in patterns:
+    every ``extractSymbols`` language except ``css``.
+
 
 Functions
 ---------
@@ -373,8 +380,230 @@ parse
            covering this node.  Present only when ``includeText``
            is ``true``.
 
+query
+~~~~~
+
+    The ``query`` function searches the syntax tree with a Tree-sitter
+    query pattern and returns every match.  The matching runs in C, so
+    it is much faster than walking the result of ``parse`` in
+    JavaScript.
+
+    Usage:
+
+    .. code-block:: javascript
+
+        var ts = require("rampart-treesitter");
+
+        var result = ts.query(source, language, pattern[, options]);
+
+    Where:
+
+    *  ``source`` is a :green:`String`, the source code to search.
+
+    *  ``language`` is a :green:`String`, any name in ``ts.languages``.
+
+    *  ``pattern`` is a :green:`String`, one or more patterns in the
+       `Tree-sitter query syntax
+       <https://tree-sitter.github.io/tree-sitter/using-parsers/queries/>`_.
+       A pattern names node types and fields, and marks the nodes to
+       return with ``@capture`` names.  For example, every call to a
+       plain function name in C:
+
+       .. code-block:: none
+
+           (call_expression function: (identifier) @fn)
+
+       These predicates filter matches by the text of a capture:
+
+       *  ``(#eq? @a "text")``, ``(#eq? @a @b)`` and ``#not-eq?``.
+       *  ``(#match? @a "regex")`` and ``#not-match?``.  The regex is
+          POSIX extended (``regcomp(3)``).
+       *  ``(#any-of? @a "x" "y" ...)`` and ``#not-any-of?``.
+       *  ``#any-eq?``, ``#any-not-eq?``, ``#any-match?`` and
+          ``#any-not-match?`` for captures that can match several nodes:
+          one node passing is enough.  The plain forms require every
+          node to pass.
+
+       Directives ending in ``!`` (such as ``#set!``) are accepted and
+       ignored.  Captures whose names begin with ``_`` (``@_fn``) can be
+       used in predicates and are left out of the results.
+
+    *  ``options`` is an :green:`Object` with the following optional
+       properties:
+
+       *  ``limit`` - A :green:`Number`, the maximum number of matches to
+          return.  Default ``0``: no limit.
+
+       *  ``startLine`` / ``endLine`` - :green:`Numbers`, 1-based and
+          inclusive.  Only matches that touch this range of lines are
+          returned.
+
+       *  ``strict`` - A :green:`Boolean`.  When ``true``, throws if the
+          source has parse errors.  Default ``false``.
+
+    Return Value:
+        An :green:`Object` with these properties:
+
+        *  ``matches`` - An :green:`Array`, one entry per match, in
+           source order.  Each entry has:
+
+           *  ``pattern`` - A :green:`Number`, which pattern matched
+              (0-based, in the order they appear in ``pattern``).
+
+           *  ``captures`` - An :green:`Array` of :green:`Objects` with
+              ``name`` (the capture name without the ``@``), ``type``
+              (the node type), ``text``, ``line``, ``column``,
+              ``endLine``, ``endColumn``, ``startByte`` and ``endByte``.
+              Lines and columns are 1-based; ``endColumn`` is one past
+              the last character.
+
+        *  ``hasErrors`` - A :green:`Boolean`, ``true`` if the source
+           had parse errors.
+
+        *  ``truncated`` - A :green:`Boolean`, ``true`` if ``limit``
+           stopped the search early.
+
+    An invalid pattern throws an error naming the problem and where it
+    is in the pattern, for example
+    ``unknown node type 'call_expresion' ... at line 1, column 2``.
+    Use ``grammarInfo`` to list the valid names.
+
+    Compiled patterns are cached and shared between threads, so
+    running the same pattern over many files only compiles it once.
+
+extractReferences
+~~~~~~~~~~~~~~~~~
+
+    The ``extractReferences`` function lists the calls in a source
+    file, each with the function or method it is in.  It uses
+    built-in patterns for each language, so no query needs to be
+    written.  It answers questions such as "where is this function
+    called, and from where?".
+
+    Usage:
+
+    .. code-block:: javascript
+
+        var ts = require("rampart-treesitter");
+
+        var result = ts.extractReferences(source, language[, options]);
+
+    Where:
+
+    *  ``source`` is a :green:`String`, the source code.
+
+    *  ``language`` is a :green:`String`, any name in
+       ``ts.referenceLanguages``.
+
+    *  ``options`` is an :green:`Object` with the following optional
+       properties:
+
+       *  ``name`` - A :green:`String`.  Return only references to this
+          exact name.
+
+       *  ``limit``, ``startLine``, ``endLine`` and ``strict`` - as for
+          ``query``.
+
+    Return Value:
+        An :green:`Object` with ``hasErrors`` and ``truncated`` as for
+        ``query``, and:
+
+        *  ``references`` - An :green:`Array` in source order.  Each
+           entry has:
+
+           *  ``name`` - A :green:`String`, the name called.  For
+              ``a.b.c()`` or ``ns::f<T>()`` it is the last name: ``c``
+              or ``f``.
+
+           *  ``kind`` - A :green:`String`, one of:
+
+              *  ``"call"`` - a plain name: ``f(x)``.
+              *  ``"member"`` - a qualified name: ``obj.f()``,
+                 ``p->f()``, ``Mod.f``, ``A::f()``.
+              *  ``"new"`` - a constructor: ``new Foo()``, Ruby
+                 ``Foo.new``, C++ ``Foo x(args);``.
+              *  ``"macro"`` - a Rust macro: ``println!``.
+              *  ``"command"`` - a shell command in ``bash``.
+
+           *  ``line`` and ``column`` - :green:`Numbers`, 1-based,
+              where the name is.
+
+           *  ``context`` - A :green:`String`, the source line,
+              trimmed (cut at 200 bytes).
+
+           *  ``caller`` - A :green:`String`, the name of the
+              enclosing symbol as ``extractSymbols`` reports it, or
+              ``null`` for code outside any symbol.  Local variables
+              (``val x = f()`` inside a function) are skipped in favor
+              of the function.  In JavaScript and TypeScript, code
+              outside any function but inside a variable's initializer
+              is attributed to that variable, so a function made by a
+              wrapper (``const f = wrap(function () {...})``) is named
+              ``f``.
+
+           *  ``callerKind`` and ``callerLine`` - the enclosing symbol's
+              node type and line.  Present when ``caller`` is not
+              ``null``.
+
+    References are found by name, not resolved the way a compiler
+    resolves them: two functions with the same name in different
+    files are not told apart.  Calls made through macros and calls
+    through function pointers or variables are reported by the name
+    written in the source.  In C, code in every ``#if`` branch is
+    included.  In C++, base-class and member initializers
+    (``: Base(x), m(y)``) are not reported.
+
+grammarInfo
+~~~~~~~~~~~
+
+    The ``grammarInfo`` function returns the names a pattern can use
+    for a language.
+
+    Usage:
+
+    .. code-block:: javascript
+
+        var info = ts.grammarInfo(language);
+
+    Return Value:
+        An :green:`Object` with ``nodeTypes``, an :green:`Array` of the
+        grammar's named node types, and ``fields``, an :green:`Array` of
+        its field names.
+
 Examples
 --------
+
+Finding Callers
+~~~~~~~~~~~~~~~
+
+    List every function in a C file that calls ``malloc``:
+
+    .. code-block:: javascript
+
+        rampart.globalize(rampart.utils);
+        var ts = require("rampart-treesitter");
+
+        var src = readFile("myfile.c", true);
+        var res = ts.extractReferences(src, "c", {name: "malloc"});
+
+        res.references.forEach(function(r) {
+            printf("%4d  %-24s %s\n", r.line, r.caller, r.context);
+        });
+
+    The same search with ``query``, matching only calls whose first
+    argument is a ``sizeof`` expression:
+
+    .. code-block:: javascript
+
+        var res = ts.query(src, "c",
+            '(call_expression function: (identifier) @_f ' +
+            '  arguments: (argument_list . (sizeof_expression)) ' +
+            '  (#eq? @_f "malloc")) @call');
+
+        res.matches.forEach(function(m) {
+            printf("%4d  %s\n", m.captures[0].line, m.captures[0].text);
+        });
+
 
 Extracting Symbols
 ~~~~~~~~~~~~~~~~~~

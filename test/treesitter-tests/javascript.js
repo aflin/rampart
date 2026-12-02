@@ -31,8 +31,8 @@ class FancyGreeter extends Greeter {
     }
 }
 
-/* Anonymous fn expressions and arrows are NOT function_declarations and
- * should be skipped. Verifying they don't pollute the symbol set. */
+/* Function expressions and arrows held in a variable are symbols, named
+ * by the variable (as in tree-sitter tags.scm). */
 var anon = function() { return 1; };
 var arrow = (x) => x * 2;
 

@@ -319,6 +319,10 @@ var expected_javascript = [
     {name: "FancyGreeter", kind: "class_declaration", line: 24},
     {name: "constructor", kind: "method_definition", line: 25},
     {name: "greet", kind: "method_definition", line: 29},
+    /* functions held in a variable are definitions too (as in tree-sitter's
+     * own tags.scm), named by the variable */
+    {name: "anon", kind: "function_expression", line: 36},
+    {name: "arrow", kind: "arrow_function", line: 37},
     {name: "topLevelLast", kind: "function_declaration", line: 39}
 ];
 
@@ -337,7 +341,7 @@ var expected_c = [
     {name: "Variant", kind: "union_specifier", line: 36},
     {name: "callback_id", kind: "type_definition", line: 41},
     {name: "main", kind: "function_definition", line: 43},
-    {name: "Point", kind: "struct_specifier", line: 44},
+    /* line 44 `struct Point p = {1, 2};` uses the type; not listed */
     /* Typedef-return-type fix: the function name is "fancy_returner",
      * NOT "my_ret_t" (the return type). Before the walk_collect fix
      * this row would have shown name="my_ret_t". */
@@ -374,11 +378,8 @@ var expected_cpp = [
     {name: "greet", kind: "function_definition", line: 21},
     {name: "Point", kind: "struct_specifier", line: 25},
     {name: "Color", kind: "enum_specifier", line: 30},
-    /* QUIRK: cpp fallback omits type_identifier to avoid picking
-     * template return types as function names. Side effect: plain
-     * typedefs like `typedef int callback_id;` produce a type_definition
-     * with name '(anonymous)'. Acceptable trade-off — locked in here. */
-    {name: "(anonymous)", kind: "type_definition", line: 32},
+    /* typedefs are named from their declarator */
+    {name: "callback_id", kind: "type_definition", line: 32},
     /* TEMPLATE fix: `T identity(T)` correctly extracts 'identity', not 'T'. */
     {name: "identity", kind: "function_definition", line: 36},
     {name: "make_range", kind: "function_definition", line: 41},
@@ -699,12 +700,12 @@ var expected_css = [
 
 /* ========== per-language extraction tests ========== */
 
-testFeature("javascript: 10 symbols", function() {
+testFeature("javascript: 12 symbols", function() {
     return assertSymbols(ts.extractSymbols(readSample('javascript.js'), 'javascript'),
                          expected_javascript);
 });
 
-testFeature("c: 22 symbols returned", function() {
+testFeature("c: 21 symbols returned", function() {
     return assertSymbols(ts.extractSymbols(readSample('c.c'), 'c'),
                          expected_c);
 });
@@ -802,6 +803,401 @@ testFeature("ocaml: 12 symbols (let, type, module, exn)", function() {
 testFeature("css: 11 symbols (selectors, @keyframes)", function() {
     return assertSymbols(ts.extractSymbols(readSample('css.css'), 'css'),
                          expected_css);
+});
+
+/* ========== query() ========== */
+
+var QSRC = 'function a(){ foo(1); bar(2); obj.foo(3); }\nfunction b(){ foo(4); }\n';
+
+testFeature("query: captures with text and positions", function() {
+    var r = ts.query(QSRC, 'javascript', '(call_expression function: (identifier) @fn)');
+    var names = r.matches.map(function(m){ return m.captures[0].text; });
+    var c = r.matches[2].captures[0];
+    return JSON.stringify(names) === '["foo","bar","foo"]'
+        && r.hasErrors === false && r.truncated === false
+        && c.name === 'fn' && c.type === 'identifier'
+        && c.line === 2 && c.column === 15 && c.endLine === 2 && c.endColumn === 18
+        && QSRC.substring(c.startByte, c.endByte) === 'foo';
+});
+
+testFeature("query: #eq? and #not-eq?", function() {
+    var eq  = ts.query(QSRC, 'javascript', '((identifier) @x (#eq? @x "foo"))');
+    var neq = ts.query(QSRC, 'javascript',
+        '(call_expression function: (identifier) @x (#not-eq? @x "foo"))');
+    return eq.matches.length === 2   /* identifiers only: obj.foo is a property */
+        && neq.matches.length === 1 && neq.matches[0].captures[0].text === 'bar';
+});
+
+testFeature("query: #match? / #not-match? (POSIX extended regex)", function() {
+    var m  = ts.query(QSRC, 'javascript',
+        '(call_expression function: (identifier) @x (#match? @x "^b[a-z]+$"))');
+    var nm = ts.query(QSRC, 'javascript',
+        '(call_expression function: (identifier) @x (#not-match? @x "^f"))');
+    return m.matches.length === 1 && m.matches[0].captures[0].text === 'bar'
+        && nm.matches.length === 1 && nm.matches[0].captures[0].text === 'bar';
+});
+
+testFeature("query: #any-of? and #eq? between two captures", function() {
+    var any = ts.query(QSRC, 'javascript',
+        '(call_expression function: (identifier) @x (#any-of? @x "bar" "zzz"))');
+    var two = ts.query('f(f); f(g);', 'javascript',
+        '(call_expression function: (identifier) @a arguments: (arguments (identifier) @b) (#eq? @a @b))');
+    return any.matches.length === 1
+        && two.matches.length === 1 && two.matches[0].captures[1].text === 'f';
+});
+
+testFeature("query: _-prefixed captures are hidden, directives ignored", function() {
+    var r = ts.query(QSRC, 'javascript',
+        '(call_expression function: (identifier) @_f (#eq? @_f "bar") (#set! kind "x")) @call');
+    return r.matches.length === 1 && r.matches[0].captures.length === 1
+        && r.matches[0].captures[0].name === 'call'
+        && r.matches[0].captures[0].text === 'bar(2)';
+});
+
+testFeature("query: limit sets truncated", function() {
+    var r = ts.query(QSRC, 'javascript', '(identifier) @i', {limit: 2});
+    return r.matches.length === 2 && r.truncated === true;
+});
+
+testFeature("query: startLine/endLine restrict the search", function() {
+    var r = ts.query(QSRC, 'javascript', '(call_expression) @c', {startLine: 2, endLine: 2});
+    return r.matches.length === 1 && r.matches[0].captures[0].text === 'foo(4)';
+});
+
+testFeature("query: unknown node type names the token and line", function() {
+    try { ts.query(QSRC, 'javascript', '(call_expression)\n(call_expresion) @c'); return false; }
+    catch (e) {
+        return /unknown node type 'call_expresion'/.test(e.message)
+            && /line 2, column 2/.test(e.message);
+    }
+});
+
+testFeature("query: unknown field and syntax errors throw", function() {
+    var f = false, s = false;
+    try { ts.query(QSRC, 'javascript', '(call_expression callee: (_))'); }
+    catch (e) { f = /unknown field name 'callee'/.test(e.message); }
+    try { ts.query(QSRC, 'javascript', '(call_expression'); }
+    catch (e) { s = /syntax error/.test(e.message); }
+    return f && s;
+});
+
+testFeature("query: unsupported predicate and bad regex throw", function() {
+    var p = false, r = false;
+    try { ts.query(QSRC, 'javascript', '((identifier) @x (#is? @x local))'); }
+    catch (e) { p = /unsupported predicate '#is\?'/.test(e.message); }
+    try { ts.query(QSRC, 'javascript', '((identifier) @x (#match? @x "a("))'); }
+    catch (e) { r = /bad regex/.test(e.message); }
+    return p && r;
+});
+
+testFeature("query: works on parse-only grammar (yaml)", function() {
+    var r = ts.query('a: 1\nb: 2\n', 'yaml', '(block_mapping_pair key: (_) @k)');
+    return r.matches.length === 2 && r.matches[1].captures[0].text === 'b';
+});
+
+testFeature("query: strict throws on broken input", function() {
+    try { ts.query('function foo() { @#$%^', 'javascript', '(identifier) @i', {strict: true}); return false; }
+    catch (e) { return /parse error/i.test(e.message); }
+});
+
+/* ========== grammarInfo() ========== */
+
+testFeature("grammarInfo: node types and fields", function() {
+    var g = ts.grammarInfo('c');
+    return g.nodeTypes.indexOf('call_expression') >= 0
+        && g.nodeTypes.indexOf('function_definition') >= 0
+        && g.fields.indexOf('declarator') >= 0
+        && g.fields.indexOf('function') >= 0;
+});
+
+testFeature("grammarInfo: throws on unknown language", function() {
+    try { ts.grammarInfo('nonsense'); return false; }
+    catch (e) { return /unsupported/i.test(e.message); }
+});
+
+/* ========== extractReferences() ========== */
+
+/* Expected references per fixture in ./treesitter-tests/refs/:
+ * [name, kind, caller (null = outside any symbol), text on the line].
+ * The line is found by searching the fixture for that text. */
+var expected_refs = {
+    c: ['c.c', [
+        ['alpha', 'call', 'caller_fn', 'alpha(1)'],
+        ['fp', 'member', 'caller_fn', 'p->fp(2)'],
+        ['fp', 'member', 'caller_fn', 's.fp(3)'],
+        ['delta', 'call', 'caller_fn', 'delta(epsilon(4))'],
+        ['epsilon', 'call', 'caller_fn', 'delta(epsilon(4))']]],
+    cpp: ['cpp.cpp', [
+        ['alpha', 'call', 'run', 'alpha(1)'],
+        ['beta', 'member', 'run', 'b->beta(2)'],
+        ['helper', 'member', 'run', 'ns::helper(3)'],
+        ['now', 'member', 'run', 'steady_clock::now()'],
+        ['Gamma', 'new', 'run', 'new Gamma(4)'],
+        ['Widget', 'new', 'run', 'Widget w(5, 6)'],
+        ['delta', 'call', 'run', 'delta(epsilon(8))'],
+        ['epsilon', 'call', 'run', 'delta(epsilon(8))'],
+        ['cleanup', 'call', '~Box', 'cleanup()']]],
+    javascript: ['javascript.js', [
+        ['alpha', 'call', 'caller_fn', 'alpha(1)'],
+        ['beta', 'member', 'caller_fn', 'obj.beta(2)'],
+        ['Gamma', 'new', 'caller_fn', 'new Gamma(3)'],
+        ['delta', 'call', 'caller_fn', 'delta(epsilon(4))'],
+        ['epsilon', 'call', 'caller_fn', 'delta(epsilon(4))'],
+        ['gamma', 'member', 'run', 'this.gamma(5)'],
+        ['inner', 'call', 'meth', 'inner(6)'],
+        ['step', 'call', 'gen', 'step(7)'],
+        ['zeta', 'call', null, 'zeta(8)']]],
+    typescript: ['typescript.ts', [
+        ['alpha', 'call', 'caller_fn', 'alpha(1)'],
+        ['beta', 'member', 'caller_fn', 'obj.beta(2)'],
+        ['Gamma', 'new', 'caller_fn', 'new Gamma(3)'],
+        ['delta', 'call', 'caller_fn', 'delta(epsilon(4))'],
+        ['epsilon', 'call', 'caller_fn', 'delta(epsilon(4))'],
+        ['gamma', 'member', 'run', 'this.gamma(5)'],
+        ['zeta', 'call', null, 'zeta(8)']]],
+    tsx: ['tsx.tsx', [
+        ['alpha', 'call', 'Caller', 'alpha(1)'],
+        ['beta', 'member', 'Caller', 'props.beta(2)'],
+        ['delta', 'call', 'Caller', 'delta(epsilon(4))'],
+        ['epsilon', 'call', 'Caller', 'delta(epsilon(4))'],
+        ['zeta', 'call', null, 'zeta(8)']]],
+    python: ['python.py', [
+        ['alpha', 'call', 'caller_fn', 'alpha(1)'],
+        ['beta', 'member', 'caller_fn', 'obj.beta(2)'],
+        ['delta', 'call', 'caller_fn', 'delta(epsilon(4))'],
+        ['epsilon', 'call', 'caller_fn', 'delta(epsilon(4))'],
+        ['gamma', 'member', 'run', 'self.gamma(5)'],
+        ['decor', 'call', null, '@decor(6)'],
+        ['zeta', 'call', null, 'zeta(7)']]],
+    java: ['java.java', [
+        ['alpha', 'call', 'run', 'alpha(1)'],
+        ['beta', 'member', 'run', 'b.beta(2)'],
+        ['Gamma', 'new', 'run', 'new Gamma(3)'],
+        ['HashMap', 'new', 'run', 'new HashMap'],
+        ['delta', 'call', 'run', 'delta(epsilon(4))'],
+        ['epsilon', 'call', 'run', 'delta(epsilon(4))']]],
+    go: ['go.go', [
+        ['alpha', 'call', 'callerFn', 'alpha(1)'],
+        ['Beta', 'member', 'callerFn', 'obj.Beta(2)'],
+        ['Println', 'member', 'callerFn', 'fmt.Println(3)'],
+        ['delta', 'call', 'callerFn', 'delta(epsilon(4))'],
+        ['epsilon', 'call', 'callerFn', 'delta(epsilon(4))'],
+        ['gamma', 'member', 'Run', 'b.gamma(5)']]],
+    rust: ['rust.rs', [
+        ['alpha', 'call', 'caller_fn', 'alpha(1)'],
+        ['beta', 'member', 'caller_fn', 'obj.beta(2)'],
+        ['new', 'member', 'caller_fn', 'Gamma::new(3)'],
+        ['println', 'macro', 'caller_fn', 'println!'],
+        ['collect_all', 'call', 'caller_fn', 'collect_all::<i32>(5)'],
+        ['delta', 'call', 'caller_fn', 'delta(epsilon(6))'],
+        ['epsilon', 'call', 'caller_fn', 'delta(epsilon(6))'],
+        ['gamma', 'member', 'run', 'self.gamma(7)']]],
+    csharp: ['csharp.cs', [
+        ['Alpha', 'call', 'Run', 'Alpha(1)'],
+        ['Beta', 'member', 'Run', 'obj.Beta(2)'],
+        ['Gamma', 'new', 'Run', 'new Gamma(3)'],
+        ['List', 'new', 'Run', 'new List<int>()'],
+        ['Convert', 'call', 'Run', 'Convert<int>(4)'],
+        ['Delta', 'call', 'Run', 'Delta(Epsilon(5))'],
+        ['Epsilon', 'call', 'Run', 'Delta(Epsilon(5))']]],
+    ruby: ['ruby.rb', [
+        ['alpha', 'call', 'caller_fn', 'alpha(1)'],
+        ['beta', 'member', 'caller_fn', 'obj.beta(2)'],
+        ['Gamma', 'new', 'caller_fn', 'Gamma.new(3)'],
+        ['delta', 'call', 'caller_fn', 'delta(epsilon(4))'],
+        ['epsilon', 'call', 'caller_fn', 'delta(epsilon(4))'],
+        ['gamma', 'call', 'run', 'gamma(5)'],
+        ['zeta', 'call', null, 'zeta(6)']]],
+    bash: ['bash.sh', [
+        ['alpha', 'command', 'caller_fn', 'alpha 1'],
+        ['ls', 'command', 'caller_fn', 'ls -l'],
+        ['grep', 'command', 'caller_fn', 'grep x'],
+        ['zeta', 'command', null, 'zeta 2']]],
+    kotlin: ['kotlin.kt', [
+        ['alpha', 'call', 'callerFn', 'alpha(1)'],
+        ['beta', 'member', 'callerFn', 'obj.beta(2)'],
+        ['Gamma', 'call', 'callerFn', 'Gamma(3)'],
+        ['delta', 'call', 'callerFn', 'delta(epsilon(4))'],
+        ['epsilon', 'call', 'callerFn', 'delta(epsilon(4))'],
+        ['gamma', 'call', 'run', 'gamma(5)']]],
+    swift: ['swift.swift', [
+        ['alpha', 'call', 'callerFn', 'alpha(1)'],
+        ['beta', 'member', 'callerFn', 'obj.beta(2)'],
+        ['Gamma', 'call', 'callerFn', 'Gamma(x: 3)'],
+        ['delta', 'call', 'callerFn', 'delta(epsilon(4))'],
+        ['epsilon', 'call', 'callerFn', 'delta(epsilon(4))'],
+        ['gamma', 'call', 'run', 'gamma(5)']]],
+    php: ['php.php', [
+        ['alpha', 'call', 'caller_fn', 'alpha(1)'],
+        ['beta', 'member', 'caller_fn', '$obj->beta(2)'],
+        ['beta2', 'member', 'caller_fn', 'beta2(3)'],
+        ['create', 'member', 'caller_fn', 'Gamma::create(4)'],
+        ['Gamma', 'new', 'caller_fn', 'new Gamma(5)'],
+        ['bar', 'call', 'caller_fn', '\\Foo\\bar(6)'],
+        ['delta', 'call', 'caller_fn', 'delta(epsilon(7))'],
+        ['epsilon', 'call', 'caller_fn', 'delta(epsilon(7))'],
+        ['gamma', 'member', 'run', '$this->gamma(8)'],
+        ['zeta', 'call', null, 'zeta(9)']]],
+    lua: ['lua.lua', [
+        ['alpha', 'call', 'caller_fn', 'alpha(1)'],
+        ['beta', 'member', 'caller_fn', 'obj.beta(2)'],
+        ['gamma', 'member', 'caller_fn', 'obj:gamma(3)'],
+        ['delta', 'call', 'caller_fn', 'delta(epsilon(4))'],
+        ['epsilon', 'call', 'caller_fn', 'delta(epsilon(4))'],
+        ['inner', 'call', 'helper', 'inner(5)'],
+        ['zeta', 'call', null, 'zeta(6)']]],
+    dart: ['dart.dart', [
+        ['alpha', 'call', 'callerFn', 'alpha(1)'],
+        ['beta', 'member', 'callerFn', 'obj.beta(2)'],
+        ['Gamma', 'call', 'callerFn', 'Gamma(3)'],
+        ['delta', 'call', 'callerFn', 'delta(epsilon(4))'],
+        ['epsilon', 'call', 'callerFn', 'delta(epsilon(4))'],
+        ['gamma', 'call', 'run', 'gamma(5)']]],
+    scala: ['scala.scala', [
+        ['alpha', 'call', 'callerFn', 'alpha(1)'],
+        ['beta', 'member', 'callerFn', 'obj.beta(2)'],
+        ['Gamma', 'new', 'callerFn', 'new Gamma(3)'],
+        ['delta', 'call', 'callerFn', 'delta(epsilon(4))'],
+        ['epsilon', 'call', 'callerFn', 'delta(epsilon(4))']]],
+    haskell: ['haskell.hs', [
+        ['alpha', 'call', 'callerFn', 'alpha x'],
+        ['delta', 'call', 'callerFn', 'delta (epsilon 4)'],
+        ['epsilon', 'call', 'callerFn', 'delta (epsilon 4)'],
+        ['lookup', 'member', 'other', 'Map.lookup']]],
+    ocaml: ['ocaml.ml', [
+        ['alpha', 'call', 'caller_fn', 'alpha 1'],
+        ['iter', 'member', 'caller_fn', 'List.iter'],
+        ['delta', 'call', 'caller_fn', 'delta (epsilon 4)'],
+        ['epsilon', 'call', 'caller_fn', 'delta (epsilon 4)'],
+        /* `let () = ...` binds no name */
+        ['zeta', 'call', '(anonymous)', 'zeta 5']]]
+};
+
+function lineOf(src, text) {
+    var lines = src.split('\n');
+    for (var i = 0; i < lines.length; i++)
+        if (lines[i].indexOf(text) >= 0) return i + 1;
+    return -1;
+}
+
+/* Every expected reference present with the right kind, caller and line,
+ * and nothing else reported. */
+function assertRefs(lang) {
+    var file = expected_refs[lang][0], want = expected_refs[lang][1];
+    var src = readSample('refs/' + file);
+    var r = ts.extractReferences(src, lang);
+    var ok = !r.hasErrors && r.references.length === want.length;
+    if (r.hasErrors) printf("\n  [unexpected hasErrors=true]");
+    if (r.references.length !== want.length)
+        printf("\n  [count: got %d, expected %d: %J]", r.references.length, want.length,
+               r.references.map(function(x){ return x.kind + ':' + x.name + '<' + x.caller + '>@' + x.line; }));
+    want.forEach(function(w) {
+        var line = lineOf(src, w[3]);
+        var hit = r.references.some(function(x) {
+            return x.name === w[0] && x.kind === w[1] && x.caller === w[2] && x.line === line;
+        });
+        if (!hit || line < 0) { printf("\n  [missing: %J at line %d]", w, line); ok = false; }
+    });
+    if (!ok) printf("\n");
+    return ok;
+}
+
+testFeature("extractReferences: referenceLanguages covers every fixture", function() {
+    var langs = Object.keys(expected_refs);
+    return ts.referenceLanguages.length === langs.length
+        && langs.every(function(l){ return ts.referenceLanguages.indexOf(l) >= 0; });
+});
+
+Object.keys(expected_refs).forEach(function(lang) {
+    testFeature("extractReferences: " + lang + " (" + expected_refs[lang][1].length + " refs)",
+                function() { return assertRefs(lang); });
+});
+
+testFeature("extractReferences: context, callerKind, callerLine", function() {
+    var src = readSample('refs/javascript.js');
+    var r = ts.extractReferences(src, 'javascript', {name: 'beta'});
+    var x = r.references[0];
+    return r.references.length === 1 && x.context === 'obj.beta(2);'
+        && x.callerKind === 'function_declaration'
+        && x.callerLine === lineOf(src, 'function caller_fn') && x.column === 9;
+});
+
+testFeature("extractReferences: name filter and limit", function() {
+    var src = readSample('refs/c.c');
+    var byName = ts.extractReferences(src, 'c', {name: 'fp'});
+    var lim = ts.extractReferences(src, 'c', {limit: 2});
+    return byName.references.length === 2 && byName.truncated === false
+        && lim.references.length === 2 && lim.truncated === true;
+});
+
+testFeature("extractReferences: throws for languages without patterns", function() {
+    try { ts.extractReferences('a{}', 'css'); return false; }
+    catch (e) { return /no built-in reference patterns/.test(e.message); }
+});
+
+/* ========== C/C++ declarator names ========== */
+
+testFeature("cpp: in-class method, operator and destructor names", function() {
+    var s = 'struct S {\n  float dist(const char *code) { return 0; }\n' +
+            '  float operator()(int i) { return 1; }\n  ~S() {}\n};\n';
+    var got = ts.extractSymbols(s, 'cpp').symbols.map(function(x){ return x.name; });
+    return JSON.stringify(got) === '["S","dist","operator()","~S"]';
+});
+
+testFeature("c: struct uses are not symbols; typedefs named by declarator", function() {
+    var s = 'struct tm *conv(struct tm *t);\n' +
+            'typedef struct {\n    struct tm spring;\n} rp_seasons;\n';
+    var got = ts.extractSymbols(s, 'c').symbols.map(function(x){ return x.kind + ':' + x.name; });
+    return JSON.stringify(got) ===
+        '["function_declaration:conv","type_definition:rp_seasons","struct_specifier:(anonymous)"]';
+});
+
+testFeature("cpp: local `Type var(args);` is not a prototype", function() {
+    var s = 'void f() { Clustering clus(d, nlist, cp); }\nint proto(int a);\n';
+    var got = ts.extractSymbols(s, 'cpp').symbols.map(function(x){ return x.kind + ':' + x.name; });
+    return JSON.stringify(got) === '["function_definition:f","function_declaration:proto"]';
+});
+
+testFeature("ocaml: a let is named by its pattern, not its body", function() {
+    var got = ts.extractSymbols('let () = zeta 5\nlet add x y = plus x y\n', 'ocaml')
+        .symbols.map(function(x){ return x.name; });
+    return JSON.stringify(got) === '["(anonymous)","add"]';
+});
+
+testFeature("javascript/typescript: functions in variables, properties, assignments", function() {
+    var s = 'export const f = (a) => { g(); };\nvar o = { m: function () { h(); }, n: 1 };\n' +
+            'exports.k = function () { j(); };\nconst v = 5;\n';
+    var syms = ts.extractSymbols(s, 'typescript').symbols.map(function(x){ return x.kind + ':' + x.name; });
+    var refs = ts.extractReferences(s, 'typescript').references.map(function(x){ return x.name + '<' + x.caller + '>'; });
+    return JSON.stringify(syms) === '["arrow_function:f","function_expression:m","function_expression:k"]' &&
+           JSON.stringify(refs) === '["g<f>","h<m>","j<k>"]';
+});
+
+testFeature("javascript: a bound function encloses only its own body", function() {
+    var s = 'req(1).f = function () { a(); };\nvar g = (function () { b(); });\n';
+    var refs = ts.extractReferences(s, 'javascript').references.map(function(x){ return x.name + '<' + x.caller + '>'; });
+    return JSON.stringify(refs) === '["req<null>","a<f>","b<g>"]';
+});
+
+testFeature("typescript: a wrapped function is named by its variable, inside a function by the function", function() {
+    var s = 'const conn = Effect.fn("x")(function* (t) { yield withTimeout(t); });\n' +
+            'function outer() { const local = make(); }\n';
+    var refs = ts.extractReferences(s, 'typescript').references.map(function(x){ return x.name + '<' + x.caller + '>'; });
+    return JSON.stringify(refs) === '["fn<conn>","withTimeout<conn>","make<outer>"]';
+});
+
+testFeature("javascript: an options object passed to a call defines nothing", function() {
+    var s = 'const conn = run({ try: () => go(), catch: (e) => e });\nvar o = { m: function () { h(); } };\n';
+    var syms = ts.extractSymbols(s, 'javascript').symbols.map(function(x){ return x.name; });
+    var refs = ts.extractReferences(s, 'javascript').references.map(function(x){ return x.name + '<' + x.caller + '>'; });
+    return JSON.stringify(syms) === '["m"]' &&
+           JSON.stringify(refs) === '["run<conn>","go<conn>","h<m>"]';
+});
+
+testFeature("javascript: generator declarations are symbols", function() {
+    var got = ts.extractSymbols('function* g() { yield 1; }', 'javascript').symbols;
+    return got.length === 1 && got[0].name === 'g'
+        && got[0].kind === 'generator_function_declaration';
 });
 
 testFeature.exit();

@@ -2112,6 +2112,32 @@ htp__should_parse_query_body_(evhtp_request_t * req)
     return 1;
 }
 
+/* Set a server connection's timeouts: write always, read only while the
+   server is waiting for a request.  Both reset on activity. */
+static void
+htp__connection_read_timeout_(evhtp_connection_t * c, int waiting)
+{
+    const struct timeval * r = NULL, * w = NULL;
+
+    if (c->type != evhtp_type_server || c->bev == NULL || c->htp == NULL) {
+        return;
+    }
+
+    if (c->recv_timeo.tv_sec || c->recv_timeo.tv_usec) {
+        r = &c->recv_timeo;
+    } else if (c->htp->recv_timeo.tv_sec || c->htp->recv_timeo.tv_usec) {
+        r = &c->htp->recv_timeo;
+    }
+
+    if (c->send_timeo.tv_sec || c->send_timeo.tv_usec) {
+        w = &c->send_timeo;
+    } else if (c->htp->send_timeo.tv_sec || c->htp->send_timeo.tv_usec) {
+        w = &c->htp->send_timeo;
+    }
+
+    bufferevent_set_timeouts(c->bev, waiting ? r : NULL, w);
+}
+
 static int
 htp__request_parse_fini_(htparser * p)
 {
@@ -2166,6 +2192,9 @@ htp__request_parse_fini_(htparser * p)
      * path needs to be tracked down.
      *
      */
+    /* request fully read: no read timeout while the handler runs */
+    htp__connection_read_timeout_(c, 0);
+
     if (c->request && c->request->cb) {
             (c->request->cb)(c->request, c->request->cbarg);
     }
@@ -2908,6 +2937,9 @@ htp__connection_writecb_(struct bufferevent * bev, void * arg)
         htparser_init(conn->parser, type);
         htparser_set_userdata(conn->parser, conn);
 
+        /* waiting for the next request: read timeout back on */
+        htp__connection_read_timeout_(conn, 1);
+
         return;
     } else {
         log_debug("goodbye connection");
@@ -2923,6 +2955,7 @@ static void
 htp__connection_eventcb_(struct bufferevent * bev, short events, void * arg)
 {
     evhtp_connection_t * c = arg;
+
 
     log_debug("%p %p eventcb %s%s%s%s", arg, (void *)bev,
         events & BEV_EVENT_CONNECTED ? "connected" : "",
@@ -4277,6 +4310,17 @@ evhtp_parse_query(const char * query, size_t len)
         EVHTP_PARSE_QUERY_FLAG_STRICT);
 }
 
+/* A handler can block this thread's event loop for a long time, leaving
+   libevent's cached clock stale; a write timeout armed from it would expire
+   before the reply is sent.  Refresh it before queuing output. */
+static void
+htp__connection_fresh_time_(evhtp_connection_t * c)
+{
+    if (c && c->bev) {
+        event_base_update_cache_time(bufferevent_get_base(c->bev));
+    }
+}
+
 void
 evhtp_send_reply_start(evhtp_request_t * request, evhtp_res code)
 {
@@ -4290,6 +4334,7 @@ evhtp_send_reply_start(evhtp_request_t * request, evhtp_res code)
         return;
     }
 
+    htp__connection_fresh_time_(c);
     bufferevent_write_buffer(c->bev, reply_buf);
     evbuffer_drain(reply_buf, -1);
 }
@@ -4301,6 +4346,7 @@ evhtp_send_reply_body(evhtp_request_t * request, struct evbuffer * buf)
 
     c = request->conn;
 
+    htp__connection_fresh_time_(c);
     bufferevent_write_buffer(c->bev, buf);
 }
 
@@ -4331,6 +4377,7 @@ evhtp_send_reply(evhtp_request_t * request, evhtp_res code)
     bev = c->bev;
 
     log_debug("writing to bev %p", bev);
+    htp__connection_fresh_time_(c);
     bufferevent_write_buffer(bev, reply_buf);
 
     evbuffer_drain(reply_buf, -1);

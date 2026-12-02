@@ -353,8 +353,12 @@ Each option below is tagged with its *scope*:
   client.  Default is no timeout/unlimited.
 
 * ``connectTimeout`` *(per-listener)* - A :green:`Number`, amount of
-  time in seconds (or fraction thereof) to wait for a connected client
-  to send a request.  Default is no timeout/unlimited.
+  time in seconds (or fraction thereof) that a client may stay silent
+  while the server waits on it: before or during sending a request,
+  while it is being sent a reply, or while a kept-alive connection sits
+  idle.  Any data sent or received restarts the clock.  It does not
+  apply while a handler runs (see ``scriptTimeout``).  Default is no
+  timeout/unlimited.
 
 **Process lifecycle**
 

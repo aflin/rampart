@@ -254,7 +254,11 @@ pid=server.start(
       map:
       {
         "/quiet":  function(req) { sleep(2.5); return {text: "quiet"}; },
-        "/ping":   function(req) { return {text: "ping"}; }
+        "/ping":   function(req) { return {text: "ping"}; },
+        "/echo":   function(req) {
+                       return {text: req.headers["Content-Type"] + "|" +
+                                     rampart.utils.bufferToString(req.body)};
+                   }
       }
     }
     ]
@@ -269,6 +273,15 @@ testFeature.waitServer("https://127.0.0.1:8287/sample");
 testFeature.waitServer("http://127.0.0.1:8288/ping");
 
 testFeature("server is running", rampart.utils.kill(pid,0) );
+
+testFeature("curl postJSON sends an object or an array as JSON", function() {
+    var o = curl.fetch("http://127.0.0.1:8288/echo", {postJSON: {a: 1}});
+    var a = curl.fetch("http://127.0.0.1:8288/echo", {postJSON: [{a: 1}, 2]});
+    if (o.text == 'application/json|{"a":1}' && a.text == 'application/json|[{"a":1},2]')
+        return true;
+    console.log(o.text, a.text);
+    return false;
+});
 
 testFeature("curl secure request/redirect/follow", function() {
     var res=curl.fetch("https://yahoo.com/");
