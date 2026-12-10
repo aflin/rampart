@@ -1,3 +1,38 @@
+v0.7.8
+    -rampart-auth           SECURITY: an empty reset token could set an
+                            account's password.  Update any copies of
+                            apps/auth.js and auth-plugins.  Fixed races in
+                            login lockout, one-time tokens and user
+                            creation, and cleanup of expired records.
+    -rampart-crypto         Fixed crypto.passwd and passwdCheck crashing,
+                            or returning wrong results, when used by several
+                            threads at once (as in simultaneous logins).
+    -rampart-lmdb           CHANGE: one open transaction per thread and
+                            database environment.
+                            CHANGE: get and del with just an empty key now
+                            match nothing, not the first record.
+                            Fixed crashes, wrong reads and hangs when
+                            threads or processes share a database.
+    -rampart-utils          New rampart.utils.forkpipe(): run a program and
+                            exchange data with it over pipes.  Writes are
+                            queued and sent whole, stderr is kept apart, and
+                            the program inherits only stdin, stdout and
+                            stderr.
+    -rampart-nodeshim       child_process: programs no longer inherit the
+                            parent's open sockets and files (a server's
+                            connections and databases), which also left
+                            requests hanging.
+    -rampart-llm            Fixed text being dropped when it arrived in the
+                            same event as the end of the reply or a tool
+                            call; reasoning sent as "reasoning" is now read.
+                            New client options noProbe (no request until
+                            query()) and curlOptions.
+    -llm-demo               Rewritten as a chat interface with user accounts,
+                            models and MCP servers added by URL, web search,
+                            image and document attachments, and chat history
+                            kept in the browser or on the server.  The RAG
+                            demo and code chat pages are removed.
+
 v0.7.7
     -TextDecoder            utf-8 decoding is now native: a 450 KB file
                             decodes in milliseconds instead of ~30

@@ -54,7 +54,8 @@ static const char ascii_dollar[] = { 0x24, 0x00 };
 static char *md5crypt(const char *passwd, const char *magic, const char *salt)
 {
     /* "$apr1$..salt..$.......md5hash..........\0" */
-    static char out_buf[6 + 9 + 24 + 2];
+    /* one per thread: the result is returned in it */
+    static __thread char out_buf[6 + 9 + 24 + 2];
     unsigned char buf[MD5_DIGEST_LENGTH];
     char ascii_magic[5];         /* "apr1" plus '\0' */
     char ascii_salt[9];          /* Max 8 chars plus '\0' */
@@ -225,7 +226,8 @@ static char *shacrypt(const char *passwd, const char *magic, const char *salt)
 # define ROUNDS_MAX 999999999
 
     /* "$6$rounds=<N>$......salt......$...shahash(up to 86 chars)...\0" */
-    static char out_buf[3 + 17 + 17 + 86 + 1];
+    /* one per thread: the result is returned in it */
+    static __thread char out_buf[3 + 17 + 17 + 86 + 1];
     unsigned char buf[SHA512_DIGEST_LENGTH];
     unsigned char temp_buf[SHA512_DIGEST_LENGTH];
     size_t buf_size = 0;

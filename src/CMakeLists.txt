@@ -1828,6 +1828,8 @@ endif()
 install(
     DIRECTORY ${PROJECT_SOURCE_DIR}/unsupported_extras/
     DESTINATION "${CMAKE_INSTALL_PREFIX}/unsupported_extras"
+    # what a demo run in the source tree leaves behind (its user database among it)
+    REGEX "/llm-demo/(data|logs|server\\.pid)$" EXCLUDE
 )
 
 # include files

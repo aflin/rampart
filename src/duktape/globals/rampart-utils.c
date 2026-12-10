@@ -20,6 +20,9 @@
 #include <limits.h>
 #include <fcntl.h>
 #include <poll.h>
+#ifdef __linux__
+#include <sys/syscall.h>   /* SYS_close_range */
+#endif
 #include <sys/mman.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
@@ -10992,6 +10995,888 @@ duk_ret_t duk_rp_fopen_buffer(duk_context *ctx)
 }
 
 
+/* **************************************************************************
+   rampart.utils.forkpipe(): run a program connected by pipes.
+
+   The sibling of forkpty() for programs that exchange data rather than
+   drive a terminal.  Writes are queued and sent whole, stderr is separate,
+   and the program receives descriptors 0-2 only.
+
+   A handle belongs to the thread (and process) that made it.  All state is
+   in an FPIPE found by the id stored on the handle, so a copy of the handle
+   in another thread is refused instead of following a stale pointer.  The
+   handle sits in the global stash while the program runs; its finalizer
+   (not copied between threads) frees the FPIPE.
+************************************************************************** */
+
+#define FP_STDERR_KEEP   65536
+#define FP_TICK_US       20000
+#define FP_PIPE_GRACE    0.2    /* output held open by a grandchild */
+
+typedef struct {
+    char *p;
+    size_t off, len, cap;       /* data is p[off .. off+len) */
+} FPBUF;
+
+typedef struct fpipe {
+    struct fpipe *next;
+    unsigned int id;
+    duk_context *ctx;
+    void *thisptr;
+    int thrno;
+    pid_t owner;                /* the process that spawned */
+    pid_t pid;
+    int in, out, err;           /* our ends, -1 when closed */
+    struct event *ev_in, *ev_out, *ev_err, *ev_tick;
+    FPBUF wr, ob, eb;
+    size_t max_pending;
+    double kill_wait;           /* seconds */
+    double kill_at;             /* 0 = not closing */
+    double exited_at;
+    int exit_status, exit_signal;
+    int exited;                 /* the child has been reaped */
+    int done;                   /* exited and both outputs drained */
+    int close_sent;             /* "close" has been dispatched */
+    int close_input;            /* closeStdin() waiting on the queue */
+    int new_out, new_err;       /* bytes no callback has been told about */
+    int out_paused;
+    int busy;                   /* inside a callback */
+    int orphan;                 /* finalized while busy: free afterwards */
+} FPIPE;
+
+static FPIPE *fp_list = NULL;
+static unsigned int fp_next_id = 1;
+static pthread_mutex_t fp_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t fp_exit_once = PTHREAD_ONCE_INIT;
+static volatile int fp_exiting = 0;
+
+static double fp_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+static void fp_buf_add(FPBUF *b, const char *data, size_t n)
+{
+    if (b->off + b->len + n > b->cap)
+    {
+        if (b->off)
+        {
+            memmove(b->p, b->p + b->off, b->len);
+            b->off = 0;
+        }
+        if (b->len + n > b->cap)
+        {
+            size_t cap = b->cap ? b->cap : 4096;
+            while (cap < b->len + n) cap *= 2;
+            REMALLOC(b->p, cap);
+            b->cap = cap;
+        }
+    }
+    memcpy(b->p + b->off + b->len, data, n);
+    b->len += n;
+}
+
+static void fp_buf_drop(FPBUF *b, size_t n)
+{
+    b->off += n;
+    b->len -= n;
+    if (!b->len) b->off = 0;
+}
+
+static void fp_close_fd(int *fd, struct event **ev)
+{
+    if (*ev)
+    {
+        event_del(*ev);
+        event_free(*ev);
+        *ev = NULL;
+    }
+    if (*fd >= 0)
+    {
+        close(*fd);
+        *fd = -1;
+    }
+}
+
+/* read whatever is waiting on stdout or stderr; closes the fd at EOF */
+static void fp_fill(FPIPE *fp, int is_err)
+{
+    char chunk[65536];
+    int *fd = is_err ? &fp->err : &fp->out;
+    struct event **ev = is_err ? &fp->ev_err : &fp->ev_out;
+    FPBUF *b = is_err ? &fp->eb : &fp->ob;
+    size_t total = 0;
+
+    while (*fd >= 0 && total < 4 * 1024 * 1024)
+    {
+        if (!is_err && b->len >= fp->max_pending)
+        {
+            /* nobody is reading: stop taking data until they do */
+            if (*ev && !fp->out_paused)
+            {
+                event_del(*ev);
+                fp->out_paused = 1;
+            }
+            return;
+        }
+        ssize_t n = read(*fd, chunk, sizeof(chunk));
+        if (n > 0)
+        {
+            fp_buf_add(b, chunk, (size_t)n);
+            total += (size_t)n;
+            if (is_err)
+            {
+                fp->new_err = 1;
+                if (b->len > FP_STDERR_KEEP)    /* keep the latest */
+                    fp_buf_drop(b, b->len - FP_STDERR_KEEP);
+            }
+            else
+                fp->new_out = 1;
+        }
+        else if (n < 0 && errno == EINTR)
+            continue;
+        else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            return;
+        else
+        {
+            fp_close_fd(fd, ev);                /* EOF or error */
+            return;
+        }
+    }
+}
+
+static void fp_resume(FPIPE *fp)
+{
+    if (fp->out_paused && fp->ob.len < fp->max_pending)
+    {
+        fp->out_paused = 0;
+        if (fp->ev_out) event_add(fp->ev_out, NULL);
+    }
+}
+
+/* send as much queued input as the pipe takes now */
+static void fp_flush(FPIPE *fp)
+{
+    while (fp->in >= 0 && fp->wr.len)
+    {
+        ssize_t n = write(fp->in, fp->wr.p + fp->wr.off, fp->wr.len);
+        if (n > 0)
+            fp_buf_drop(&fp->wr, (size_t)n);
+        else if (n < 0 && errno == EINTR)
+            continue;
+        else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+        {
+            if (fp->ev_in) event_add(fp->ev_in, NULL);
+            return;
+        }
+        else
+        {
+            fp->wr.len = fp->wr.off = 0;        /* the program stopped reading */
+            fp_close_fd(&fp->in, &fp->ev_in);
+            return;
+        }
+    }
+    if (fp->in >= 0 && !fp->wr.len)
+    {
+        if (fp->ev_in) event_del(fp->ev_in);
+        if (fp->close_input) fp_close_fd(&fp->in, &fp->ev_in);
+    }
+}
+
+/* reap, escalate a close(), and notice when everything is over */
+static void fp_check(FPIPE *fp)
+{
+    if (!fp->exited)
+    {
+        int status = 0;
+        pid_t r = waitpid(fp->pid, &status, WNOHANG);
+        if (r == fp->pid)
+        {
+            fp->exited = 1;
+            if (WIFEXITED(status)) fp->exit_status = WEXITSTATUS(status);
+            else if (WIFSIGNALED(status))
+            {
+                fp->exit_signal = WTERMSIG(status);
+                fp->exit_status = -1;
+            }
+        }
+        else if (r == -1 && errno == ECHILD)    /* reaped elsewhere */
+        {
+            fp->exited = 1;
+            fp->exit_status = -1;
+        }
+        if (fp->exited)
+        {
+            fp->exited_at = fp_now();
+            exec_wait_end();
+            fp->wr.len = fp->wr.off = 0;
+            fp_close_fd(&fp->in, &fp->ev_in);
+        }
+        else if (fp->kill_at && fp_now() >= fp->kill_at)
+            kill(fp->pid, SIGKILL);
+    }
+    if (fp->exited && !fp->done)
+    {
+        fp_fill(fp, 0);
+        fp_fill(fp, 1);
+        if ((fp->out < 0 && fp->err < 0) ||
+            (!fp->out_paused && fp_now() - fp->exited_at > FP_PIPE_GRACE))
+        {
+            fp_close_fd(&fp->out, &fp->ev_out);
+            fp_close_fd(&fp->err, &fp->ev_err);
+            fp->done = 1;
+        }
+    }
+}
+
+static void fp_free(FPIPE *fp)
+{
+    pthread_mutex_lock(&fp_lock);
+    for (FPIPE **p = &fp_list; *p; p = &(*p)->next)
+        if (*p == fp)
+        {
+            *p = fp->next;
+            break;
+        }
+    pthread_mutex_unlock(&fp_lock);
+    free(fp->wr.p);
+    free(fp->ob.p);
+    free(fp->eb.p);
+    free(fp);
+}
+
+static void fp_stash(duk_context *ctx, duk_idx_t this_idx, unsigned int id, int keep)
+{
+    this_idx = duk_normalize_index(ctx, this_idx);
+    duk_push_global_stash(ctx);
+    if (!duk_get_prop_string(ctx, -1, "forkpipes"))
+    {
+        duk_pop(ctx);
+        duk_push_object(ctx);
+        duk_dup(ctx, -1);
+        duk_put_prop_string(ctx, -3, "forkpipes");
+    }
+    duk_push_uint(ctx, id);
+    if (keep)
+    {
+        duk_dup(ctx, this_idx);
+        duk_put_prop(ctx, -3);
+    }
+    else
+        duk_del_prop(ctx, -2);
+    duk_pop_2(ctx);
+}
+
+/* call the listener for `event' with the handle as `this' */
+static void fp_call(FPIPE *fp, const char *event, const char *prop)
+{
+    duk_context *ctx = fp->ctx;
+    RPTHR *thr = get_current_thread();
+    duk_context *save = thr->ctx;
+    duk_idx_t top = duk_get_top(ctx);
+    duk_idx_t nargs = 0;
+
+    thr->ctx = ctx;
+    duk_push_heapptr(ctx, fp->thisptr);
+    if (duk_get_prop_string(ctx, -1, prop) && duk_is_function(ctx, -1))
+    {
+        duk_dup(ctx, -2);
+        if (!strcmp(event, "close"))
+        {
+            duk_push_int(ctx, fp->exit_status);
+            duk_push_int(ctx, fp->exit_signal);
+            nargs = 2;
+        }
+        fp->busy++;
+        if (duk_pcall_method(ctx, nargs) != DUK_EXEC_SUCCESS)
+        {
+            const char *msg = duk_is_error(ctx, -1) && duk_get_prop_string(ctx, -1, "stack")
+                              ? duk_safe_to_string(ctx, -1) : duk_safe_to_string(ctx, -1);
+            fprintf(stderr, "Error in forkpipe '%s' callback: %s\n", event, msg);
+        }
+        fp->busy--;
+    }
+    duk_set_top(ctx, top);
+    thr->ctx = save;
+}
+
+/* deliver pending events; may free fp, so callers must not touch it after */
+static void fp_dispatch(FPIPE *fp)
+{
+    if (fp->new_out)
+    {
+        fp->new_out = 0;
+        fp_call(fp, "data", DUK_HIDDEN_SYMBOL("fp_data"));
+    }
+    if (!fp->orphan && fp->new_err)
+    {
+        fp->new_err = 0;
+        fp_call(fp, "stderr", DUK_HIDDEN_SYMBOL("fp_stderr"));
+    }
+    if (!fp->orphan && fp->done && !fp->close_sent)
+    {
+        fp->close_sent = 1;
+        if (fp->ev_tick) event_del(fp->ev_tick);
+        fp_call(fp, "close", DUK_HIDDEN_SYMBOL("fp_close"));
+        if (!fp->orphan && fp->close_sent)
+        {
+            /* nothing more will happen: let the handle be collected */
+            duk_context *ctx = fp->ctx;
+            duk_push_heapptr(ctx, fp->thisptr);
+            fp_stash(ctx, -1, fp->id, 0);
+            duk_pop(ctx);       /* may run the finalizer */
+            return;
+        }
+    }
+    if (fp->orphan && !fp->busy) fp_free(fp);
+}
+
+static void fp_on_event(evutil_socket_t fd, short what, void *arg)
+{
+    FPIPE *fp = (FPIPE *)arg;
+    (void)what;
+    if (fp->owner != getpid() || fp->busy) return;
+    if (fd >= 0 && fd == fp->in) { fp_flush(fp); return; }
+    if (fd >= 0 && fd == fp->out) fp_fill(fp, 0);
+    else if (fd >= 0 && fd == fp->err) fp_fill(fp, 1);
+    else fp_check(fp);
+    fp_dispatch(fp);
+}
+
+static void fp_kill_all(void *arg)
+{
+    pid_t me = getpid();
+    (void)arg;
+    fp_exiting = 1;
+    pthread_mutex_lock(&fp_lock);
+    for (FPIPE *fp = fp_list; fp; fp = fp->next)
+        if (fp->owner == me && !fp->exited) kill(fp->pid, SIGTERM);
+    for (int i = 0; i < 25; i++)
+    {
+        int left = 0;
+        for (FPIPE *fp = fp_list; fp; fp = fp->next)
+            if (fp->owner == me && !fp->exited)
+            {
+                if (waitpid(fp->pid, NULL, WNOHANG) == 0) left++;
+                else fp->exited = 1;
+            }
+        if (!left) break;
+        usleep(10000);
+    }
+    for (FPIPE *fp = fp_list; fp; fp = fp->next)
+        if (fp->owner == me && !fp->exited) kill(fp->pid, SIGKILL);
+    pthread_mutex_unlock(&fp_lock);
+}
+
+static void fp_register_exit(void)
+{
+    add_exit_func(fp_kill_all, NULL);
+}
+
+static duk_ret_t duk_rp_forkpipe_finalizer(duk_context *ctx)
+{
+    unsigned int id = 0;
+    FPIPE *fp = NULL;
+
+    if (fp_exiting) return 0;
+    if (duk_get_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("fp_id"))) id = duk_get_uint(ctx, -1);
+    duk_pop(ctx);
+
+    pthread_mutex_lock(&fp_lock);
+    for (FPIPE *p = fp_list; p; p = p->next)
+        if (p->id == id && p->thisptr == duk_get_heapptr(ctx, 0)) { fp = p; break; }
+    pthread_mutex_unlock(&fp_lock);
+    if (!fp) return 0;
+
+    if (fp->owner == getpid() && !fp->exited)
+    {
+        /* the heap is going away with the program still running */
+        kill(fp->pid, SIGKILL);
+        waitpid(fp->pid, NULL, 0);
+        fp->exited = 1;
+        exec_wait_end();
+    }
+    if (fp->owner == getpid())
+    {
+        fp_close_fd(&fp->in, &fp->ev_in);
+        fp_close_fd(&fp->out, &fp->ev_out);
+        fp_close_fd(&fp->err, &fp->ev_err);
+        if (fp->ev_tick)
+        {
+            event_del(fp->ev_tick);
+            event_free(fp->ev_tick);
+            fp->ev_tick = NULL;
+        }
+    }
+    if (fp->busy) fp->orphan = 1;
+    else fp_free(fp);
+    return 0;
+}
+
+/* the FPIPE of `this', which is left on the stack */
+static FPIPE *fp_this(duk_context *ctx, const char *method)
+{
+    unsigned int id = 0;
+    FPIPE *fp = NULL;
+
+    duk_push_this(ctx);
+    if (duk_is_object(ctx, -1))
+    {
+        if (duk_get_prop_string(ctx, -1, DUK_HIDDEN_SYMBOL("fp_id"))) id = duk_get_uint(ctx, -1);
+        duk_pop(ctx);
+    }
+    pthread_mutex_lock(&fp_lock);
+    for (FPIPE *p = fp_list; p; p = p->next)
+        if (p->id == id && p->thisptr == duk_get_heapptr(ctx, -1)) { fp = p; break; }
+    pthread_mutex_unlock(&fp_lock);
+
+    if (!fp || fp->thrno != get_thread_num() || fp->owner != getpid())
+        RP_THROW(ctx, "forkpipe.%s: a handle can only be used by the thread and process that made it", method);
+    return fp;
+}
+
+static duk_ret_t duk_rp_forkpipe_write(duk_context *ctx)
+{
+    duk_size_t n;
+    const char *data = (const char *)REQUIRE_STR_OR_BUF(ctx, 0, &n,
+                           "forkpipe.write: data must be a String or Buffer");
+    FPIPE *fp = fp_this(ctx, "write");
+
+    if (!fp->exited) fp_flush(fp);
+    if (fp->exited || fp->in < 0 || fp->close_input)
+        RP_THROW(ctx, "forkpipe.write: the program's input is closed");
+    if (n > fp->max_pending || fp->wr.len > fp->max_pending - n)
+        RP_THROW(ctx, "forkpipe.write: more than maxPending (%lu bytes) is waiting to be sent",
+                 (unsigned long)fp->max_pending);
+    fp_buf_add(&fp->wr, data, n);
+    fp_flush(fp);
+    if (fp->in < 0)
+        RP_THROW(ctx, "forkpipe.write: the program's input is closed");
+    duk_push_number(ctx, (double)n);
+    return 1;
+}
+
+static duk_ret_t duk_rp_forkpipe_close_stdin(duk_context *ctx)
+{
+    FPIPE *fp = fp_this(ctx, "closeStdin");
+    fp->close_input = 1;
+    fp_flush(fp);
+    return 0;
+}
+
+static duk_ret_t fp_read_common(duk_context *ctx, int is_err)
+{
+    int max = duk_is_undefined(ctx, 0) ? 0 :
+              REQUIRE_POSINT(ctx, 0, "forkpipe.read: maxBytes must be a positive Number");
+    FPIPE *fp = fp_this(ctx, is_err ? "readErr" : "read");
+    FPBUF *b = is_err ? &fp->eb : &fp->ob;
+    size_t n;
+
+    fp_fill(fp, is_err);
+    n = b->len;
+    if (max && n > (size_t)max) n = (size_t)max;
+    void *out = duk_push_fixed_buffer(ctx, n);
+    if (n)
+    {
+        memcpy(out, b->p + b->off, n);
+        fp_buf_drop(b, n);
+    }
+    if (!is_err) fp_resume(fp);
+    return 1;
+}
+
+static duk_ret_t duk_rp_forkpipe_read(duk_context *ctx)    { return fp_read_common(ctx, 0); }
+static duk_ret_t duk_rp_forkpipe_read_err(duk_context *ctx) { return fp_read_common(ctx, 1); }
+
+/* push the next line of stdout, if there is a whole one (or the last one) */
+static int fp_push_line(duk_context *ctx, FPIPE *fp)
+{
+    const char *s = fp->ob.p + fp->ob.off;
+    const char *nl = fp->ob.len ? memchr(s, '\n', fp->ob.len) : NULL;
+    size_t len, used;
+
+    if (nl)
+    {
+        len = (size_t)(nl - s);
+        used = len + 1;
+    }
+    else if (fp->ob.len && (fp->out < 0 || fp->ob.len >= fp->max_pending))
+        len = used = fp->ob.len;
+    else
+        return 0;
+    if (len && s[len - 1] == '\r') len--;
+    duk_push_lstring(ctx, s, len);
+    fp_buf_drop(&fp->ob, used);
+    fp_resume(fp);
+    return 1;
+}
+
+static duk_ret_t duk_rp_forkpipe_read_line(duk_context *ctx)
+{
+    double ms = duk_is_undefined(ctx, 0) ? 0 :
+                REQUIRE_NUMBER(ctx, 0, "forkpipe.readLine: timeout must be a Number (milliseconds)");
+    FPIPE *fp = fp_this(ctx, "readLine");
+    double deadline = fp_now() + ms / 1000.0;
+
+    for (;;)
+    {
+        fp_flush(fp);
+        fp_fill(fp, 0);
+        fp_fill(fp, 1);
+        if (fp_push_line(ctx, fp)) return 1;
+        fp_check(fp);
+        if (fp->done)
+            return fp_push_line(ctx, fp);
+        double left = deadline - fp_now();
+        if (left <= 0) return 0;
+
+        struct pollfd p[3];
+        int n = 0;
+        if (fp->out >= 0) { p[n].fd = fp->out; p[n].events = POLLIN; n++; }
+        if (fp->err >= 0) { p[n].fd = fp->err; p[n].events = POLLIN; n++; }
+        if (fp->in >= 0 && fp->wr.len) { p[n].fd = fp->in; p[n].events = POLLOUT; n++; }
+        /* wake regularly to notice an exit that leaves a pipe open */
+        poll(p, (nfds_t)n, left > 0.02 ? 20 : (int)(left * 1000) + 1);
+    }
+}
+
+static duk_ret_t duk_rp_forkpipe_kill(duk_context *ctx)
+{
+    int sig = duk_is_undefined(ctx, 0) ? SIGTERM :
+              REQUIRE_INT(ctx, 0, "forkpipe.kill: signal must be a Number");
+    FPIPE *fp = fp_this(ctx, "kill");
+    fp_check(fp);
+    duk_push_boolean(ctx, !fp->exited && kill(fp->pid, sig) == 0);
+    return 1;
+}
+
+static duk_ret_t duk_rp_forkpipe_close(duk_context *ctx)
+{
+    FPIPE *fp = fp_this(ctx, "close");
+    fp->wr.len = fp->wr.off = 0;
+    fp_close_fd(&fp->in, &fp->ev_in);
+    if (!fp->exited && !fp->kill_at)
+    {
+        kill(fp->pid, SIGTERM);
+        fp->kill_at = fp_now() + fp->kill_wait;
+    }
+    return 0;
+}
+
+static duk_ret_t duk_rp_forkpipe_on(duk_context *ctx)
+{
+    const char *event = REQUIRE_STRING(ctx, 0, "forkpipe.on: the event name must be a String");
+    REQUIRE_FUNCTION(ctx, 1, "forkpipe.on: the listener must be a Function");
+    FPIPE *fp = fp_this(ctx, "on");        /* `this' is now at index 2 */
+    const char *prop = NULL;
+
+    if (!strcmp(event, "data"))
+    {
+        prop = DUK_HIDDEN_SYMBOL("fp_data");
+        if (fp->ob.len) fp->new_out = 1;
+    }
+    else if (!strcmp(event, "stderr"))
+    {
+        prop = DUK_HIDDEN_SYMBOL("fp_stderr");
+        if (fp->eb.len) fp->new_err = 1;
+    }
+    else if (!strcmp(event, "close"))
+    {
+        prop = DUK_HIDDEN_SYMBOL("fp_close");
+        fp->close_sent = 0;
+    }
+    else
+        RP_THROW(ctx, "forkpipe.on: unknown event '%s' (data, stderr or close)", event);
+
+    duk_dup(ctx, 1);
+    duk_put_prop_string(ctx, 2, prop);
+
+    /* after the end: wake once more to deliver what is pending */
+    if (fp->done && (fp->new_out || fp->new_err || !fp->close_sent) && fp->ev_tick)
+    {
+        struct timeval tv = {0, 1000};
+        fp_stash(ctx, 2, fp->id, 1);
+        event_add(fp->ev_tick, &tv);
+    }
+    return 1;
+}
+
+/* close every descriptor from `from' up; only async-signal-safe calls */
+static void fp_close_from(int from, long max)
+{
+#if defined(__linux__) && defined(SYS_close_range)
+    if (syscall(SYS_close_range, (unsigned int)from, ~0U, 0U) == 0) return;
+#elif defined(__FreeBSD__)
+    closefrom(from);
+    return;
+#endif
+    for (long fd = from; fd < max; fd++) close((int)fd);
+}
+
+static void fp_free_args(char **args)
+{
+    if (!args) return;
+    for (int i = 0; args[i]; i++) free(args[i]);
+    free(args);
+}
+
+static void fp_add_arg(duk_context *ctx, duk_idx_t idx, char ***args, int *n)
+{
+    idx = duk_normalize_index(ctx, idx);
+    duk_dup(ctx, idx);
+    if (duk_is_object(ctx, -1)) duk_json_encode(ctx, -1);
+    REMALLOC(*args, sizeof(char *) * (size_t)(*n + 2));
+    (*args)[(*n)++] = strdup(duk_safe_to_string(ctx, -1));
+    (*args)[*n] = NULL;
+    duk_pop(ctx);
+}
+
+#define FP_STDERR_PIPE    0
+#define FP_STDERR_INHERIT 1
+#define FP_STDERR_NULL    2
+
+static const char *fp_stage[] = {"set up pipes for", "change directory for", "run"};
+
+duk_ret_t duk_rp_forkpipe(duk_context *ctx)
+{
+    const char *path = REQUIRE_STRING(ctx, 0, "forkpipe: the first parameter must be the command (String)");
+    duk_idx_t nargs = duk_get_top(ctx), start = 1, i;
+    const char *cd = NULL;
+    char **args = NULL, **env = NULL;
+    int argc = 0, err_mode = FP_STDERR_PIPE, append = 0;
+    double max_pending = 64 * 1024 * 1024, kill_wait = 2000;
+    duk_idx_t opt = -1;
+
+    if (nargs > 1 && duk_is_object(ctx, 1) && !duk_is_array(ctx, 1) && !duk_is_function(ctx, 1))
+    {
+        opt = 1;
+        start = 2;
+        if (duk_get_prop_string(ctx, opt, "stderr") && !duk_is_undefined(ctx, -1))
+        {
+            const char *s = REQUIRE_STRING(ctx, -1, "forkpipe: option 'stderr' must be a String");
+            if (!strcmp(s, "inherit")) err_mode = FP_STDERR_INHERIT;
+            else if (!strcmp(s, "null")) err_mode = FP_STDERR_NULL;
+            else if (strcmp(s, "pipe"))
+                RP_THROW(ctx, "forkpipe: option 'stderr' must be \"pipe\", \"inherit\" or \"null\"");
+        }
+        duk_pop(ctx);
+        if (duk_get_prop_string(ctx, opt, "maxPending") && !duk_is_undefined(ctx, -1))
+            max_pending = REQUIRE_NUMBER(ctx, -1, "forkpipe: option 'maxPending' must be a Number");
+        duk_pop(ctx);
+        if (duk_get_prop_string(ctx, opt, "killWait") && !duk_is_undefined(ctx, -1))
+            kill_wait = REQUIRE_NUMBER(ctx, -1, "forkpipe: option 'killWait' must be a Number");
+        duk_pop(ctx);
+        if (max_pending < 1 || kill_wait < 0)
+            RP_THROW(ctx, "forkpipe: 'maxPending' must be positive and 'killWait' not negative");
+        if (duk_get_prop_string(ctx, opt, "appendEnv") && !duk_is_undefined(ctx, -1))
+            append = REQUIRE_BOOL(ctx, -1, "forkpipe: option 'appendEnv' must be a Boolean");
+        duk_pop(ctx);
+        /* the strings below stay on the stack until the program has started */
+        if (duk_get_prop_string(ctx, opt, "cd") && !duk_is_undefined(ctx, -1))
+            cd = REQUIRE_STRING(ctx, -1, "forkpipe: option 'cd' must be a String");
+        else
+        {
+            duk_pop(ctx);
+            if (duk_get_prop_string(ctx, opt, "changeDirectory") && !duk_is_undefined(ctx, -1))
+                cd = REQUIRE_STRING(ctx, -1, "forkpipe: option 'changeDirectory' must be a String");
+        }
+        if (duk_get_prop_string(ctx, opt, "env") && !duk_is_undefined(ctx, -1))
+        {
+            duk_dup(ctx, -1);
+            env = make_env(ctx, append);
+            duk_pop(ctx);
+        }
+        duk_pop(ctx);
+    }
+
+    REMALLOC(args, sizeof(char *) * 2);
+    args[argc++] = strdup(path);
+    args[argc] = NULL;
+    for (i = start; i < nargs; i++)
+        fp_add_arg(ctx, i, &args, &argc);
+    if (opt >= 0)
+    {
+        if (duk_get_prop_string(ctx, opt, "args") && !duk_is_undefined(ctx, -1))
+        {
+            if (!duk_is_array(ctx, -1))
+            {
+                fp_free_args(args);
+                free_made_env(env);
+                RP_THROW(ctx, "forkpipe: option 'args' must be an Array");
+            }
+            for (duk_uarridx_t k = 0; k < duk_get_length(ctx, -1); k++)
+            {
+                duk_get_prop_index(ctx, -1, k);
+                fp_add_arg(ctx, -1, &args, &argc);
+                duk_pop(ctx);
+            }
+        }
+        duk_pop(ctx);
+    }
+
+    int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1}, report[2] = {-1, -1};
+    int failed = 0;
+    if (rp_pipe(in) == -1 || rp_pipe(out) == -1 || rp_pipe(report) == -1 ||
+        (err_mode == FP_STDERR_PIPE && rp_pipe(err) == -1))
+        failed = errno;
+
+    long max_fd = sysconf(_SC_OPEN_MAX);
+    if (max_fd < 0 || max_fd > 65536) max_fd = 65536;
+
+    pid_t pid = -1;
+    if (!failed)
+    {
+        exec_wait_begin();          /* so that we get the exit status */
+        pid = fork();
+        if (pid == -1)
+        {
+            failed = errno;
+            exec_wait_end();
+        }
+    }
+
+    if (pid == 0)
+    {
+        /* child: async-signal-safe calls only until exec */
+        int why[2] = {0, 0}, nul = -1;
+        /* lift everything above the stdio slots before filling them */
+        int r = fcntl(report[1], F_DUPFD, 10);
+        int a = fcntl(in[0], F_DUPFD, 10);
+        int b = fcntl(out[1], F_DUPFD, 10);
+        int c = -1;
+        if (err_mode == FP_STDERR_PIPE) c = fcntl(err[1], F_DUPFD, 10);
+        else if (err_mode == FP_STDERR_NULL && (nul = open("/dev/null", O_WRONLY)) >= 0)
+            c = fcntl(nul, F_DUPFD, 10);
+        if (r < 0 || a < 0 || b < 0 || (err_mode != FP_STDERR_INHERIT && c < 0) ||
+            dup2(a, 0) < 0 || dup2(b, 1) < 0 || (c >= 0 && dup2(c, 2) < 0) ||
+            dup2(r, 3) < 0)
+        {
+            why[1] = errno;
+            if (write(r >= 0 ? r : report[1], why, sizeof(why)) < 0) _exit(126);
+            _exit(127);
+        }
+        fcntl(3, F_SETFD, FD_CLOEXEC);
+        fp_close_from(4, max_fd);
+
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = SIG_DFL;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGPIPE, &sa, NULL);     /* rampart ignores it */
+        sigaction(SIGCHLD, &sa, NULL);
+        sigprocmask(SIG_SETMASK, &sa.sa_mask, NULL);
+
+        if (cd && chdir(cd))
+            why[0] = 1;
+        else
+        {
+            if (env) execvpe(path, args, env);
+            else execvp(path, args);
+            why[0] = 2;
+        }
+        why[1] = errno;
+        if (write(3, why, sizeof(why)) < 0) _exit(126);
+        _exit(127);
+    }
+
+    rp_pipe_close(in, 0);
+    rp_pipe_close(out, 1);
+    rp_pipe_close(err, 1);
+    rp_pipe_close(report, 1);
+    fp_free_args(args);
+    free_made_env(env);
+
+    int why[2] = {0, 0};
+    if (!failed)
+    {
+        ssize_t got;
+        do { got = read(report[0], why, sizeof(why)); } while (got < 0 && errno == EINTR);
+        if (got == (ssize_t)sizeof(why))
+        {
+            failed = why[1];
+            waitpid(pid, NULL, 0);
+            exec_wait_end();
+        }
+    }
+    rp_pipe_close(report, 0);
+    if (failed)
+    {
+        rp_pipe_close(in, 1);
+        rp_pipe_close(out, 0);
+        rp_pipe_close(err, 0);
+        RP_THROW(ctx, "forkpipe: could not %s %s: %s", fp_stage[why[0]], path, strerror(failed));
+    }
+
+    fcntl(in[1], F_SETFL, fcntl(in[1], F_GETFL) | O_NONBLOCK);
+    fcntl(out[0], F_SETFL, fcntl(out[0], F_GETFL) | O_NONBLOCK);
+    if (err[0] >= 0) fcntl(err[0], F_SETFL, fcntl(err[0], F_GETFL) | O_NONBLOCK);
+
+    pthread_once(&fp_exit_once, fp_register_exit);
+
+    FPIPE *fp = NULL;
+    CALLOC(fp, sizeof(FPIPE));
+    fp->ctx = ctx;
+    fp->thrno = get_thread_num();
+    fp->owner = getpid();
+    fp->pid = pid;
+    fp->in = in[1];
+    fp->out = out[0];
+    fp->err = err[0];
+    fp->max_pending = (size_t)max_pending;
+    fp->kill_wait = kill_wait / 1000.0;
+
+    duk_push_object(ctx);
+    fp->thisptr = duk_get_heapptr(ctx, -1);
+
+    pthread_mutex_lock(&fp_lock);
+    fp->id = fp_next_id++;
+    fp->next = fp_list;
+    fp_list = fp;
+    pthread_mutex_unlock(&fp_lock);
+
+    duk_push_uint(ctx, fp->id);
+    duk_put_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("fp_id"));
+    duk_push_string(ctx, "pid");
+    duk_push_int(ctx, (int)pid);
+    duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_CLEAR_WRITABLE | DUK_DEFPROP_SET_ENUMERABLE);
+
+    static const struct { const char *name; duk_c_function fn; duk_idx_t n; } methods[] = {
+        {"write",      duk_rp_forkpipe_write,       1},
+        {"closeStdin", duk_rp_forkpipe_close_stdin, 0},
+        {"read",       duk_rp_forkpipe_read,        1},
+        {"readLine",   duk_rp_forkpipe_read_line,   1},
+        {"readErr",    duk_rp_forkpipe_read_err,    1},
+        {"kill",       duk_rp_forkpipe_kill,        1},
+        {"close",      duk_rp_forkpipe_close,       0},
+        {"on",         duk_rp_forkpipe_on,          2},
+    };
+    for (size_t k = 0; k < sizeof(methods) / sizeof(methods[0]); k++)
+    {
+        duk_push_c_function(ctx, methods[k].fn, methods[k].n);
+        duk_put_prop_string(ctx, -2, methods[k].name);
+    }
+    duk_push_c_function(ctx, duk_rp_forkpipe_finalizer, 1);
+    duk_set_finalizer(ctx, -2);
+    fp_stash(ctx, -1, fp->id, 1);
+
+    struct event_base *base = get_current_thread()->base;
+    struct timeval tick = {0, FP_TICK_US};
+    fp->ev_in = event_new(base, fp->in, EV_WRITE | EV_PERSIST, fp_on_event, fp);
+    fp->ev_out = event_new(base, fp->out, EV_READ | EV_PERSIST, fp_on_event, fp);
+    event_add(fp->ev_out, NULL);
+    if (fp->err >= 0)
+    {
+        fp->ev_err = event_new(base, fp->err, EV_READ | EV_PERSIST, fp_on_event, fp);
+        event_add(fp->ev_err, NULL);
+    }
+    fp->ev_tick = event_new(base, -1, EV_PERSIST, fp_on_event, fp);
+    event_add(fp->ev_tick, &tick);
+
+    return 1;
+}
+
 #define PTYARGS struct pty_args
 
 PTYARGS {
@@ -14868,6 +15753,9 @@ void duk_printf_init(duk_context *ctx)
 
     duk_push_c_function(ctx, duk_rp_forkpty, DUK_VARARGS);
     duk_put_prop_string(ctx, -2, "forkpty");
+
+    duk_push_c_function(ctx, duk_rp_forkpipe, DUK_VARARGS);
+    duk_put_prop_string(ctx, -2, "forkpipe");
 
     duk_push_c_function(ctx, rp_fork, DUK_VARARGS);
     duk_put_prop_string(ctx, -2, "fork");

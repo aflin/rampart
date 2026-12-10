@@ -147,18 +147,18 @@ function extractToken(parsed) {
 
     var fr = choice.finish_reason || null;
 
-    if(fr === "stop")
-        return {token: "", thinking: false, finishReason: fr};
-
     /* tool_calls deltas — OpenAI streams these in chunks */
     if(choice.delta && getType(choice.delta.tool_calls) == 'Array')
-        return {token: "", thinking: false,
+        return {token: choice.delta.content || "", thinking: false,
                 toolCallsDelta: choice.delta.tool_calls,
                 finishReason: fr};
 
     /* reasoning_content is set by llama-server --reasoning-format deepseek */
-    if(choice.delta && choice.delta.reasoning_content)
-        return {token: choice.delta.reasoning_content, thinking: true,
+    /* (some servers name the field "reasoning") */
+    var reasoning = choice.delta &&
+                    (choice.delta.reasoning_content || choice.delta.reasoning);
+    if(typeof reasoning == 'string' && reasoning.length)
+        return {token: reasoning, thinking: true,
                 finishReason: fr};
 
     var tok = (choice.delta && choice.delta.content) ? choice.delta.content : "";
@@ -428,7 +428,6 @@ function query(prompt, callback, finalCallback, ep) {
                         return curl.cancel;
                     }
                 }
-                continue;
             }
 
             if(!result.token.length) continue;
@@ -482,8 +481,7 @@ function query(prompt, callback, finalCallback, ep) {
         }
     }
 
-    curl.fetchAsync(this.apiBase + endPoint,
-        {
+    var fetchOpts = {
             connectTimeout: 10,
             postJSON: postObj,
             headers:  reqHeaders,
@@ -526,8 +524,11 @@ function query(prompt, callback, finalCallback, ep) {
                     return false;
                 }
             }
-        },
+        };
+    /* instance.curlOptions: further curl options, such as "connect-to" */
+    if (this.curlOptions) Object.assign(fetchOpts, this.curlOptions);
 
+    curl.fetchAsync(this.apiBase + endPoint, fetchOpts,
         /* final callback – runs after the stream ends */
         function(r) {
             var rest = sseLines('', true);
@@ -714,6 +715,8 @@ function initBackend(self, defaults, opts) {
  * read this.capacity directly. discoverServerInfo() re-runs discovery
  * (useful if the server restarts with a different -c). */
 function attachCapacity(self) {
+    /* opts.noProbe: make no request until query() */
+    if (self.noProbe) { self.serverInfo = null; self.capacity = null; return; }
     var info = null;
     try { info = self.getServerInfo ? self.getServerInfo() : null; } catch(_) { info = null; }
     self.serverInfo = info || null;

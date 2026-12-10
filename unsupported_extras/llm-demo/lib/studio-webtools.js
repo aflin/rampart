@@ -1,15 +1,12 @@
-/*  llmchat-tools.js — the tools llmchat.js offers the model.
+/*  studio-webtools.js — the built-in web tools offered to the model.
 
-    Tools are declared in the OpenAI function-calling format
-    ({type:"function", function:{name, description, parameters}}) that
-    llama-server, vLLM, Ollama and the OpenAI API all accept.  The model
-    answers with tool_calls; llmchat.js runs each one through run() below
-    and returns the result as a {role:"tool", tool_call_id, content}
-    message.  Results are JSON strings.
+    studio-agent.js offers these alongside any MCP tools.  Results are JSON
+    strings.
 
       web_search        DuckDuckGo (results-page scraping, as ddgs does),
                         then Exa's keyless MCP search, then Brave (scraping),
-                        then Firecrawl's keyless search API
+                        then Firecrawl's keyless search API, and last
+                        Wikipedia's search API
       web_fetch         a web page's or document's text, by character range;
                         read through Exa when our own download is refused
 
@@ -199,6 +196,22 @@ var ENGINES = [
           return ((d && d.success && d.data && d.data.web) || []).map(function (x) {
               return { title: x.title, url: x.url, snippet: x.description };
           });
+      } },
+    /* last resort: an encyclopedia always answers */
+    { name: "wikipedia", json: true,
+      fetch: function (q) {
+          return curl.fetch("https://en.wikipedia.org/w/api.php?action=query&list=search" +
+                            "&format=json&srlimit=10&srsearch=" + encodeURIComponent(q), {
+              headers: ["User-Agent: rampart-chat/1.0"], "max-time": 12 });
+      },
+      blocked: function (r) { return r.status != 200; },
+      parse: function (d) {
+          return ((d && d.query && d.query.search) || []).map(function (x) {
+              return { title: x.title,
+                       url: "https://en.wikipedia.org/wiki/" + encodeURIComponent(x.title.replace(/ /g, "_")),
+                       snippet: String(x.snippet || "").replace(/<[^>]*>/g, "").replace(/&quot;/g, '"')
+                                                       .replace(/&#0?39;/g, "'").replace(/&amp;/g, "&") };
+          });
       } }
 ];
 
@@ -250,7 +263,8 @@ function webSearch(cfg, args, out) {
 /* ---------------- web fetch ---------------- */
 
 /* addresses a fetched URL may not reach: loopback, private, link-local,
-   CGNAT, multicast/reserved, and their IPv6 counterparts */
+   CGNAT, multicast and reserved.  Takes the resolver's form of an address,
+   never what was written in the URL: "127.1" and "2130706433" are 127.0.0.1 */
 function privateAddr(ip) {
     ip = String(ip).toLowerCase();
     var m4 = ip.match(/^(?:::ffff:)?(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
@@ -260,28 +274,32 @@ function privateAddr(ip) {
                (a == 100 && b >= 64 && b < 128) || (a == 169 && b == 254) ||
                (a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168);
     }
-    return ip == "::" || ip == "::1" || /^f[cd]/.test(ip) || /^fe[89ab]/.test(ip) || /^ff/.test(ip);
+    /* IPv6: only global unicast (2000::/3), less the 6to4 and Teredo
+       ranges, which carry an IPv4 address inside */
+    return !/^[23][0-9a-f]{3}:/.test(ip) || /^2002:/.test(ip) || /^2001:0{0,4}:/.test(ip);
 }
 
 /* vet the URL's host and return curl options pinning the connection to the
    vetted address (so a second DNS answer can't point it elsewhere) */
 function vetUrl(url) {
-    var m = String(url).match(/^(https?):\/\/(?:[^\/@]*@)?(\[[^\]]+\]|[^\/:?#]+)(?::(\d+))?/i);
+    var m = String(url).match(/^(https?):\/\/([^\/?#]*)/i);
     if (!m) return { error: "only http and https URLs can be fetched" };
-    var host = m[2].replace(/^\[|\]$/g, ""), port = m[3] || (m[1].toLowerCase() == "https" ? "443" : "80");
-    if (/^localhost$|\.local$|\.internal$|\.lan$/i.test(host)) return { error: "that address is not reachable from here" };
-    var ip = host;
-    if (!/^[\d.]+$/.test(host) && host.indexOf(":") < 0) {
-        var res;
-        try { res = net.resolve(host); } catch (e) { res = null; }
-        if (!res || !res.ipaddrs || !res.ipaddrs.length) return { error: "could not resolve " + host };
-        for (var i = 0; i < res.ipaddrs.length; i++)
-            if (privateAddr(res.ipaddrs[i])) return { error: "that address is not reachable from here" };
-        ip = res.ipv4 || res.ip;
-    } else if (privateAddr(host))
+    /* no user@ part or other characters that curl might read differently */
+    var parts = m[2].match(/^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._\-]+)(?::(\d{1,5}))?$/);
+    if (!parts) return { error: "that address is not reachable from here" };
+    var host = parts[1].replace(/^\[|\]$/g, ""),
+        port = parts[2] || (m[1].toLowerCase() == "https" ? "443" : "80");
+    if (/(^localhost|\.local|\.internal|\.lan)\.?$/i.test(host))
         return { error: "that address is not reachable from here" };
+    var res;
+    try { res = net.resolve(host); } catch (e) { res = null; }
+    if (!res || !res.ipaddrs || !res.ipaddrs.length) return { error: "could not resolve " + host };
+    for (var i = 0; i < res.ipaddrs.length; i++)
+        if (privateAddr(res.ipaddrs[i])) return { error: "that address is not reachable from here" };
+    var ip = res.ipv4 || res.ip;
     var to = ip.indexOf(":") >= 0 ? "[" + ip + "]" : ip;
-    return { opts: { "connect-to": host + ":" + port + ":" + to + ":" + port } };
+    var from = host.indexOf(":") >= 0 ? "[" + host + "]" : host;
+    return { opts: { "connect-to": from + ":" + port + ":" + to + ":" + port } };
 }
 
 /* readable text of an HTML page: <main>/<article> if present, minus scripts and chrome */
@@ -319,6 +337,7 @@ function getPageDirect(url) {
         opts = v.opts;
         opts["max-time"] = 20;
         opts["max-filesize"] = 20000000;
+        opts.location = false;      /* each redirect is vetted above */
         opts.headers = ["User-Agent: " + UA, "Accept-Language: en-US,en;q=0.9"];
         var r;
         try { r = curl.fetch(url, opts); }
@@ -465,7 +484,55 @@ function run(cfg, call, cache) {
              summary: summarize(name, res) };
 }
 
+/* ---------------- sources ---------------- */
+
+/* add to a list of distinct {title, link, kind} sources */
+function addSource(sources, s) {
+    if (!s || !s.link) return;
+    for (var i = 0; i < sources.length; i++)
+        if (sources[i].link == s.link) {
+            /* a search result that was then read is a read source */
+            if (!s.kind) delete sources[i].kind;
+            return;
+        }
+    sources.push({ title: s.title, link: s.link, kind: s.kind });
+}
+
+/* a URL reduced for matching what the answer wrote.  The query stays: it is
+   often what names the document (only tracking parameters are dropped) */
+function urlKey(url) {
+    return String(url || '').toLowerCase().replace(/^https?:\/\/(www\.)?/, '')
+                            .replace(/#.*$/, '').replace(/([?&])utm_[^&]*/g, '$1')
+                            .replace(/[?&.,;:]+$/, '').replace(/\/+$/, '');
+}
+
+/* The sources the answer names, in the answer's order: by URL, or by title
+   for pages the tools read (the answer may write a different URL form).
+   Search results count only by URL -- titles are not unique, and a
+   look-alike site can carry the same title.  If the answer names none: the
+   pages the tools read (not mere search results). */
+function cited(sources, text) {
+    var t = String(text || '').toLowerCase();
+    var keys = (t.match(/https?:\/\/[^\s<>"'`)\]]+/g) || []).map(urlKey);
+    var named = [];
+    function brief(s) { return { title: s.title, link: s.link }; }
+    sources.forEach(function (s) {
+        var title = String(s.title || '').toLowerCase().replace(/\s+[|–—-]\s.*$/, '').trim();
+        var at = keys.indexOf(urlKey(s.link));
+        if (at < 0 && s.kind != 'search' && title.length > 2) {
+            var k = t.indexOf(title);
+            if (k >= 0) at = keys.length + k;      /* named by title: after the URL matches */
+        }
+        if (at >= 0) named.push({ s: s, at: at });
+    });
+    if (named.length)
+        return named.sort(function (a, b) { return a.at - b.at; })
+                    .map(function (n) { return brief(n.s); });
+    return sources.filter(function (s) { return s.kind != 'search'; }).map(brief);
+}
+
 module.exports = { definitions: definitions, run: run, describe: describe,
+                   addSource: addSource, cited: cited, docText: docText, vetUrl: vetUrl,
                    _engines: ENGINES,       /* for tests */
                    _exa: function (url, keepStrikes) { EXA_URL = url; exaPausedUntil = 0;
                                                      if (!keepStrikes) exaStrikes = 0; },

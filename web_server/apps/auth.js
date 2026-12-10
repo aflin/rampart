@@ -144,6 +144,59 @@ function init() {
         siteUrl = conf.siteUrl.replace(/\/+$/, ''); /* strip trailing slash */
 }
 
+/* ---- records ---- */
+
+/* rampart-lmdb's get() and del() with an empty key act on the FIRST record,
+   so a key that came from a request must be checked: an empty reset token
+   would otherwise match somebody's. */
+function isKey(k) {
+    return typeof k === "string" && k.length > 0;
+}
+
+function find(dbName, key) {
+    return isKey(key) ? lmdb.get(dbName, key) : undefined;
+}
+
+function drop(dbName, key) {
+    if (isKey(key))
+        lmdb.del(dbName, key);
+}
+
+/* fn(txn) in one write transaction.  Only one runs at a time, across all
+   threads and processes, so it can read, decide and write with nothing in
+   between.  Keep slow work (password hashing) outside it. */
+function transact(dbName, fn) {
+    var txn = new lmdb.transaction(dbName, true);
+    try {
+        var result = fn(txn);
+        txn.commit();
+        return result;
+    } catch (e) {
+        try { txn.abort(); } catch (e2) {}
+        throw e;
+    }
+}
+
+/* in a transaction values come back as stored: JSON */
+function txnGet(txn, key) {
+    var v = txn.get(key);
+    return v ? JSON.parse(rampart.utils.bufferToString(v)) : null;
+}
+
+/* Remove a record and return it, or null.  For anything usable once: of
+   several requests presenting the same token, exactly one gets it. */
+function takeRecord(dbName, key) {
+    init();
+    if (!isKey(key))
+        return null;
+    return transact(dbName, function (txn) {
+        var rec = txnGet(txn, key);
+        if (rec)
+            txn.del(key);
+        return rec;
+    });
+}
+
 /* ---- helpers ---- */
 
 function generateToken() {
@@ -196,14 +249,8 @@ function createUser(opts) {
     if (opts.password.length < minPasswordLength)
         return {error: "password must be at least " + minPasswordLength + " characters"};
 
-    /* check if user exists — hash anyway to prevent timing enumeration */
-    var existing = lmdb.get("users", username);
-    if (existing) {
-        crypto.passwd("dummy"); /* constant-time delay */
-        return {error: "user already exists"};
-    }
-
-    /* hash password */
+    /* Hash before looking: an existing name then takes as long as a new one,
+       and the slow part stays out of the transaction below. */
     var pwHash = crypto.passwd(opts.password);
 
     var user = {
@@ -224,14 +271,22 @@ function createUser(opts) {
             user[k] = opts[k];
     }
 
-    lmdb.put("users", username, user);
+    /* of several requests for one name, only one finds it free */
+    var added = transact("users", function (txn) {
+        if (txnGet(txn, username))
+            return false;
+        txn.put(username, JSON.stringify(user));
+        return true;
+    });
+    if (!added)
+        return {error: "user already exists"};
     return {ok: true, username: username};
 }
 
 function getUser(username) {
     init();
     if (!username) return null;
-    return lmdb.get("users", username.toLowerCase().trim()) || null;
+    return find("users", String(username || "").toLowerCase().trim()) || null;
 }
 
 function listUsers(maxUsers) {
@@ -243,7 +298,7 @@ function listUsers(maxUsers) {
 function updateUser(username, updates) {
     init();
     username = username.toLowerCase().trim();
-    var user = lmdb.get("users", username);
+    var user = find("users", username);
     if (!user)
         return {error: "user not found"};
 
@@ -263,19 +318,19 @@ function updateUser(username, updates) {
 function deleteUser(username) {
     init();
     username = username.toLowerCase().trim();
-    var user = lmdb.get("users", username);
+    var user = find("users", username);
     if (!user)
         return {error: "user not found"};
 
     /* delete user record */
-    lmdb.del("users", username);
+    drop("users", username);
 
     /* delete all sessions for this user */
     var sessions = lmdb.get(null, "", "*");
     if (sessions) {
         for (var token in sessions) {
             if (sessions[token].username === username)
-                lmdb.del(null, token);
+                drop(null, token);
         }
     }
 
@@ -288,7 +343,7 @@ function changePassword(username, oldPassword, newPassword) {
         return {error: "password must be at least " + minPasswordLength + " characters"};
 
     username = username.toLowerCase().trim();
-    var user = lmdb.get("users", username);
+    var user = find("users", username);
     if (!user)
         return {error: "user not found"};
 
@@ -310,7 +365,7 @@ function adminResetPassword(username, newPassword, mustChange) {
     if (newPassword.length < minPasswordLength)
         return {error: "password must be at least " + minPasswordLength + " characters"};
     username = username.toLowerCase().trim();
-    var user = lmdb.get("users", username);
+    var user = find("users", username);
     if (!user)
         return {error: "user not found"};
 
@@ -328,7 +383,7 @@ function adminResetPassword(username, newPassword, mustChange) {
 function requestPasswordReset(username) {
     init();
     username = username.toLowerCase().trim();
-    var user = lmdb.get("users", username);
+    var user = find("users", username);
     if (!user)
         return {error: "user not found"};
 
@@ -355,16 +410,15 @@ function completePasswordReset(resetToken, newPassword) {
     init();
     if (newPassword.length < minPasswordLength)
         return {error: "password must be at least " + minPasswordLength + " characters"};
-    var reset = lmdb.get("resets", resetToken);
+    /* using the token consumes it */
+    var reset = takeRecord("resets", resetToken);
     if (!reset)
         return {error: "invalid or expired reset token"};
 
-    if (reset.expires < now()) {
-        lmdb.del("resets", resetToken);
+    if (reset.expires < now())
         return {error: "reset token has expired"};
-    }
 
-    var user = lmdb.get("users", reset.username);
+    var user = find("users", reset.username);
     if (!user)
         return {error: "user not found"};
 
@@ -375,9 +429,6 @@ function completePasswordReset(resetToken, newPassword) {
     /* revoke all existing sessions */
     deleteAllSessions(reset.username);
 
-    /* consume the reset token */
-    lmdb.del("resets", resetToken);
-
     return {ok: true, username: reset.username};
 }
 
@@ -385,41 +436,30 @@ function completePasswordReset(resetToken, newPassword) {
 
 /* ---- account lockout ---- */
 
-function isLockedOut(username) {
-    if (lockout.attempts <= 0) return false; /* disabled */
-    var rec = lmdb.get("lockouts", username);
-    if (!rec) return false;
-    var ts = now();
-    /* check if in active lockout */
-    if (rec.lockedUntil && rec.lockedUntil > ts)
-        return true;
-    /* check if the window has expired — reset */
-    if (rec.firstAttempt && (ts - rec.firstAttempt) > lockout.window) {
-        lmdb.del("lockouts", username);
-        return false;
-    }
-    return false;
-}
-
-function recordFailedAttempt(username) {
-    if (lockout.attempts <= 0) return; /* disabled */
-    var ts = now();
-    var rec = lmdb.get("lockouts", username);
-    if (!rec || (rec.firstAttempt && (ts - rec.firstAttempt) > lockout.window)) {
-        /* start new window */
-        rec = {attempts: 1, firstAttempt: ts};
-    } else {
+/* Count a login attempt, unless the account is locked.  The attempt is
+   counted before the password is checked: checking takes long enough for any
+   number of simultaneous guesses to get past a test made beforehand.  A
+   successful login clears the count. */
+function beginAttempt(username) {
+    if (lockout.attempts <= 0) return true; /* disabled */
+    return transact("lockouts", function (txn) {
+        var ts = now();
+        var rec = txnGet(txn, username);
+        if (rec && rec.lockedUntil && rec.lockedUntil > ts)
+            return false;
+        if (!rec || (rec.firstAttempt && (ts - rec.firstAttempt) > lockout.window))
+            rec = {attempts: 0, firstAttempt: ts};   /* start a new window */
         rec.attempts++;
-    }
-    /* lock the account if threshold reached */
-    if (rec.attempts >= lockout.attempts) {
-        rec.lockedUntil = ts + lockout.duration;
-    }
-    lmdb.put("lockouts", username, rec);
+        /* this was the last one allowed */
+        if (rec.attempts >= lockout.attempts)
+            rec.lockedUntil = ts + lockout.duration;
+        txn.put(username, JSON.stringify(rec));
+        return true;
+    });
 }
 
 function clearLockout(username) {
-    try { lmdb.del("lockouts", username); } catch(e) {}
+    try { drop("lockouts", username); } catch(e) {}
 }
 
 /* ---- email helpers ---- */
@@ -483,7 +523,7 @@ function recordEmailSent(key) {
 function sendVerificationEmail(username) {
     init();
     username = username.toLowerCase().trim();
-    var user = lmdb.get("users", username);
+    var user = find("users", username);
     if (!user)
         return {error: "user not found"};
     if (!user.email)
@@ -517,24 +557,20 @@ function sendVerificationEmail(username) {
 
 function verifyEmail(token) {
     init();
-    var rec = lmdb.get("verifications", token);
+    /* using the token consumes it */
+    var rec = takeRecord("verifications", token);
     if (!rec)
         return {error: "invalid or expired verification token"};
 
-    if (rec.expires < now()) {
-        lmdb.del("verifications", token);
+    if (rec.expires < now())
         return {error: "verification token has expired"};
-    }
 
-    var user = lmdb.get("users", rec.username);
+    var user = find("users", rec.username);
     if (!user)
         return {error: "user not found"};
 
     user.emailVerified = true;
     lmdb.put("users", rec.username, user);
-
-    /* consume the token */
-    lmdb.del("verifications", token);
 
     return {ok: true, username: rec.username};
 }
@@ -583,7 +619,7 @@ function register(opts) {
 function sendPasswordResetEmail(username) {
     init();
     username = username.toLowerCase().trim();
-    var user = lmdb.get("users", username);
+    var user = find("users", username);
     if (!user)
         return {error: "user not found"};
     if (!user.email)
@@ -614,35 +650,47 @@ function sendPasswordResetEmail(username) {
 
 function cleanupExpired() {
     var ts = now();
+
+    function expired(rec) {
+        return !!rec.expires && rec.expires < ts;
+    }
+
+    /* lockout counts, and the "email:" cooldown records beside them */
+    function spent(rec) {
+        if (rec.lockedUntil) return rec.lockedUntil < ts;      /* locked: until then */
+        if (rec.firstAttempt) return (ts - rec.firstAttempt) > lockout.window * 2;
+        return !!rec.lastSent && (ts - rec.lastSent) > emailCooldown;
+    }
+
     var databases = [
-        {name: null, field: "expires"},           /* sessions */
-        {name: "resets", field: "expires"},        /* reset tokens */
-        {name: "verifications", field: "expires"}, /* verification tokens */
-        {name: "lockouts", field: "lockedUntil"}   /* lockouts */
+        {name: null,            test: expired},   /* sessions */
+        {name: "resets",        test: expired},
+        {name: "verifications", test: expired},
+        {name: "oauth_states",  test: expired},   /* logins never finished */
+        {name: "lockouts",      test: spent}
     ];
 
     var total = 0;
-    for (var d = 0; d < databases.length; d++) {
-        var db = databases[d];
-        var all = lmdb.get(db.name, "", -1);
-        if (!all) continue;
-        for (var key in all) {
-            var rec = all[key];
-            /* for lockouts, clean if window expired and not currently locked */
-            if (db.name === "lockouts") {
-                if (rec.lockedUntil && rec.lockedUntil < ts) {
-                    lmdb.del(db.name, key);
-                    total++;
-                } else if (rec.firstAttempt && (ts - rec.firstAttempt) > lockout.window * 2) {
-                    lmdb.del(db.name, key);
+    databases.forEach(function (db) {
+        var all;
+        try {
+            all = lmdb.get(db.name, "", "*");
+        } catch (e) {
+            return;             /* no OAuth login yet: no such database */
+        }
+        Object.keys(all).forEach(function (key) {
+            if (!db.test(all[key]))
+                return;
+            /* look again: it may have been renewed since it was read */
+            transact(db.name, function (txn) {
+                var rec = txnGet(txn, key);
+                if (rec && db.test(rec)) {
+                    txn.del(key);
                     total++;
                 }
-            } else if (rec[db.field] && rec[db.field] < ts) {
-                lmdb.del(db.name, key);
-                total++;
-            }
-        }
-    }
+            });
+        });
+    });
     return total;
 }
 
@@ -656,24 +704,26 @@ function login(username, password, req) {
     init();
     username = username.toLowerCase().trim();
 
-    /* check account lockout */
-    if (isLockedOut(username))
+    if (!isKey(username))
+        return {error: "invalid credentials"};
+
+    /* check account lockout, and count this attempt */
+    if (!beginAttempt(username))
         return {error: "account temporarily locked"};
 
-    var user = lmdb.get("users", username);
+    var user = find("users", username);
     if (!user) {
         crypto.passwd("dummy"); /* constant-time: match the timing of a real check */
-        recordFailedAttempt(username);
         return {error: "invalid credentials"};
     }
 
-    if (user.authMethod !== "password")
+    if (user.authMethod !== "password") {
+        clearLockout(username);     /* no password was guessed */
         return {error: "this account uses " + user.authMethod + " authentication"};
-
-    if (!crypto.passwdCheck(user.passwordHash, password)) {
-        recordFailedAttempt(username);
-        return {error: "invalid credentials"};
     }
+
+    if (!crypto.passwdCheck(user.passwordHash, password))
+        return {error: "invalid credentials"};
 
     /* successful login — clear any lockout record */
     clearLockout(username);
@@ -713,7 +763,7 @@ function login(username, password, req) {
 
     /* logging in over an existing session ends that session */
     if (req && req.cookies && req.cookies[cookieName]) {
-        try { lmdb.del(null, req.cookies[cookieName]); } catch(e) {}
+        try { drop(null, req.cookies[cookieName]); } catch(e) {}
     }
 
     /* onSessionCreated hook */
@@ -788,8 +838,13 @@ function createOAuthSession(userData) {
                 createOpts[k] = userData[k];
         }
         var result = createUser(createOpts);
-        if (result.error) return result;
-    } else {
+        if (result.error) {
+            /* another callback may have created the user just now */
+            if (!getUser(username)) return result;
+            existing = getUser(username);
+        }
+    }
+    if (existing) {
         /* update existing user with fresh data from provider */
         var updates = {};
         for (var k in userData) {
@@ -835,13 +890,13 @@ function logout(token, req) {
     init();
     if (!token) return {error: "no token"};
 
-    var session = lmdb.get(null, token);
+    var session = find(null, token);
 
     /* onLogout hook */
     if (session && hooks.onLogout)
         hooks.onLogout(session, req || {});
 
-    lmdb.del(null, token);
+    drop(null, token);
 
     var cookieName = conf.cookieName || "rp_session";
     var cookie = cookieName + "=; Path=" + (cookieFlags.path || "/") + "; Max-Age=0; HttpOnly";
@@ -852,7 +907,7 @@ function logout(token, req) {
 function refreshSessions(username) {
     init();
     username = username.toLowerCase().trim();
-    var user = lmdb.get("users", username);
+    var user = find("users", username);
     if (!user)
         return {error: "user not found"};
 
@@ -898,7 +953,7 @@ function listSessions(username) {
 
 function deleteSession(token) {
     init();
-    lmdb.del(null, token);
+    drop(null, token);
     return {ok: true};
 }
 
@@ -909,7 +964,7 @@ function deleteAllSessions(username) {
     if (all) {
         for (var token in all) {
             if (!username || all[token].username === username) {
-                lmdb.del(null, token);
+                drop(null, token);
                 count++;
             }
         }
@@ -1511,7 +1566,7 @@ function doResetHandler(req) {
     }
 
     /* verify token is valid before showing form */
-    var reset = lmdb.get("resets", resetToken);
+    var reset = find("resets", resetToken);
     if (!reset || reset.expires < now()) {
         return {html: wrapPage("Password Reset",
             '<h2>Password Reset</h2><p>Invalid or expired reset link.</p>')};
@@ -1784,7 +1839,8 @@ function loadPlugins() {
         getDbPath:        getDbPath,
         getCookieName:    getCookieName,
         refreshSessions:  refreshSessions,
-        createOAuthSession: createOAuthSession
+        createOAuthSession: createOAuthSession,
+        takeRecord:       takeRecord
     };
 
     for (var i = 0; i < files.length; i++) {
@@ -1950,6 +2006,7 @@ if (module && module.exports) {
         cleanupExpired:         cleanupExpired,
         generateToken:          generateToken,
         createOAuthSession:     createOAuthSession,
+        takeRecord:             takeRecord,
         getDbPath:              getDbPath,
         getCookieName:          getCookieName,
         loadedPlugins:          loadedPlugins

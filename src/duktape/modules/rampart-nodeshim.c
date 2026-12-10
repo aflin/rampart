@@ -17,6 +17,9 @@
 
 #include "rampart.h"
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/syscall.h>     /* SYS_close_range */
+#endif
 #include <limits.h>
 #include <errno.h>
 #include <string.h>
@@ -10547,6 +10550,21 @@ static int _cp_set_nonblock(int fd)
     return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 
+/* In a forked child: close every descriptor above stderr.  A server's
+   sockets, event loops and databases must not reach the program being run;
+   an inherited client socket also stays open after the server closes it.
+   Only async-signal-safe calls here; `max' is read before forking. */
+static void _cp_close_from_3(long max)
+{
+#if defined(__linux__) && defined(SYS_close_range)
+    if (syscall(SYS_close_range, 3U, ~0U, 0U) == 0) return;
+#elif defined(__FreeBSD__)
+    closefrom(3);
+    return;
+#endif
+    for (long fd = 3; fd < max; fd++) close((int)fd);
+}
+
 /* Free a char ** array previously built from JS (terminating-NULL convention). */
 static void _cp_free_strv(char **v)
 {
@@ -10617,6 +10635,9 @@ static duk_ret_t nodeshim_cp_spawn_native(duk_context *ctx)
     if (pipe_stdout && pipe(out_fds) != 0) goto err_pipe;
     if (pipe_stderr && pipe(err_fds) != 0) goto err_pipe;
 
+    long max_fd = sysconf(_SC_OPEN_MAX);
+    if (max_fd < 0 || max_fd > 65536) max_fd = 65536;
+
     pid_t pid = fork();
     if (pid == -1) {
         int e = errno;
@@ -10633,6 +10654,7 @@ static duk_ret_t nodeshim_cp_spawn_native(duk_context *ctx)
         if (pipe_stdin)  { dup2(in_fds[0],  STDIN_FILENO);  close(in_fds[0]);  close(in_fds[1]);  }
         if (pipe_stdout) { dup2(out_fds[1], STDOUT_FILENO); close(out_fds[0]); close(out_fds[1]); }
         if (pipe_stderr) { dup2(err_fds[1], STDERR_FILENO); close(err_fds[0]); close(err_fds[1]); }
+        _cp_close_from_3(max_fd);
         if (cwd_copy && chdir(cwd_copy) != 0) _exit(127);
         if (envv) execvpe(file_copy, args ? args : (char *[]){ file_copy, NULL }, envv);
         else      execvp (file_copy, args ? args : (char *[]){ file_copy, NULL });

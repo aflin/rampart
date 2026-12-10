@@ -242,8 +242,8 @@ function makeCallbackHandler(providerName) {
         var Lmdb = require("rampart-lmdb");
         var lmdb = new Lmdb.init(authApi.getDbPath(), false, {conversion: "json"});
         lmdb.openDb("oauth_states", true);
-        var stateRec = lmdb.get("oauth_states", state);
-        lmdb.del("oauth_states", state);  /* consume immediately */
+        /* a state is good for one callback only */
+        var stateRec = authApi.takeRecord("oauth_states", state);
 
         if (!stateRec || stateRec.provider !== providerName)
             return {status: 302, headers: {"location": "/apps/auth/login?error=invalid"}};

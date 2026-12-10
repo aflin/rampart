@@ -18,6 +18,14 @@
 
 #define GROW_ON_PUT 1
 
+/* a database handle opened and committed in this environment */
+typedef struct dbi_node {
+    struct dbi_node *next;
+    char *name;                 /* NULL: LMDB's unnamed database */
+    MDB_dbi dbi;
+    unsigned long serial;       /* new each time a handle is opened */
+} DBI_NODE;
+
 #define LMDB_ENV struct lmdb_env_s
 LMDB_ENV {
     char                        *dbpath;
@@ -30,7 +38,340 @@ LMDB_ENV {
     MDB_env                     *env;
 //    RPTHR_LOCK			*rp_lock;
 //    pthread_mutex_t             lock;
+
+    /* the gate: see gate_enter() */
+    pthread_mutex_t             gate;
+    pthread_cond_t              gate_cv;
+    int                         active;     /* transactions, all threads */
+    int                         exclusive;  /* resizing, dropping or closing */
+    pthread_t                   owner;      /* the thread doing that */
+    struct held_node            *held;      /* open transactions by thread */
+    pid_t                       gate_pid;
+
+    /* handles by name, shared by all threads */
+    pthread_mutex_t             open_lock;  /* one open at a time */
+    pthread_mutex_t             dbi_lock;   /* the list */
+    DBI_NODE                    *dbis;
+    unsigned long               dbi_serial;
 };
+
+/* LMDB lets threads share an environment, but its map may only be resized,
+   a handle closed, or the environment closed while no transaction is open
+   in the process.  Every transaction is counted through this gate, and
+   those operations wait for the count to reach zero. */
+
+#define GATE_WAIT_SECONDS 30
+
+#define RP_MDB_CLOSED (-31000)      /* outside LMDB's and errno's ranges */
+#define RP_MDB_NESTED (-31001)
+
+#define RP_NESTED_TEXT "this thread has a transaction open on this database environment; " \
+                       "commit or abort it first"
+
+/* Counts are kept by rampart thread number, not by OS thread: the server
+   runs a handler on a helper thread and its timers on the server thread
+   itself, and both are one rampart thread. */
+typedef struct held_node {
+    struct held_node *next;
+    int thr;
+    int n;
+} HELD_NODE;
+
+/* the count for rampart thread `thr'; call with lenv->gate locked */
+static HELD_NODE *gate_held(LMDB_ENV *lenv, int thr)
+{
+    HELD_NODE *h;
+    for (h = lenv->held; h; h = h->next)
+        if (h->thr == thr) return h;
+    h = NULL;
+    REMALLOC(h, sizeof(HELD_NODE));
+    h->thr = thr;
+    h->n = 0;
+    h->next = lenv->held;
+    lenv->held = h;
+    return h;
+}
+
+static const char *rp_mdb_strerror(int rc)
+{
+    if (rc == RP_MDB_CLOSED) return "database was previously closed";
+    if (rc == RP_MDB_NESTED) return RP_NESTED_TEXT;
+    /* only seen when adopt_mapsize() could not run */
+    if (rc == MDB_MAP_RESIZED)
+        return "another process has grown the database, and other threads did not "
+               "finish their transactions in time";
+    return mdb_strerror(rc);
+}
+
+static void gate_init(LMDB_ENV *lenv)
+{
+    pthread_mutex_init(&lenv->gate, NULL);
+    pthread_cond_init(&lenv->gate_cv, NULL);
+    pthread_mutex_init(&lenv->dbi_lock, NULL);
+    pthread_mutex_init(&lenv->open_lock, NULL);
+    lenv->active = 0;
+    lenv->exclusive = 0;
+    lenv->gate_pid = getpid();
+    while (lenv->held)
+    {
+        struct held_node *h = lenv->held;
+        lenv->held = h->next;
+        free(h);
+    }
+}
+
+/* a forked child starts with the parent's counts and maybe locked mutexes */
+static void gate_check_fork(LMDB_ENV *lenv)
+{
+    if (lenv->gate_pid != getpid())
+        gate_init(lenv);
+}
+
+/* does the calling thread have a transaction open on this environment? */
+static int own_txn(LMDB_ENV *lenv)
+{
+    gate_check_fork(lenv);
+    pthread_mutex_lock(&lenv->gate);
+    int n = gate_held(lenv, get_thread_num())->n;
+    pthread_mutex_unlock(&lenv->gate);
+    return n > 0;
+}
+
+static void gate_enter(LMDB_ENV *lenv)
+{
+    gate_check_fork(lenv);
+    pthread_mutex_lock(&lenv->gate);
+    HELD_NODE *h = gate_held(lenv, get_thread_num());
+    /* a thread that already holds a transaction must not wait here, or the
+       one waiting for it to finish would never be satisfied */
+    while (lenv->exclusive && !h->n && !pthread_equal(lenv->owner, pthread_self()))
+        pthread_cond_wait(&lenv->gate_cv, &lenv->gate);
+    lenv->active++;
+    h->n++;
+    pthread_mutex_unlock(&lenv->gate);
+}
+
+/* leave for rampart thread `thr' */
+static void gate_leave_for(LMDB_ENV *lenv, int thr)
+{
+    pthread_mutex_lock(&lenv->gate);
+    HELD_NODE *h = gate_held(lenv, thr);
+    if (lenv->active > 0) lenv->active--;
+    if (h->n > 0) h->n--;
+    pthread_cond_broadcast(&lenv->gate_cv);
+    pthread_mutex_unlock(&lenv->gate);
+}
+
+static void gate_leave(LMDB_ENV *lenv)
+{
+    gate_leave_for(lenv, get_thread_num());
+}
+
+#define GATE_OK       0
+#define GATE_OWN_TXN  1     /* this thread has a transaction open */
+#define GATE_TIMEOUT  2
+
+/* wait until no transaction is open, and keep new ones out */
+static int gate_exclusive_begin(LMDB_ENV *lenv)
+{
+    struct timespec until;
+    int rc = 0;
+
+    if (own_txn(lenv)) return GATE_OWN_TXN;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += GATE_WAIT_SECONDS;
+
+    pthread_mutex_lock(&lenv->gate);
+    while (lenv->exclusive && !rc)
+        rc = pthread_cond_timedwait(&lenv->gate_cv, &lenv->gate, &until);
+    if (!rc)
+    {
+        lenv->exclusive = 1;
+        lenv->owner = pthread_self();
+        while (lenv->active && !rc)
+            rc = pthread_cond_timedwait(&lenv->gate_cv, &lenv->gate, &until);
+        if (rc)
+        {
+            lenv->exclusive = 0;
+            pthread_cond_broadcast(&lenv->gate_cv);
+        }
+    }
+    pthread_mutex_unlock(&lenv->gate);
+    return rc ? GATE_TIMEOUT : GATE_OK;
+}
+
+static void gate_exclusive_end(LMDB_ENV *lenv)
+{
+    pthread_mutex_lock(&lenv->gate);
+    lenv->exclusive = 0;
+    pthread_cond_broadcast(&lenv->gate_cv);
+    pthread_mutex_unlock(&lenv->gate);
+}
+
+static const char *gate_error(int why)
+{
+    return why == GATE_OWN_TXN
+        ? "this thread has a transaction open on the database; commit or abort it first"
+        : "timed out waiting for other threads to finish their transactions";
+}
+
+/* Another process has grown the database past our map: take on its size.
+   Like any resize this needs every transaction here to be finished. */
+static int adopt_mapsize(LMDB_ENV *lenv)
+{
+    int rc = 0;
+    int alone = lenv->exclusive && pthread_equal(lenv->owner, pthread_self());
+
+    if (!alone && gate_exclusive_begin(lenv)) return MDB_MAP_RESIZED;
+    if (lenv->env && !(rc = mdb_env_set_mapsize(lenv->env, 0)))
+    {
+        MDB_envinfo info;
+        if (!mdb_env_info(lenv->env, &info)) lenv->mapsize = info.me_mapsize;
+    }
+    if (!alone) gate_exclusive_end(lenv);
+    return rc;
+}
+
+/* transactions, counted */
+static int rp_txn_begin(LMDB_ENV *lenv, unsigned int flags, MDB_txn **txn)
+{
+    int rc, tries;
+
+    /* one transaction per thread and environment */
+    if (own_txn(lenv)) return RP_MDB_NESTED;
+
+    /* LMDB compares the database's size with the map as each transaction
+       begins, so nothing needs checking until it says so */
+    for (tries = 0; ; tries++)
+    {
+        gate_enter(lenv);
+        if (!lenv->env)
+        {
+            gate_leave(lenv);
+            return RP_MDB_CLOSED;   /* closed while we waited */
+        }
+        rc = mdb_txn_begin(lenv->env, NULL, flags, txn);
+        if (rc) gate_leave(lenv);
+        if (rc != MDB_MAP_RESIZED || tries == 10) return rc;
+        if ((rc = adopt_mapsize(lenv))) return rc;
+    }
+}
+
+static int rp_txn_commit(LMDB_ENV *lenv, MDB_txn *txn)
+{
+    int rc = mdb_txn_commit(txn);      /* frees txn, even on failure */
+    gate_leave(lenv);
+    return rc;
+}
+
+static void rp_txn_abort(LMDB_ENV *lenv, MDB_txn *txn)
+{
+    mdb_txn_abort(txn);
+    gate_leave(lenv);
+}
+
+static void dbi_forget(LMDB_ENV *lenv, const char *name)
+{
+    pthread_mutex_lock(&lenv->dbi_lock);
+    DBI_NODE **p = &lenv->dbis;
+    while (*p)
+    {
+        DBI_NODE *d = *p;
+        int same = name ? (d->name && !strcmp(d->name, name)) : !d->name;
+        if (same)
+        {
+            *p = d->next;
+            free(d->name);
+            free(d);
+        }
+        else
+            p = &d->next;
+    }
+    pthread_mutex_unlock(&lenv->dbi_lock);
+}
+
+static void dbi_forget_all(LMDB_ENV *lenv)
+{
+    pthread_mutex_lock(&lenv->dbi_lock);
+    while (lenv->dbis)
+    {
+        DBI_NODE *d = lenv->dbis;
+        lenv->dbis = d->next;
+        free(d->name);
+        free(d);
+    }
+    pthread_mutex_unlock(&lenv->dbi_lock);
+}
+
+/* the cached handle and its serial number, or 0 */
+static unsigned long dbi_cached(LMDB_ENV *lenv, const char *name, MDB_dbi *dbi)
+{
+    for (DBI_NODE *d = lenv->dbis; d; d = d->next)
+        if (name ? (d->name && !strcmp(d->name, name)) : !d->name)
+        {
+            *dbi = d->dbi;
+            return d->serial;
+        }
+    return 0;
+}
+
+/* The handle of a database, opening it if need be.  `name' NULL is the
+   unnamed db.
+
+   mdb_dbi_open() gives a new database the first slot its transaction sees as
+   free, and the handle lasts only if that transaction commits.  So an open
+   has to be alone from before its transaction begins until it has ended:
+   one that began earlier does not see the slot just taken, and takes it too.
+   A handle is opened here, in a transaction of its own, and remembered. */
+static int dbi_resolve(LMDB_ENV *lenv, const char *name, int create, MDB_dbi *dbi)
+{
+    MDB_txn *txn = NULL;
+    int rc = 0, found, writing, alone;
+
+    gate_check_fork(lenv);
+    pthread_mutex_lock(&lenv->dbi_lock);
+    found = dbi_cached(lenv, name, dbi) != 0;
+    pthread_mutex_unlock(&lenv->dbi_lock);
+    if (found) return 0;
+
+    /* before open_lock: a thread with a transaction must never wait for it */
+    if (own_txn(lenv)) return RP_MDB_NESTED;
+
+    /* whoever excludes all transactions excludes all opens too, and must not
+       wait for a thread that is waiting for it to finish */
+    alone = lenv->exclusive && pthread_equal(lenv->owner, pthread_self());
+    if (!alone) pthread_mutex_lock(&lenv->open_lock);
+
+    /* Read first: a database that exists is opened without LMDB's writer
+       lock, which another process may hold for as long as it likes. */
+    for (writing = 0; ; writing = 1)
+    {
+        pthread_mutex_lock(&lenv->dbi_lock);
+        found = dbi_cached(lenv, name, dbi) != 0;
+        pthread_mutex_unlock(&lenv->dbi_lock);
+        if (found) { rc = 0; break; }
+
+        if ((rc = rp_txn_begin(lenv, writing ? 0 : MDB_RDONLY, &txn))) break;
+        if ((rc = mdb_dbi_open(txn, name, writing ? MDB_CREATE : 0, dbi)))
+            rp_txn_abort(lenv, txn);
+        else if (!(rc = rp_txn_commit(lenv, txn)))
+        {
+            DBI_NODE *d = NULL;
+            REMALLOC(d, sizeof(DBI_NODE));
+            d->name = name ? strdup(name) : NULL;
+            d->dbi = *dbi;
+            pthread_mutex_lock(&lenv->dbi_lock);
+            d->serial = ++lenv->dbi_serial;
+            d->next = lenv->dbis;
+            lenv->dbis = d;
+            pthread_mutex_unlock(&lenv->dbi_lock);
+        }
+        if (rc != MDB_NOTFOUND || !create || writing) break;
+    }
+
+    if (!alone) pthread_mutex_unlock(&lenv->open_lock);
+    return rc;
+}
 
 #define lock_main_ctx do{\
     if (ctx != main_ctx)\
@@ -62,10 +403,38 @@ RPTHR_LOCK *rp_lmdblock;
 
 static MDB_dbi open_dbi(duk_context *ctx, LMDB_ENV *lenv, const char *name, unsigned int flag, int *rc_p);
 
+/* Every environment this process has open.  LMDB allows one MDB_env per
+   database per process, so Lmdb.init() on any thread must find the one that
+   is already there.  (A thread's own globals will not show an environment
+   opened after the thread was set up, as in the server's threads.) */
+typedef struct env_node {
+    LMDB_ENV *lenv;
+    struct env_node *next;
+} ENV_NODE;
+
+static ENV_NODE *env_list = NULL;
+static pthread_mutex_t env_open_lock = PTHREAD_MUTEX_INITIALIZER;
+static __thread int env_open_held = 0;
+
+static void env_open_unlock(void)
+{
+    if (env_open_held)
+    {
+        env_open_held = 0;
+        pthread_mutex_unlock(&env_open_lock);
+    }
+}
+
 /* 'this' must be on top of the stack */
 static LMDB_ENV *redo_env(duk_context *ctx, LMDB_ENV *lenv) {
     int rc;
 
+    if((rc = gate_exclusive_begin(lenv)))
+    {
+        env_open_unlock();
+        RP_THROW(ctx, "lmdb.reinit - %s", gate_error(rc));
+    }
+    dbi_forget_all(lenv);
     if(lenv->env)
     {
         mdb_env_close(lenv->env);
@@ -75,6 +444,8 @@ static LMDB_ENV *redo_env(duk_context *ctx, LMDB_ENV *lenv) {
     if(mdb_env_create(&lenv->env))
     {
         lenv->env=NULL;
+        gate_exclusive_end(lenv);
+        env_open_unlock();
         RP_THROW(ctx, "lmdb.reinit - failed to create environment");
     }
 
@@ -92,8 +463,11 @@ static LMDB_ENV *redo_env(duk_context *ctx, LMDB_ENV *lenv) {
            an unprivileged user that cannot open the db) then segfaulted in
            mdb_txn_renew0 on the next get(). */
         lenv->env=NULL;
-        RP_THROW(ctx, "lmdb.reinit - failed to open %s %s", lenv->dbpath, mdb_strerror(rc));
+        gate_exclusive_end(lenv);
+        env_open_unlock();
+        RP_THROW(ctx, "lmdb.reinit - failed to open %s %s", lenv->dbpath, rp_mdb_strerror(rc));
     }
+    gate_exclusive_end(lenv);
     lock_main_ctx;
     /* get the object with previously opened lmdb environments */
     if(!duk_get_global_string(main_ctx, DUK_HIDDEN_SYMBOL("lmdbenvs")))
@@ -168,12 +542,8 @@ static LMDB_ENV * get_env(duk_context *ctx)
         rc=mdb_env_sync(lenv->env, 1);
         if(rc)
         {
-            RP_THROW(ctx, "lmdb.sync - error: %s", mdb_strerror(rc));
+            RP_THROW(ctx, "lmdb.sync - error: %s", rp_mdb_strerror(rc));
         }
-
-        /* start fresh with no writers */
-        duk_push_object(ctx);
-        duk_put_global_string(ctx, DUK_HIDDEN_SYMBOL("lmdb_writers"));
 
         mdb_unlock;
         return lenv;
@@ -181,79 +551,53 @@ static LMDB_ENV * get_env(duk_context *ctx)
 }
 
 
-/* check if a lmdb.transaction is open for writing */
-static inline void check_txn_write_open(duk_context *ctx, LMDB_ENV *lenv, const char *fname)
+/* refuse early, before an operation has had any effect */
+static inline void check_no_txn(duk_context *ctx, LMDB_ENV *lenv, const char *fname)
 {
-    const char *wdb=NULL;
-
-    duk_get_global_string(ctx, DUK_HIDDEN_SYMBOL("lmdb_writers"));
-    if(duk_get_prop_string(ctx, -1, lenv->dbpath))
-        wdb = duk_get_string(ctx, -1);
-    duk_pop_2(ctx);
-
-    if(wdb)
-    {
-        RP_THROW(ctx, "%s - error - A read/write transaction is already open for the %s database in environment %s",
-            fname, wdb, lenv->dbpath);
-    }
+    if(own_txn(lenv))
+        RP_THROW(ctx, "%s - %s", fname, RP_NESTED_TEXT);
 }
-#define FLAG_GET_DBI_REDO (1 << 30)
-/* get a database handle at the given idx.  If it is a string, open the named db */
-static int get_dbi_idx(duk_context *ctx, MDB_txn *txn, MDB_dbi *dbi, int flags,
+/* Begin a transaction on the database `name' with its handle.  The handle is
+   looked up first (opening one needs its own transaction), then confirmed
+   once ours is open: from then on nothing can be closed or dropped.  If
+   another thread got in between, look it up again. */
+static int rp_txn_begin_db(LMDB_ENV *lenv, unsigned int flags, const char *name,
+    int create, MDB_dbi *dbi, MDB_txn **txn)
+{
+    int rc, tries;
+
+    if (!strcmp(name, "lmdb default")) name = NULL;
+    for (tries = 0; tries < 100; tries++)
+    {
+        if ((rc = dbi_resolve(lenv, name, create, dbi))) return rc;
+        pthread_mutex_lock(&lenv->dbi_lock);
+        unsigned long before = dbi_cached(lenv, name, dbi);
+        pthread_mutex_unlock(&lenv->dbi_lock);
+        if (!before) continue;          /* dropped or closed already */
+        if ((rc = rp_txn_begin(lenv, flags, txn))) return rc;
+        pthread_mutex_lock(&lenv->dbi_lock);
+        unsigned long after = dbi_cached(lenv, name, dbi);
+        pthread_mutex_unlock(&lenv->dbi_lock);
+        if (after == before) return 0;
+        rp_txn_abort(lenv, *txn);
+    }
+    return RP_MDB_CLOSED;
+}
+
+/* The handle for the database named at `dbi_idx': null, a name, or a dbi
+   object.  MDB_CREATE in flags creates it.  Call with no transaction open. */
+static int get_dbi_idx(duk_context *ctx, LMDB_ENV *lenv, MDB_dbi *dbi, int flags,
     duk_idx_t dbi_idx, const char *fname, const char **dbname)
 {
     const char *db;
-    int redo = flags & FLAG_GET_DBI_REDO;
-
-    flags &= ~FLAG_GET_DBI_REDO;
 
     if(duk_is_object(ctx, dbi_idx) && duk_has_prop_string(ctx, dbi_idx, DUK_HIDDEN_SYMBOL("dbi")) )
     {
-        pid_t pid;
-        duk_get_prop_string(ctx, dbi_idx, DUK_HIDDEN_SYMBOL("pid"));
-        pid = (pid_t) duk_get_int(ctx, -1);
-        duk_pop(ctx);
-
         duk_get_prop_string(ctx, dbi_idx, DUK_HIDDEN_SYMBOL("db"));
         db = duk_get_string(ctx, -1);
-        if(dbname)
-            *dbname=db;
-
-        /* we forked, or grew, need to get new handle */
-        if(pid != getpid() || redo)
-        {
-            int rc;
-
-            duk_pop(ctx);
-            if(!strcmp(db,"lmdb default"))
-                db=NULL;
-            rc = mdb_dbi_open(txn, db, flags, dbi);
-
-            if (rc)
-            {
-                *dbi=0;
-                duk_push_int(ctx, 0);
-                duk_put_prop_string(ctx, dbi_idx, DUK_HIDDEN_SYMBOL("pid"));
-                duk_push_int(ctx, 0);
-                duk_put_prop_string(ctx, dbi_idx, DUK_HIDDEN_SYMBOL("dbi"));
-                return rc;
-            }
-
-            duk_push_int(ctx, (int)getpid());
-            duk_put_prop_string(ctx, dbi_idx, DUK_HIDDEN_SYMBOL("pid"));
-
-            duk_push_int(ctx, (int)*dbi);
-            duk_put_prop_string(ctx, dbi_idx, DUK_HIDDEN_SYMBOL("dbi"));
-            return rc;
-        }
-
-        duk_get_prop_string(ctx, dbi_idx, DUK_HIDDEN_SYMBOL("dbi"));
-        *dbi = (MDB_dbi) duk_get_int(ctx,-1);
-        duk_pop(ctx);
-        return 0;
+        duk_pop(ctx);           /* the object still refers to the string */
     }
-
-    if(duk_is_null(ctx, dbi_idx))
+    else if(duk_is_null(ctx, dbi_idx))
         db="default";
     else
         db = REQUIRE_STRING(ctx, dbi_idx, "%s: parameter %d must be a null (for 'default'), string or dbi object", fname, (int)dbi_idx +1);
@@ -267,7 +611,7 @@ static int get_dbi_idx(duk_context *ctx, MDB_txn *txn, MDB_dbi *dbi, int flags,
     if(!strcmp(db, "lmdb default"))
         db=NULL;
 
-    return mdb_dbi_open(txn, db, flags, dbi);
+    return dbi_resolve(lenv, db, (flags & MDB_CREATE) != 0, dbi);
 }
 
 duk_ret_t duk_rp_lmdb_sync(duk_context *ctx)
@@ -279,10 +623,12 @@ duk_ret_t duk_rp_lmdb_sync(duk_context *ctx)
 
     /* 'this' must be on top of stack */
     lenv = get_env(ctx);
-    rc=mdb_env_sync(lenv->env, 1);
+    gate_enter(lenv);
+    rc = lenv->env ? mdb_env_sync(lenv->env, 1) : RP_MDB_CLOSED;
+    gate_leave(lenv);
     if(rc)
     {
-        RP_THROW(ctx, "lmdb.sync - error: %s", mdb_strerror(rc));
+        RP_THROW(ctx, "lmdb.sync - error: %s", rp_mdb_strerror(rc));
     }
 
     return 0;
@@ -301,22 +647,23 @@ duk_ret_t duk_rp_lmdb_drop(duk_context *ctx)
     lenv = get_env(ctx);
     duk_pop(ctx);//this
 
-    check_txn_write_open(ctx, lenv, "lmdb.drop");
+    check_no_txn(ctx, lenv, "lmdb.drop");
 
-    write_lock;
-    rc = mdb_txn_begin(lenv->env, NULL, 0, &txn);
+    rc = get_dbi_idx(ctx, lenv, &dbi, MDB_CREATE, 0, "lmdb.drop", &dbname);
+    if(rc)
+        RP_THROW(ctx, "lmdb.drop - error opening %s - %s", dbname, rp_mdb_strerror(rc));
+
+    /* no other thread may be using the handle while it is dropped */
+    if((rc = gate_exclusive_begin(lenv)))
+        RP_THROW(ctx, "lmdb.drop - %s", gate_error(rc));
+    /* from here to gate_exclusive_end(), nothing may throw */
+    const char *failed = NULL;
+
+    rc = rp_txn_begin_db(lenv, 0, dbname, 1, &dbi, &txn);
     if(rc)
     {
-        write_unlock;
-        RP_THROW(ctx, "lmdb.drop - error beginning transaction - %s", mdb_strerror(rc));
-    }
-
-    rc = get_dbi_idx(ctx, txn, &dbi, MDB_CREATE, 0, "lmdb.drop", &dbname);
-    if(rc)
-    {
-        mdb_txn_abort(txn);
-        write_unlock;
-        RP_THROW(ctx, "lmdb.drop - error opening %s - %s", dbname, mdb_strerror(rc));
+        gate_exclusive_end(lenv);
+        RP_THROW(ctx, "lmdb.drop - error beginning transaction - %s", rp_mdb_strerror(rc));
     }
     if(dbi != 1) // skip if lmdb default
     {
@@ -329,62 +676,123 @@ duk_ret_t duk_rp_lmdb_drop(duk_context *ctx)
         rc = mdb_drop(txn, dbi, 0);
         if(rc)
         {
-            // ?? mdb_dbi_close(lenv->env,dbi);
-            mdb_txn_abort(txn);
-            write_unlock;
-            RP_THROW(ctx, "lmdb.drop - error dropping %s - %s", dbname, mdb_strerror(rc));
+            rp_txn_abort(lenv, txn);
+            failed = "dropping";
         }
-        rc = mdb_txn_commit(txn);
-        if (rc)
+        else if((rc = rp_txn_commit(lenv, txn)))
+            failed = "emptying";
+        else if((rc = rp_txn_begin(lenv, 0, &txn)))
+            failed = "beginning a transaction to drop";
+        else if((rc = mdb_drop(txn, dbi, 1)))
         {
-            write_unlock;
-            RP_THROW(ctx, "lmdb.drop - error dropping db %s: (%d) %s\n", dbname, rc, mdb_strerror(rc));
+            rp_txn_abort(lenv, txn);
+            failed = "removing";
         }
-
-        rc = mdb_txn_begin(lenv->env, NULL, 0, &txn);
-        if(rc)
-        {
-            write_unlock;
-            RP_THROW(ctx, "lmdb.drop - error beginning transaction - %s", mdb_strerror(rc));
-        }
-
-        rc = mdb_drop(txn, dbi, 1);
-        if(rc)
-        {
-            // ?? mdb_dbi_close(lenv->env,dbi);
-            mdb_txn_abort(txn);
-            write_unlock;
-            RP_THROW(ctx, "lmdb.drop - error dropping %s - %s", dbname, mdb_strerror(rc));
-        }
-        rc = mdb_txn_commit(txn);
-        mdb_dbi_close(lenv->env,dbi);
-
-        if (rc)
-        {
-            write_unlock;
-            RP_THROW(ctx, "lmdb.drop - error dropping db %s: (%d) %s\n", dbname, rc, mdb_strerror(rc));
-        }
+        else if((rc = rp_txn_commit(lenv, txn)))
+            failed = "committing the removal of";
+        dbi_forget(lenv, strcmp(dbname, "lmdb default") ? dbname : NULL);
     }
+    else
+        rp_txn_abort(lenv, txn);
+
+    gate_exclusive_end(lenv);
+
+    if(failed)
+        RP_THROW(ctx, "lmdb.drop - error %s %s: (%d) %s", failed, dbname, rc, rp_mdb_strerror(rc));
 
     if(strcmp(dbname, "default")==0) // if "default"
         // recreate it.
         open_dbi(ctx, lenv, "default", MDB_CREATE, NULL);
 
-    write_unlock;
     return 0;
+}
+
+/* the size of the map now */
+static size_t map_size(LMDB_ENV *lenv)
+{
+    MDB_envinfo info;
+    memset(&info, 0, sizeof(info));
+    gate_enter(lenv);
+    if (lenv->env) mdb_env_info(lenv->env, &info);
+    gate_leave(lenv);
+    return info.me_mapsize;
+}
+
+/* A write filled the map of size `was': make it half as big again, unless
+   another thread already has.  The environment stays open, so handles stay
+   good; it only needs every transaction to be finished. */
+static void grow_map(duk_context *ctx, LMDB_ENV *lenv, size_t was)
+{
+    int rc = gate_exclusive_begin(lenv);
+    if (rc)
+        RP_THROW(ctx, "lmdb.put - the database is full and cannot grow now: %s", gate_error(rc));
+    if (!lenv->env)
+    {
+        gate_exclusive_end(lenv);
+        RP_THROW(ctx, "lmdb.put - the database was closed");
+    }
+    MDB_envinfo info;
+    mdb_env_info(lenv->env, &info);
+    rc = 0;
+    if (info.me_mapsize <= was)
+    {
+        lenv->mapsize = (was * 15) / 10;
+        rc = mdb_env_set_mapsize(lenv->env, lenv->mapsize);
+    }
+    gate_exclusive_end(lenv);
+    if (rc)
+        RP_THROW(ctx, "lmdb.put - cannot grow the database: %s", rp_mdb_strerror(rc));
+}
+
+/* Replace the value at `idx' with the String or Buffer to be stored.  Throws
+   if it has none, so call this before opening a transaction: a throw would
+   leave a write transaction open, and every later write waiting on it. */
+static void put_convert(duk_context *ctx, duk_idx_t idx, int convtype)
+{
+    idx = duk_normalize_index(ctx, idx);
+
+    if(duk_is_undefined(ctx, idx))
+    {
+        duk_push_null(ctx);
+        duk_replace(ctx, idx);
+    }
+
+    if(convtype == RP_LMDB_JSON)
+    {
+        duk_json_encode(ctx, idx);
+        /* a function, for one, has no JSON form */
+        if(!duk_is_string(ctx, idx))
+            RP_THROW(ctx, "lmdb.put - value cannot be converted to JSON");
+    }
+    else if(convtype == RP_LMDB_CBOR)
+        duk_cbor_encode(ctx, idx, 0);
+    else if(!duk_is_string(ctx, idx) && !duk_is_buffer_data(ctx, idx))
+        RP_THROW(ctx, "lmdb.put - Value to store must be a Buffer or String (unless conversion is set to JSON or CBOR in Lmdb.init)");
+}
+
+/* point `val' at a value put_convert() has prepared */
+static void put_val(duk_context *ctx, duk_idx_t idx, MDB_val *val)
+{
+    duk_size_t sz = 0;
+    if(duk_is_string(ctx, idx))
+        val->mv_data = (void*)duk_get_lstring(ctx, idx, &sz);
+    else
+        val->mv_data = duk_get_buffer_data(ctx, idx, &sz);
+    val->mv_size = (size_t)sz;
 }
 
 duk_ret_t duk_rp_lmdb_put(duk_context *ctx)
 {
-    int rc, convtype;
+    int rc, convtype, multi;
     LMDB_ENV *lenv;
     MDB_txn *txn;
     MDB_dbi dbi;
     MDB_val key, val;
     const char *s=NULL, *dbname;
     duk_size_t sz;
-    duk_idx_t top;
-    int redo_flag=0;
+    duk_idx_t pairs=0;
+    duk_uarridx_t i, count=0;
+    size_t map_at_begin;
 
     duk_push_this(ctx);
 
@@ -395,217 +803,85 @@ duk_ret_t duk_rp_lmdb_put(duk_context *ctx)
 
     duk_pop(ctx);//this
 
-    top=duk_get_top(ctx);
+    check_no_txn(ctx, lenv, "lmdb.put");
 
-    redo_txn:
-
-    check_txn_write_open(ctx, lenv, "lmdb.put");
-
-    if(!duk_is_object(ctx,1))
+    /* Everything that can run JavaScript or throw over the data happens
+       here, before there is a transaction. */
+    multi = duk_is_object(ctx,1);
+    if(!multi)
     {
         key.mv_data = (void *) REQUIRE_STR_OR_BUF(ctx, 1, &sz, "lmdb.put - second parameter must be an object (key:value pairs) or a string or buffer (key)");
         key.mv_size=(size_t)sz;
 
-        if(duk_is_undefined(ctx, 2))
-        {
-            duk_push_null(ctx);
-            duk_replace(ctx, 2);
-        }
-
-        if(convtype == RP_LMDB_JSON)
-        {
-            s=duk_json_encode(ctx, 2);
-            val.mv_data = (void*)s;
-            val.mv_size = strlen(s);
-        }
-        else if(convtype == RP_LMDB_CBOR)
-        {
-            duk_cbor_encode(ctx, 2, 0);
-            s=(const char *) duk_get_buffer_data(ctx, 2, &sz);
-            val.mv_data = (void*)s;
-            val.mv_size = (size_t)sz;
-        }
-        else
-        {
-            s = REQUIRE_STR_OR_BUF(ctx, 2, &sz, "lmdb.put - third parameter must be a Buffer or String (unless conversion is set to JSON or CBOR in Lmdb.init)");
-            val.mv_data = (void*)s;
-            val.mv_size = (size_t)sz;
-        }
-
-        write_lock;
-        rc = mdb_txn_begin(lenv->env, NULL, 0, &txn);
-        if(rc)
-        {
-            write_unlock;
-            RP_THROW(ctx, "lmdb.put - error beginning transaction - %s", mdb_strerror(rc));
-        }
-
-        rc = get_dbi_idx(ctx, txn, &dbi, MDB_CREATE|redo_flag, 0, "lmdb.put", &dbname);
-        redo_flag=0;
-
-        if(rc)
-        {
-            mdb_txn_abort(txn);
-            write_unlock;
-            RP_THROW(ctx, "lmdb.put - error opening %s - %s", dbname, mdb_strerror(rc));
-        }
-        rc = mdb_put(txn, dbi, &key, &val, 0);
-
-        if(rc)
-        {
-            mdb_txn_abort(txn);
-            write_unlock;
-            /* a large value can hit MAP_FULL at put time, before the
-               commit-time grow handler below ever runs */
-            if(rc == MDB_MAP_FULL && lenv->rp_flags & GROW_ON_PUT)
-            {
-                lenv->mapsize = (lenv->mapsize *15)/10;
-                duk_push_this(ctx);
-                lenv=redo_env(ctx, lenv);
-                duk_set_top(ctx,top);
-
-                if(convtype == RP_LMDB_JSON)
-                    duk_json_decode(ctx, 2);
-                else if(convtype == RP_LMDB_CBOR)
-                    duk_cbor_decode(ctx, 2, 0);
-
-                redo_flag = FLAG_GET_DBI_REDO;
-                goto redo_txn;
-            }
-            RP_THROW(ctx, "lmdb.put failed - %s", mdb_strerror(rc));
-        }
-
-        rc = mdb_txn_commit(txn);
-        if(rc)
-        {
-            mdb_txn_abort(txn);
-            write_unlock;
-            if(rc == MDB_MAP_FULL && lenv->rp_flags & GROW_ON_PUT)
-            {
-                lenv->mapsize = (lenv->mapsize *15)/10;
-                duk_push_this(ctx);
-                lenv=redo_env(ctx, lenv);
-                duk_set_top(ctx,top);
-
-                if(convtype == RP_LMDB_JSON)
-                    duk_json_decode(ctx, 2);
-                else if(convtype == RP_LMDB_CBOR)
-                    duk_cbor_decode(ctx, 2, 0);
-
-                redo_flag = FLAG_GET_DBI_REDO;
-                goto redo_txn;
-            }
-            RP_THROW(ctx, "lmdb.put failed to commit - %s", mdb_strerror(rc));
-        }
-
-        write_unlock;
-        return 0;
+        put_convert(ctx, 2, convtype);
+        put_val(ctx, 2, &val);
     }
+    else
+    {
+        /* [key, value, key, value, ...] */
+        pairs = duk_push_array(ctx);
+        duk_enum(ctx, 1, 0);
+        while (duk_next(ctx, -1, 1))
+        {
+            put_convert(ctx, -1, convtype);
+            duk_put_prop_index(ctx, pairs, count + 1);
+            duk_put_prop_index(ctx, pairs, count);
+            count += 2;
+        }
+        duk_pop(ctx);   /* enum */
+    }
+
+    rc = get_dbi_idx(ctx, lenv, &dbi, MDB_CREATE, 0, "lmdb.put", &dbname);
+    if(rc)
+        RP_THROW(ctx, "lmdb.put - error opening %s - %s", dbname, rp_mdb_strerror(rc));
+
+    /* again from here after growing a full map */
+    redo_txn:
 
     write_lock;
-    rc = mdb_txn_begin(lenv->env, NULL, 0, &txn);
+    map_at_begin = map_size(lenv);
+    rc = rp_txn_begin_db(lenv, 0, dbname, 1, &dbi, &txn);
     if(rc)
     {
         write_unlock;
-        RP_THROW(ctx, "lmdb.put - error beginning transaction - %s", mdb_strerror(rc));
+        RP_THROW(ctx, "lmdb.put - error beginning transaction - %s", rp_mdb_strerror(rc));
     }
 
-    rc = get_dbi_idx(ctx, txn, &dbi, MDB_CREATE|redo_flag, 0, "lmdb.put", &dbname);
-    redo_flag=0;
-
-    if(rc)
-    {
-        mdb_txn_abort(txn);
-        write_unlock;
-        RP_THROW(ctx, "lmdb.put - error opening %s - %s", dbname, mdb_strerror(rc));
-    }
-
-
-    duk_enum(ctx, 1, 0);
-    while (duk_next(ctx, -1, 1))
-    {
-
-        if(duk_is_undefined(ctx, -1))
-        {
-            duk_push_null(ctx);
-            duk_replace(ctx, -2);
-        }
-
-        if(convtype == RP_LMDB_JSON)
-        {
-            s=duk_json_encode(ctx, -1);
-            val.mv_data = (void*)s;
-            val.mv_size = strlen(s);
-        }
-        else if(convtype == RP_LMDB_CBOR)
-        {
-            duk_cbor_encode(ctx, -1, 0);
-            s=(const char *) duk_get_buffer_data(ctx, -1, &sz);
-            val.mv_data = (void*)s;
-            val.mv_size = (size_t)sz;
-        }
-        else
-        {
-            if(duk_is_buffer_data(ctx, -1))
-                s=(const char *) duk_get_buffer_data(ctx, -1, &sz);
-            else if (duk_is_string(ctx, -1))
-                s=duk_get_lstring(ctx, -1, &sz);
-            else
-            {
-                mdb_txn_abort(txn);
-                write_unlock;
-                RP_THROW(ctx, "lmdb.put - Value to store must be a Buffer or String (unless conversion is set to JSON or CBOR in Lmdb.init)");
-            }
-            val.mv_data = (void*)s;
-            val.mv_size = (size_t)sz;
-        }
-
-        s = duk_get_string(ctx, -2);
-        key.mv_data=(void*)s;
-        key.mv_size=strlen(s);
-
+    if(!multi)
         rc = mdb_put(txn, dbi, &key, &val, 0);
-        /* NOTE: this used to be preceded by an unconditional throw-on-rc
-           block that made the MAP_FULL grow handler below unreachable */
-        if(rc)
+    else
+    {
+        /* the array holds the strings and buffers, so pointers stay good */
+        for(i = 0; i < count && !rc; i += 2)
         {
-                mdb_txn_abort(txn);
-                write_unlock;
-                // large values can hit MAP_FULL here, before commit
-                if(rc == MDB_MAP_FULL && lenv->rp_flags & GROW_ON_PUT)
-                {
-                    lenv->mapsize = (lenv->mapsize *15)/10;
-                    duk_push_this(ctx);
-                    lenv=redo_env(ctx, lenv);
-                    duk_set_top(ctx,top);
-                    redo_flag = FLAG_GET_DBI_REDO;
-                    goto redo_txn;
-                }
-            RP_THROW(ctx, "lmdb - put failed - %s", mdb_strerror(rc));
+            duk_get_prop_index(ctx, pairs, i);
+            s = duk_get_string(ctx, -1);
+            key.mv_data=(void*)s;
+            key.mv_size=strlen(s);
+            duk_get_prop_index(ctx, pairs, i + 1);
+            put_val(ctx, -1, &val);
+            rc = mdb_put(txn, dbi, &key, &val, 0);
+            duk_pop_2(ctx);
         }
-        duk_pop_2(ctx);
     }
 
-    rc = mdb_txn_commit(txn);
+    if(rc)
+        rp_txn_abort(lenv, txn);
+    else
+        rc = rp_txn_commit(lenv, txn);  /* frees txn even on failure */
+    write_unlock;
 
-    if (rc)
+    if(rc)
     {
-        // bug fix: removed mdb_txn_abort after failed commit to prevent use-after-free - 2026-02-27
-        // mdb_txn_commit frees txn even on failure, so abort would be use-after-free
-        //mdb_txn_abort(txn);
-        write_unlock;
+        /* a large value can fill the map at put time or at commit */
         if(rc == MDB_MAP_FULL && lenv->rp_flags & GROW_ON_PUT)
         {
-            lenv->mapsize = (lenv->mapsize *15)/10;
-            duk_push_this(ctx);
-            lenv=redo_env(ctx, lenv);
-            duk_set_top(ctx,top);
-            redo_flag = FLAG_GET_DBI_REDO;
+            grow_map(ctx, lenv, map_at_begin);
             goto redo_txn;
         }
-        RP_THROW(ctx, "lmdb.put - put failed to commit %s\n",  mdb_strerror(rc));
+        RP_THROW(ctx, "lmdb.put failed - %s", rp_mdb_strerror(rc));
     }
-    write_unlock;
+
     return 0;
 }
 
@@ -625,28 +901,22 @@ duk_ret_t duk_rp_lmdb_list_dbs(duk_context *ctx)
     /* 'this' must be on top of stack */
     lenv = get_env(ctx);
 
-    rc = mdb_txn_begin(lenv->env, NULL, MDB_RDONLY, &txn);
+    rc = rp_txn_begin(lenv, MDB_RDONLY, &txn);
 
     if(rc)
     {
-        RP_THROW(ctx, "%s - error beginning transaction - %s", fname, mdb_strerror(rc));
+        RP_THROW(ctx, "%s - error beginning transaction - %s", fname, rp_mdb_strerror(rc));
     }
 
     //database names are in the lmdb default db. Data should be 48 bytes
-    rc = mdb_dbi_open(txn, NULL, 0, &dbi);
-
-    if(rc)
-    {
-        mdb_txn_abort(txn);
-        RP_THROW(ctx, "%s - error opening database - %s", fname, mdb_strerror(rc));
-    }
+    dbi = 1;        /* MAIN_DBI, always open */
 
     rc = mdb_cursor_open(txn, dbi, &cursor);
 
     if(rc)
     {
-        mdb_txn_abort(txn);
-        RP_THROW(ctx, "%s - error opening database cursor - %s", fname, mdb_strerror(rc));
+        rp_txn_abort(lenv, txn);
+        RP_THROW(ctx, "%s - error opening database cursor - %s", fname, rp_mdb_strerror(rc));
     }
 
     duk_push_array(ctx);
@@ -669,12 +939,12 @@ duk_ret_t duk_rp_lmdb_list_dbs(duk_context *ctx)
 
     if(rc != MDB_NOTFOUND)
     {
-        mdb_txn_abort(txn);
-        RP_THROW(ctx, "%s - error retrieving database names - %s", fname, mdb_strerror(rc));
+        rp_txn_abort(lenv, txn);
+        RP_THROW(ctx, "%s - error retrieving database names - %s", fname, rp_mdb_strerror(rc));
     }
 
     mdb_cursor_close(cursor);
-    mdb_txn_commit(txn);
+    rp_txn_commit(lenv, txn);
 
     return 1;
 }
@@ -694,34 +964,28 @@ duk_ret_t duk_rp_lmdb_get_count(duk_context *ctx)
     /* 'this' must be on top of stack */
     lenv = get_env(ctx);
 
-    rc = mdb_txn_begin(lenv->env, NULL, MDB_RDONLY, &txn);
+    rc = get_dbi_idx(ctx, lenv, &dbi, 0, 0, fname, &dbname);
+    if(rc == MDB_NOTFOUND)
+        RP_THROW(ctx, "%s - error opening database '%s' - database does not exist", fname, dbname);
+    else if(rc)
+        RP_THROW(ctx, "%s - error opening database '%s' - %s", fname, dbname, rp_mdb_strerror(rc));
+
+    rc = rp_txn_begin_db(lenv, MDB_RDONLY, dbname, 0, &dbi, &txn);
 
     if(rc)
     {
-        RP_THROW(ctx, "%s - error beginning transaction - %s", fname, mdb_strerror(rc));
-    }
-
-    rc = get_dbi_idx(ctx, txn, &dbi, 0, 0, fname, &dbname);
-    if(rc == MDB_NOTFOUND)
-    {
-        mdb_txn_abort(txn);
-        RP_THROW(ctx, "%s - error opening database '%s' - database does not exist", fname, dbname);
-    }
-    else if(rc)
-    {
-        mdb_txn_abort(txn);
-        RP_THROW(ctx, "%s - error opening database '%s' - %s", fname, dbname, mdb_strerror(rc));
+        RP_THROW(ctx, "%s - error beginning transaction - %s", fname, rp_mdb_strerror(rc));
     }
 
     rc = mdb_stat(txn, dbi, &stat);
 
     if(rc)
     {
-        mdb_txn_abort(txn);
-        RP_THROW(ctx, "%s - error getting database '%s' item count - %s", fname, dbname, mdb_strerror(rc));
+        rp_txn_abort(lenv, txn);
+        RP_THROW(ctx, "%s - error getting database '%s' item count - %s", fname, dbname, rp_mdb_strerror(rc));
     }
 
-    mdb_txn_commit(txn);
+    rp_txn_commit(lenv, txn);
     duk_push_int(ctx, (int) stat.ms_entries);
     return 1;
 }
@@ -748,7 +1012,7 @@ duk_ret_t duk_rp_lmdb_get_count(duk_context *ctx)
                 {\
                     if(del) write_unlock;\
                     mdb_cursor_close(cursor);\
-                    mdb_txn_abort(txn);\
+                    rp_txn_abort(lenv, txn);\
                     RP_THROW(ctx, "%s - error parsing JSON value", fname);\
                 }\
                 break;\
@@ -818,9 +1082,9 @@ static duk_ret_t get_del(duk_context *ctx, int del, int retvals)
 
 #define errexit do {\
     mdb_cursor_close(cursor);\
-    mdb_txn_abort(txn);\
+    rp_txn_abort(lenv, txn);\
     if(del) write_unlock;\
-    RP_THROW(ctx, "%s - %s\n", fname, mdb_strerror(rc));\
+    RP_THROW(ctx, "%s - %s\n", fname, rp_mdb_strerror(rc));\
 } while(0)
 
     if (!duk_is_string(ctx, 1))
@@ -850,7 +1114,7 @@ static duk_ret_t get_del(duk_context *ctx, int del, int retvals)
     if(del)
     {
         fname="lmdb.del";
-        check_txn_write_open(ctx, lenv, fname);
+        check_no_txn(ctx, lenv, fname);
     }
 
     convtype = lenv->convtype;
@@ -862,49 +1126,34 @@ static duk_ret_t get_del(duk_context *ctx, int del, int retvals)
     key.mv_data=(void*)s;
     key.mv_size=strlen(s);
 
+    rc = get_dbi_idx(ctx, lenv, &dbi, del ? MDB_CREATE : 0, 0, fname, &dbname);
+    if(rc == MDB_NOTFOUND && !del)
+        RP_THROW(ctx, "%s - error opening database - database '%s' does not exist", fname, dbname);
+    if(rc)
+        RP_THROW(ctx, "%s - error opening database '%s' - %s", fname, dbname, rp_mdb_strerror(rc));
+
     if(del)
     {
         write_lock;
-        rc = mdb_txn_begin(lenv->env, NULL, 0, &txn);
+        rc = rp_txn_begin_db(lenv, 0, dbname, 1, &dbi, &txn);
     }
     else
-        rc = mdb_txn_begin(lenv->env, NULL, MDB_RDONLY, &txn);
+        rc = rp_txn_begin_db(lenv, MDB_RDONLY, dbname, 0, &dbi, &txn);
 
     if(rc)
     {
         if(del)
             write_unlock;
-        RP_THROW(ctx, "%s - error beginning transaction - %s", fname, mdb_strerror(rc));
-    }
-
-    if(del)
-        rc = get_dbi_idx(ctx, txn, &dbi, MDB_CREATE, 0, fname, &dbname);
-    else
-    {
-        rc = get_dbi_idx(ctx, txn, &dbi, 0, 0, fname, &dbname);
-        if(rc == MDB_NOTFOUND)
-        {
-            mdb_txn_abort(txn);
-            if(del)
-                write_unlock;
-            RP_THROW(ctx, "%s - error opening database - database '%s' does not exist", fname, dbname);
-        }
-    }
-    if(rc)
-    {
-        mdb_txn_abort(txn);
-        if(del)
-            write_unlock;
-        RP_THROW(ctx, "%s - error opening database '%s' - %s", fname, dbname, mdb_strerror(rc));
+        RP_THROW(ctx, "%s - error beginning transaction - %s", fname, rp_mdb_strerror(rc));
     }
 
     rc = mdb_cursor_open(txn, dbi, &cursor);
     if(rc)
     {
-        mdb_txn_abort(txn);
+        rp_txn_abort(lenv, txn);
         if(del)
             write_unlock;
-        RP_THROW(ctx, "%s - error opening cursor for database '%s' - %s", fname, dbname, mdb_strerror(rc));
+        RP_THROW(ctx, "%s - error opening cursor for database '%s' - %s", fname, dbname, rp_mdb_strerror(rc));
     }
 
     /* handle glob case */
@@ -930,7 +1179,7 @@ static duk_ret_t get_del(duk_context *ctx, int del, int retvals)
         if(rc == MDB_NOTFOUND)
         {
             mdb_cursor_close(cursor);
-            mdb_txn_abort(txn);
+            rp_txn_abort(lenv, txn);
             if(del)
                 write_unlock;
             duk_push_object(ctx);
@@ -974,7 +1223,7 @@ static duk_ret_t get_del(duk_context *ctx, int del, int retvals)
                 //}
             }
             mdb_cursor_close(cursor);
-            mdb_txn_commit(txn);
+            rp_txn_commit(lenv, txn);
             if(del)
                 write_unlock;
             return 0;
@@ -1024,13 +1273,25 @@ static duk_ret_t get_del(duk_context *ctx, int del, int retvals)
         }
 
         mdb_cursor_close(cursor);
-        mdb_txn_commit(txn);
+        rp_txn_commit(lenv, txn);
         if(del)
             write_unlock;
         return 1;
     }
 
     /* non glob cases - start by retrieving the key as given */
+
+    /* An empty key means "from the start" only with a count or an end key.
+       Alone it names no record: it must not hand back, or delete, the first
+       one to a caller whose key happened to be empty. */
+    if(!key.mv_size && !items && !endstr)
+    {
+        mdb_cursor_close(cursor);
+        rp_txn_abort(lenv, txn);
+        if(del)
+            write_unlock;
+        return 0;
+    }
 
     if(key.mv_size)
         rc = mdb_cursor_get(cursor, &key, &data, MDB_SET);
@@ -1040,7 +1301,7 @@ static duk_ret_t get_del(duk_context *ctx, int del, int retvals)
     if(rc == MDB_NOTFOUND)
     {
         mdb_cursor_close(cursor);
-        mdb_txn_abort(txn);
+        rp_txn_abort(lenv, txn);
         if(del)
             write_unlock;
         /* return empty object if we asked for more than a single */
@@ -1220,7 +1481,7 @@ static duk_ret_t get_del(duk_context *ctx, int del, int retvals)
     }
 
     mdb_cursor_close(cursor);
-    mdb_txn_commit(txn);
+    rp_txn_commit(lenv, txn);
     if(del)
         write_unlock;
     return (duk_ret_t)retvals;
@@ -1309,23 +1570,24 @@ duk_ret_t duk_rp_lmdb_cleanup(duk_context *ctx)
 
 duk_ret_t duk_rp_lmdb_close(duk_context *ctx)
 {
-    ctx = main_ctx;
     LMDB_ENV *lenv;
+    int rc;
 
     duk_push_this(ctx);
     lenv = get_env(ctx);
-    //There's a gap between the unlock in get_env and the lock here.
-    //Bad things could happen in that gap.  FIXME
-    mdb_lock;
     duk_pop(ctx);
+
+    if((rc = gate_exclusive_begin(lenv)))
+        RP_THROW(ctx, "lmdb.close - %s", gate_error(rc));
 
     if(lenv->env)
     {
+        dbi_forget_all(lenv);
         mdb_env_close(lenv->env);
         lenv->env=NULL;
     }
 
-    mdb_unlock;
+    gate_exclusive_end(lenv);
     return 0;
 }
 
@@ -1351,16 +1613,44 @@ static void push_cursor_ops(duk_context *ctx)
 
 /* low level txn functions */
 
+/* the process that began the transaction object at `idx' */
+static pid_t txn_pid(duk_context *ctx, duk_idx_t idx)
+{
+    pid_t pid;
+    duk_get_prop_string(ctx, idx, DUK_HIDDEN_SYMBOL("txn_pid"));
+    pid = (pid_t)duk_get_int(ctx, -1);
+    duk_pop(ctx);
+    return pid;
+}
+
+static MDB_txn * txn_pointer(duk_context *ctx, duk_idx_t idx)
+{
+    MDB_txn *txn;
+    duk_get_prop_string(ctx, idx, DUK_HIDDEN_SYMBOL("txn"));
+    txn = duk_get_pointer(ctx, -1);
+    duk_pop(ctx);
+    return txn;
+}
+
+/* the open transaction of the object at `this_idx', for use by this thread */
 static MDB_txn * get_txn(duk_context *ctx, duk_idx_t this_idx)
 {
     MDB_txn * txn;
+    int owner;
 
-    duk_get_prop_string(ctx, this_idx, DUK_HIDDEN_SYMBOL("txn"));
-    txn= duk_get_pointer(ctx, -1);
-    duk_pop(ctx);
-
+    this_idx = duk_normalize_index(ctx, this_idx);
+    txn = txn_pointer(ctx, this_idx);
     if(txn == NULL)
         RP_THROW(ctx, "lmdb.transaction - transaction has already been closed (or other error)");
+
+    if(txn_pid(ctx, this_idx) != getpid())
+        RP_THROW(ctx, "lmdb.transaction - the transaction belongs to another process (it was begun before a fork)");
+
+    duk_get_prop_string(ctx, this_idx, DUK_HIDDEN_SYMBOL("txn_thread"));
+    owner = duk_get_int(ctx, -1);
+    duk_pop(ctx);
+    if(owner != get_thread_num())
+        RP_THROW(ctx, "lmdb.transaction - the transaction belongs to another thread");
 
     return txn;
 }
@@ -1376,56 +1666,20 @@ static MDB_dbi get_dbi(duk_context *ctx, duk_idx_t this_idx)
     MDB_dbi dbi;
     if(duk_is_object(ctx,0) && duk_has_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("dbi")) )
     {
-        pid_t pid;
-        duk_get_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("pid"));
-        pid = (pid_t) duk_get_int(ctx, -1);
+        LMDB_ENV *lenv;
+        const char *dbname;
+        int rc;
+
+        duk_push_this(ctx);
+        lenv = get_env(ctx);
         duk_pop(ctx);
-
-        if(pid == getpid())
-        {
-            duk_get_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("dbi"));
-            dbi = (MDB_dbi) duk_get_int(ctx,-1);
-            duk_pop(ctx);
-            duk_remove(ctx, 0);
-            return dbi;
-        }
-        else
-        /* we forked, need to get new handle */
-        {
-            int rc;
-            const char *db;
-            MDB_txn * txn;
-
-            duk_push_this(ctx);
-            txn = get_txn(ctx, -1);
-            duk_pop(ctx);
-
-            duk_get_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("db"));
-            db = duk_get_string(ctx, -1);
-            duk_pop(ctx);
-
-            if(!strcmp(db,"lmdb default"))
-                db=NULL;
-            rc = mdb_dbi_open(txn, db, 0, &dbi); // <= 0, presumably it exists
-
-            if (rc)
-            {
-                duk_push_int(ctx, 0);
-                duk_put_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("pid"));
-                duk_push_int(ctx, 0);
-                duk_put_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("dbi"));
-                RP_THROW(ctx, "lmdb tranaction - error reopening database after fork - %s", mdb_strerror(rc));
-            }
-
-            duk_push_int(ctx, (int)getpid());
-            duk_put_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("pid"));
-
-            duk_push_int(ctx, (int)dbi);
-            duk_put_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("dbi"));
-
-            duk_remove(ctx, 0);
-            return dbi;
-        }
+        /* the transaction was begun on this environment; the name finds the
+           handle, wherever and whenever the object was made */
+        rc = get_dbi_idx(ctx, lenv, &dbi, 0, 0, "transaction", &dbname);
+        if(rc)
+            RP_THROW(ctx, "transaction - error opening database '%s' - %s", dbname, rp_mdb_strerror(rc));
+        duk_remove(ctx, 0);
+        return dbi;
     }
 
     duk_get_prop_string(ctx, this_idx, DUK_HIDDEN_SYMBOL("dbi"));
@@ -1440,7 +1694,6 @@ static void clean_txn(duk_context *ctx, MDB_txn *txn, int commit)
     MDB_cursor *cursor;
     int rc=0;
     LMDB_ENV *lenv;
-    const char *wdb=NULL;
 
     /* Finalizers run after the cleanup functions.
        don't do anything if we've already run duk_rp_lmdb_cleanup */
@@ -1479,69 +1732,69 @@ static void clean_txn(duk_context *ctx, MDB_txn *txn, int commit)
 
     lenv = get_env(ctx);
 
+    /* a finalizer may run on another thread: release the owner's count */
+    duk_get_prop_string(ctx, -1, DUK_HIDDEN_SYMBOL("txn_thread"));
+    int owner = duk_get_int(ctx, -1);
+    duk_pop(ctx);
+
     if(commit)
         rc = mdb_txn_commit(txn);
     else
         mdb_txn_abort(txn);
-
-    duk_get_global_string(ctx, DUK_HIDDEN_SYMBOL("lmdb_writers"));
-    if(duk_get_prop_string(ctx, -1, lenv->dbpath))
-        wdb = duk_get_string(ctx, -1);
-    duk_pop(ctx);//just the string
-
-    /* global "lmdb_writers" object is still at -1 */
-    if(wdb)
-    {
-        duk_del_prop_string(ctx, -1, lenv->dbpath);
-        write_unlock;
-    }
-    duk_pop(ctx); //global "lmdb_writers"
+    gate_leave_for(lenv, owner);
 
     /* txn is complete and invalid. Mark it as such. */
     duk_push_pointer(ctx, (void*)NULL);
     duk_put_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("txn"));
 
     if(rc)
-        RP_THROW(ctx, "transaction.commit - error committing data: (%d) %s\n", rc, mdb_strerror(rc));
+        RP_THROW(ctx, "transaction.commit - error committing data: (%d) %s\n", rc, rp_mdb_strerror(rc));
 }
 
 
-/* if finalizer, 'this' is automatically on top of the stack */
+/* End the transaction of the object on top of the stack, if it still has
+   one.  This is the finalizer too, so it does not complain: in a forked
+   child, the parent's transaction is left alone. */
+static void txn_end(duk_context *ctx, int commit)
+{
+    MDB_txn *txn = txn_pointer(ctx, -1);
+
+    if(!txn || txn_pid(ctx, -1) != getpid())
+        return;
+
+    /* mark it first, so a failed commit is not ended twice */
+    duk_push_pointer(ctx, (void*)NULL);
+    duk_put_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("txn"));
+    clean_txn(ctx, txn, commit);
+}
+
+/* the finalizers: 'this' is on top of the stack */
 duk_ret_t duk_rp_lmdb_txn_abort_(duk_context *ctx)
 {
-    MDB_txn *txn = get_txn(ctx, -1);
+    txn_end(ctx, 0);
+    return 0;
+}
 
-    if(txn)
-        clean_txn(ctx, txn, 0);
-
+duk_ret_t duk_rp_lmdb_txn_commit_(duk_context *ctx)
+{
+    txn_end(ctx, 1);
     return 0;
 }
 
 duk_ret_t duk_rp_lmdb_txn_abort(duk_context *ctx)
 {
     duk_push_this(ctx);
-
-    return duk_rp_lmdb_txn_abort_(ctx);
-}
-
-/* if finalizer, 'this' is automatically on top of the stack */
-duk_ret_t duk_rp_lmdb_txn_commit_(duk_context *ctx)
-{
-    MDB_txn *txn = get_txn(ctx, -1);
-
-    if(txn)
-    {
-        duk_del_prop_string(ctx, -1, DUK_HIDDEN_SYMBOL("txn"));
-        clean_txn(ctx, txn, 1);
-    }
+    get_txn(ctx, -1);       /* throws unless this thread may end it */
+    txn_end(ctx, 0);
     return 0;
 }
 
 duk_ret_t duk_rp_lmdb_txn_commit(duk_context *ctx)
 {
     duk_push_this(ctx);
-
-    return duk_rp_lmdb_txn_commit_(ctx);
+    get_txn(ctx, -1);
+    txn_end(ctx, 1);
+    return 0;
 }
 
 duk_ret_t duk_rp_lmdb_txn_put(duk_context *ctx)
@@ -1570,7 +1823,7 @@ duk_ret_t duk_rp_lmdb_txn_put(duk_context *ctx)
         rc = mdb_put(txn, dbi, &key, &val, 0);
         if(rc)
         {
-            RP_THROW(ctx, "transaction.put failed - %s", mdb_strerror(rc));
+            RP_THROW(ctx, "transaction.put failed - %s", rp_mdb_strerror(rc));
         }
         return 0;
     }
@@ -1595,7 +1848,7 @@ duk_ret_t duk_rp_lmdb_txn_put(duk_context *ctx)
             rc = mdb_put(txn, dbi, &key, &val, 0);
             if(rc)
             {
-                RP_THROW(ctx, "transaction.put failed - %s", mdb_strerror(rc));
+                RP_THROW(ctx, "transaction.put failed - %s", rp_mdb_strerror(rc));
             }
             duk_pop_2(ctx);
         }
@@ -1628,7 +1881,7 @@ duk_ret_t duk_rp_lmdb_txn_get(duk_context *ctx)
 
     if(rc)
     {
-        RP_THROW(ctx, "transaction.get failed - %s", mdb_strerror(rc));
+        RP_THROW(ctx, "transaction.get failed - %s", rp_mdb_strerror(rc));
     }
 
     if(duk_get_boolean_default(ctx, 1, 0))
@@ -1669,7 +1922,7 @@ duk_ret_t duk_rp_lmdb_txn_get_ref(duk_context *ctx)
 
     if(rc)
     {
-        RP_THROW(ctx, "transaction.get failed - %s", mdb_strerror(rc));
+        RP_THROW(ctx, "transaction.get failed - %s", rp_mdb_strerror(rc));
     }
 
     duk_push_external_buffer(ctx);
@@ -1721,7 +1974,7 @@ duk_ret_t duk_rp_lmdb_txn_del(duk_context *ctx)
 
     if(rc)
     {
-        RP_THROW(ctx, "transaction.del failed - %s", mdb_strerror(rc));
+        RP_THROW(ctx, "transaction.del failed - %s", rp_mdb_strerror(rc));
     }
 
     duk_push_true(ctx);
@@ -1797,7 +2050,7 @@ duk_ret_t duk_rp_lmdb_cursor_get(duk_context *ctx)
     if(rc == MDB_NOTFOUND || !key.mv_size)
         return 1; //return empty object
     else if (rc)
-        RP_THROW(ctx, "transaction.cursorGet - %s", mdb_strerror(rc));
+        RP_THROW(ctx, "transaction.cursorGet - %s", rp_mdb_strerror(rc));
 
     obj_idx = duk_normalize_index(ctx, -1);
 
@@ -1860,7 +2113,7 @@ duk_ret_t duk_rp_lmdb_cursor_next_prev(duk_context *ctx, int isprev)
     if(rc == MDB_NOTFOUND || !key.mv_size)
         return 0; //return undefined
     else if (rc)
-        RP_THROW(ctx, "transaction.cursorNext - %s", mdb_strerror(rc));
+        RP_THROW(ctx, "transaction.cursorNext - %s", rp_mdb_strerror(rc));
 
     obj_idx = duk_normalize_index(ctx, -1);
 
@@ -1925,7 +2178,7 @@ duk_ret_t duk_rp_lmdb_cursor_put(duk_context *ctx)
     rc = mdb_cursor_put(cursor, &key, &val, 0);
 
     if (rc)
-        RP_THROW(ctx, "transaction.cursorPut - %s", mdb_strerror(rc));
+        RP_THROW(ctx, "transaction.cursorPut - %s", rp_mdb_strerror(rc));
 
     return 0;
 }
@@ -1943,7 +2196,7 @@ duk_ret_t duk_rp_lmdb_cursor_del(duk_context *ctx)
     rc = mdb_cursor_del(cursor, 0);
 
     if (rc)
-        RP_THROW(ctx, "transaction.cursorDel - %s", mdb_strerror(rc));
+        RP_THROW(ctx, "transaction.cursorDel - %s", rp_mdb_strerror(rc));
 
     return 0;
 }
@@ -1952,9 +2205,8 @@ duk_ret_t duk_rp_lmdb_cursor_del(duk_context *ctx)
 /* if the value at rc_p is not NULL, set rc, return 0 instead of throwing error */
 static MDB_dbi open_dbi(duk_context *ctx, LMDB_ENV *lenv, const char *name, unsigned int flag, int *rc_p)
 {
-    MDB_txn *txn=NULL;
     int rc;
-    MDB_dbi dbi;
+    MDB_dbi dbi = 0;
 
     // the default db in rampart is "default"
     // the lmdb default/null db is reserved for db names, since that is where
@@ -1965,41 +2217,15 @@ static MDB_dbi open_dbi(duk_context *ctx, LMDB_ENV *lenv, const char *name, unsi
     else if(!strcmp(name,"lmdb default"))
         name=NULL;
 
-    if(flag == MDB_CREATE)
-    {
-        check_txn_write_open(ctx, lenv, "lmdb.openDb");
-        write_lock;
-        rc = mdb_txn_begin(lenv->env, NULL, 0, &txn);
-    }
-    else
-        rc = mdb_txn_begin(lenv->env, NULL, MDB_RDONLY, &txn);
-
-    if(rc)
-    {
-        if(flag == MDB_CREATE)
-            write_unlock;
-        RP_THROW(ctx, "lmdb.openDb - error beginning transaction - %s", mdb_strerror(rc));
-    }
-    rc = mdb_dbi_open(txn, name, flag, &dbi);
+    rc = dbi_resolve(lenv, name, flag == MDB_CREATE, &dbi);
     if(rc_p)
         *rc_p = rc;
-
     if(rc)
     {
-        if(flag == MDB_CREATE)
-            write_unlock;
-        mdb_txn_abort(txn);
         if(rc_p)
-        {
             return 0;
-        }
-        RP_THROW(ctx, "lmdb.openDb - error opening \"%s\" - %s", name, mdb_strerror(rc));
+        RP_THROW(ctx, "lmdb.openDb - error opening \"%s\" - %s", name, rp_mdb_strerror(rc));
     }
-
-    mdb_txn_commit(txn);
-    if(flag == MDB_CREATE)
-        write_unlock;
-
     return dbi;
 }
 
@@ -2046,7 +2272,7 @@ duk_ret_t duk_rp_lmdb_new_txn(duk_context *ctx)
     LMDB_ENV *lenv=NULL;
     MDB_txn *txn=NULL;
     MDB_dbi dbi;
-    const char *db=NULL, *wdb=NULL;
+    const char *db=NULL;
     int rw=0, rc;
 
     /* allow call to transaction() with "new lmdb.transaction()" only */
@@ -2073,34 +2299,16 @@ duk_ret_t duk_rp_lmdb_new_txn(duk_context *ctx)
     if(lenv->pid != getpid())
         RP_THROW(ctx, "lmdb.transaction - transaction was opened in a different process and cannot be used");
 
+    check_no_txn(ctx, lenv, "lmdb.transaction");
+
 
     if(duk_is_object(ctx,0) && duk_has_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("dbi")) )
     {
-        pid_t pid;
-        duk_get_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("pid"));
-        pid = (pid_t) duk_get_int(ctx, -1);
-        duk_pop(ctx);
         duk_get_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("db"));
         db = duk_get_string(ctx, -1);
         duk_pop(ctx);
 
-        if(pid == getpid())
-        {   // here we have a dbi object and it was created in this process
-            duk_get_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("dbi"));
-            dbi = (MDB_dbi) duk_get_int(ctx,-1);
-            duk_pop(ctx);
-        }
-        /* we forked, need to get new handle */
-        else
-        {
-            dbi = open_dbi(ctx, lenv, db, 0, NULL); //we assume it exists.
-
-            duk_push_int(ctx, (int)getpid());
-            duk_put_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("pid"));
-
-            duk_push_int(ctx, (int)dbi);
-            duk_put_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("dbi"));
-        }
+        dbi = open_dbi(ctx, lenv, db, 0, NULL); //we assume it exists.
     }
     else if (duk_is_undefined(ctx, 0) || duk_is_null(ctx, 0) )
     {
@@ -2125,43 +2333,29 @@ duk_ret_t duk_rp_lmdb_new_txn(duk_context *ctx)
     duk_push_object(ctx);
     duk_put_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("cursors"));
 
-    /* see if we already have a rw transaction open */
-    duk_get_global_string(ctx, DUK_HIDDEN_SYMBOL("lmdb_writers"));
-    if(duk_get_prop_string(ctx, -1, lenv->dbpath))
-        wdb = duk_get_string(ctx, -1);
-    duk_pop_2(ctx);
-
-    if(rw && wdb)
-        RP_THROW(ctx, "lmdb.transaction - error beginning transaction - A read/write transaction is already open for the %s database in environment %s",
-            wdb, lenv->dbpath);
     if(rw)
     {
         //write_lock;
-        rc = mdb_txn_begin(lenv->env, NULL, 0, &txn);
+        rc = rp_txn_begin_db(lenv, 0, db, 0, &dbi, &txn);
         //write_unlock;
     }
     else
-        rc = mdb_txn_begin(lenv->env, NULL, MDB_RDONLY, &txn);
+        rc = rp_txn_begin_db(lenv, MDB_RDONLY, db, 0, &dbi, &txn);
 
     if(rc)
     {
-        RP_THROW(ctx, "lmdb.transaction - error beginning transaction - %s", mdb_strerror(rc));
+        RP_THROW(ctx, "lmdb.transaction - error beginning transaction - %s", rp_mdb_strerror(rc));
     }
 
     duk_push_pointer(ctx, (void*)txn);
     duk_put_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("txn"));
+    duk_push_int(ctx, (int)getpid());
+    duk_put_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("txn_pid"));
+    duk_push_int(ctx, get_thread_num());
+    duk_put_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("txn_thread"));
 
     duk_push_int(ctx, (int)dbi);
     duk_put_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("dbi"));
-
-    /* There can be only one write per open database env */
-    if(rw)
-    {
-        duk_get_global_string(ctx, DUK_HIDDEN_SYMBOL("lmdb_writers"));
-        duk_push_string(ctx, db);
-        duk_put_prop_string(ctx, -2, lenv->dbpath);
-        duk_pop(ctx);
-    }
 
     /* by default, abort if not committed */
     if(duk_get_boolean_default(ctx, 2, 0))
@@ -2332,16 +2526,18 @@ duk_ret_t duk_rp_lmdb_constructor(duk_context *ctx)
         }
     }
 
-    //  Check if this db has been opened before.
-    //  The hidden symbol should have been copied from main_ctx
-    if(duk_get_global_string(ctx, DUK_HIDDEN_SYMBOL("lmdbenvs")))
-    {
-        duk_get_prop_string(ctx, -1, dbpath);
-        lenv = duk_get_pointer(ctx, -1);//null if not found
-    }
-    duk_pop(ctx);
-
     duk_push_this(ctx);
+
+    //  Check if this db has been opened before, on any thread.  The lock is
+    //  held until it is open, so two threads cannot both open it.
+    pthread_mutex_lock(&env_open_lock);
+    env_open_held = 1;
+    for (ENV_NODE *n = env_list; n; n = n->next)
+        if (!strcmp(n->lenv->dbpath, dbpath))
+        {
+            lenv = n->lenv;
+            break;
+        }
     if(lenv)
     {
         // we've got a live one.
@@ -2362,6 +2558,8 @@ duk_ret_t duk_rp_lmdb_constructor(duk_context *ctx)
     else
     {
         REMALLOC(lenv, sizeof(LMDB_ENV));
+        memset(lenv, 0, sizeof(LMDB_ENV));
+        gate_init(lenv);
         lenv->dbpath    = strdup(dbpath);
         lenv->pid       = getpid();
         lenv->openflags = openflags;
@@ -2377,15 +2575,14 @@ duk_ret_t duk_rp_lmdb_constructor(duk_context *ctx)
         lenv = redo_env(ctx, lenv);
         duk_push_pointer(ctx, (void *) lenv);
         duk_put_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("lenv"));
-    }
 
-    /* slots for writers, per environment */
-    if( !duk_get_global_string(ctx, DUK_HIDDEN_SYMBOL("lmdb_writers")) )
-    {
-        duk_push_object(ctx);
-        duk_put_global_string(ctx, DUK_HIDDEN_SYMBOL("lmdb_writers"));
+        ENV_NODE *n = NULL;
+        REMALLOC(n, sizeof(ENV_NODE));
+        n->lenv = lenv;
+        n->next = env_list;
+        env_list = n;
     }
-    duk_pop(ctx);
+    env_open_unlock();
 
     /* new txn */
     duk_push_c_function(ctx, duk_rp_lmdb_new_txn, 3);
