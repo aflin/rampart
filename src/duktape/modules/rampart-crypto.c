@@ -368,6 +368,34 @@ static duk_ret_t check_passwd(duk_context *ctx)
 }
 
 
+#ifdef _WIN32
+/* RAND_load_file() opens the file itself, so it sees neither /dev/urandom
+   nor rampart's path mapping on Windows: read through the compat layer
+   (which serves /dev/urandom from the system RNG) and seed with that.
+   Returns the number of bytes used, -1 on failure, as RAND_load_file. */
+static int rp_rand_load_file(const char *file, int bytes)
+{
+    unsigned char buf[4096];
+    int fd = open(file, O_RDONLY | O_BINARY), total = 0;
+
+    if (fd < 0)
+        return -1;
+    while (total < bytes)
+    {
+        int want = bytes - total > (int)sizeof(buf) ? (int)sizeof(buf) : bytes - total;
+        int got = (int)read(fd, buf, want);
+        if (got <= 0)
+            break;
+        RAND_seed(buf, got);
+        total += got;
+    }
+    OPENSSL_cleanse(buf, sizeof(buf));
+    close(fd);
+    return total ? total : -1;
+}
+#define RAND_load_file(f, n) rp_rand_load_file((f), (n))
+#endif
+
 /* make sure when we use RAND_ functions, we've seeded at least once */
 static int seeded=0;
 static void checkseed(duk_context *ctx)

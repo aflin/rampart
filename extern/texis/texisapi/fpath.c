@@ -161,7 +161,7 @@ char *path;
 size_t fl;
 size_t pl;
 
-   if(*fn!=PATH_SEP){
+   if(!TX_ISABSPATH(fn)){        /* (on Unix: *fn != PATH_SEP) */
       if((path=getcwd(CHARPN,PATH_MAX+1))==CHARPN) return(1);
 		pl=strlen(path);
 		fl=strlen(fn)+1;

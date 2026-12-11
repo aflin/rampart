@@ -1,0 +1,7 @@
+; Added to every module DLL by cmake/windows/modules.cmake.  Exports the
+; entry point rampart looks up explicitly: modules that link against another
+; module's import library (server, net and curl use rampart-crypto's) see a
+; duk_open_module there too, and the linker's automatic export then leaves
+; their own out.
+EXPORTS
+    duk_open_module

@@ -592,7 +592,7 @@ extern int strnicmp ARGS((CONST char *d1, CONST char *s2, size_t n));
       extern unsigned int sleep  ARGS((unsigned int));
 #  endif
 #  ifndef AOSVS
-#    if !defined(__cplusplus)
+#    if !defined(__cplusplus) && !defined(__MINGW32__)   /* MinGW declares them */
       extern FILE        *popen  ARGS((char *,char *));
       extern int          pclose ARGS((FILE *));
 #    endif
@@ -948,6 +948,19 @@ extern int strnicmp ARGS((CONST char *d1, CONST char *s2, size_t n));
 #  define TX_ISABSPATH(s)                       \
   ((TX_ISDRIVE(s) && TX_ISPATHSEP((s)[2])) ||   \
    (TX_ISPATHSEP(*(s)) && TX_ISPATHSEP((s)[1])))
+#  define TX_ISABSLIKEPATH(s)   (TX_ISDRIVE(s) || TX_ISPATHSEP(*(s)))
+#  define TX_EXE_EXT_STR        ".exe"
+#  define TX_EXE_EXT_STR_LEN    4
+#elif defined(RP_TEXIS_POSIX_WIN)
+/* native Windows, texis built as POSIX code (rampart's
+   cmake/windows/texis/rp_texis_posix.h): '/' paths as on Unix, but also
+   drive letters and '\', and a leading separator is absolute (rampart's
+   compat layer resolves "/tmp" and the like) */
+#  define TX_ISPATHSEP(c)       ((c) == '/' || (c) == '\\')
+#  define TX_IS_PATH_OR_DRIVE_SEP(c)    (TX_ISPATHSEP(c) || (c) == ':')
+#  define TX_ISDRIVE(s)         (TX_ISALPHA(*(s)) && (s)[1] == ':')
+#  define TX_ISABSPATH(s)       ((TX_ISDRIVE(s) && TX_ISPATHSEP((s)[2])) || \
+                                 TX_ISPATHSEP(*(s)))
 #  define TX_ISABSLIKEPATH(s)   (TX_ISDRIVE(s) || TX_ISPATHSEP(*(s)))
 #  define TX_EXE_EXT_STR        ".exe"
 #  define TX_EXE_EXT_STR_LEN    4

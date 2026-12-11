@@ -9,3 +9,6 @@ web_server/ide/data/docs/
 web_server/ide/html/docs/
 web_server/ide/server.pid
 web_server/*.pid
+# test leftovers: per-run scratch directories, the cmodule test's build
+test/tmp-*/
+test/countPrimes.so

@@ -4824,6 +4824,9 @@ static void _htmlparsefrag(duk_context *ctx, const char *html)
     duk_push_object(ctx);
 
     tdoc = tidyCreate();
+#ifdef _WIN32
+    tidyOptSetInt(tdoc, TidyNewline, TidyLF);   /* tidy's Windows default is CRLF */
+#endif
     tidyOptSetBool(tdoc, TidyForceOutput, yes);
     tidyOptSetBool(tdoc, TidyMark, no);
 
@@ -5955,6 +5958,9 @@ duk_ret_t duk_rp_htmlparse(duk_context *ctx)
     err_idx=duk_get_top_index(ctx);
 
     tdoc = tidyCreate();
+#ifdef _WIN32
+    tidyOptSetInt(tdoc, TidyNewline, TidyLF);   /* tidy's Windows default is CRLF */
+#endif
     tidyOptSetBool(tdoc, TidyForceOutput, yes);
     tidyOptSetBool(tdoc, TidyMark, no);
     tidyOptSetBool(tdoc, TidyDropEmptyElems, no);

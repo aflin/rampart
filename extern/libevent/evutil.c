@@ -272,10 +272,21 @@ evutil_win_socketpair_afunix(int family, int type, int protocol,
 		return -1;
 	memset(&listen_addr, 0, sizeof(listen_addr));
 
-	if (create_tmpfile(tmp_file)) {
-		goto tidy_up_and_fail;
+	/* rampart: a name unique to this process and call.  GetTempFileName()
+	 * followed by DeleteFile() left a window in which another process was
+	 * handed the same name, and the bind() then failed with
+	 * WSAEADDRINUSE. */
+	{
+		static volatile LONG counter;
+		char dir[MAX_PATH] = {0};
+		DWORD n = GetTempPathA(MAX_PATH, dir);
+		if (!n || n >= MAX_PATH ||
+		    evutil_snprintf(tmp_file, MAX_PATH, "%sev-%lu-%lu-%llx.sock", dir,
+			(unsigned long)GetCurrentProcessId(),
+			(unsigned long)InterlockedIncrement(&counter),
+			(unsigned long long)GetTickCount64()) >= MAX_PATH)
+			goto tidy_up_and_fail;
 	}
-	DeleteFileA(tmp_file);
 	listen_addr.sun_family = AF_UNIX;
 	if (strlcpy(listen_addr.sun_path, tmp_file, UNIX_PATH_MAX) >=
 		UNIX_PATH_MAX) {
@@ -321,6 +332,10 @@ evutil_win_socketpair_afunix(int family, int type, int protocol,
 		goto abort_tidy_up_and_fail;
 
 	evutil_closesocket(listener);
+	/* rampart: the socket file outlives the socket on Windows; the
+	 * connected pair does not need it, and left behind it piled up in
+	 * %TEMP% (one per socketpair) */
+	DeleteFileA(tmp_file);
 	fd[0] = connector;
 	fd[1] = acceptor;
 

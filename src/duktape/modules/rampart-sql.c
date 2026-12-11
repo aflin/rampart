@@ -1781,7 +1781,30 @@ static SFI *check_fork(DB_HANDLE *h, int create)
          * around its own fork+waitpid window, leaving sql_helper's lifecycle
          * code completely untouched.
          */
+#ifdef RP_WINDOWS
+        /* No fork: start the helper directly, as the child below would exec
+           it.  It inherits the pipe ends it is given by number and the two
+           shared maps (their fds are sent over the pipe by fork_setmem and
+           fork_seterr); the compat layer keeps all four at the same
+           numbers in the child. */
+        {
+            char script[1024];
+            char *hargv[] = { rampart_exec, "-c", script, NULL };
+            int keep[4];
+            rpc_spawn_opts so = RPC_SPAWN_OPTS_INIT;
+
+            keep[0] = par2child[0];
+            keep[1] = child2par[1];
+            keep[2] = finfo->mapfd;
+            keep[3] = finfo->errfd;
+            so.keep_fds = keep;
+            so.nkeep = 4;
+            sprintf(script, scr_txt, par2child[0], child2par[1], h->forknum);
+            finfo->childpid = rpc_spawn(rampart_exec, hargv, &so);
+        }
+#else
         finfo->childpid = fork();
+#endif
 
         if (finfo->childpid < 0)
         {

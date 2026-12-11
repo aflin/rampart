@@ -915,7 +915,10 @@ t("raw.distance - numbers: dot/cosine/euclidean properties", function(){
     var eEq = raw.distance(a, a, 'euclidean', 'numbers');
     t.must(closeTo(eEq, 0.0, 1e-9), "euclidean(equal) ~0, got "+eEq);
     var cEq = raw.distance(a, a, 'cosine', 'numbers');
-    t.must(closeTo(cEq, 0.0, 1e-9), "cosine(equal) ~0, got "+cEq);
+    /* 1e-6: SimSIMD's AVX2 (Haswell) cosine computes 1/sqrt in single
+       precision plus one Newton step (~1e-7 relative); AVX-512 and the
+       scalar kernels are exact to ~1e-15 */
+    t.must(closeTo(cEq, 0.0, 1e-6), "cosine(equal) ~0, got "+cEq);
     // 1 - cosineScore == dotDistance for L2-normalized inputs
     var b = [0.1, 0.5, 0.2, 0.83]; raw.l2NormalizeNumbers(b);
     var dab = raw.distance(a, b, 'dot', 'numbers');
@@ -933,7 +936,7 @@ t("raw.distance - f64: dot/cosine/euclidean properties", function(){
     t.must(closeTo(raw.distance(v, v, 'dot', 'f64'), 1.0, 1e-9), "dot(equal)~1");
     t.must(closeTo(raw.distance(v, vOpp, 'dot', 'f64'), -1.0, 1e-9), "dot(opposite)~-1");
     t.must(closeTo(raw.distance(v, v, 'euclidean', 'f64'), 0.0, 1e-9), "euclidean(equal)~0");
-    t.must(closeTo(raw.distance(v, v, 'cosine', 'f64'), 0.0, 1e-9), "cosine(equal)~0");
+    t.must(closeTo(raw.distance(v, v, 'cosine', 'f64'), 0.0, 1e-6), "cosine(equal)~0");  /* see above */
     return true;
 });
 

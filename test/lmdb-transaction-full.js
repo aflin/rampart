@@ -283,7 +283,8 @@ scenarios["rule-environments"] = function (path) {
     eq("both committed", [a.get(da, "in"), b.get(db_, "in")], ["a", "b"]);
 
     /* one database, several spellings of its path */
-    shell("ln -s " + path + "/a " + path + "/link");
+    /* rampart's symlink(): `ln -s` on Windows (MSYS) copies by default */
+    rampart.utils.symlink(path + "/a", path + "/link");
     var t = new a.transaction(da, false);
     [path + "/./a", path + "/b/../a", path + "/link", path + "//a/"].forEach(function (p) {
         var other = lmdbOpen(p);
@@ -560,8 +561,17 @@ scenarios["many-readers"] = function (path) {
             sleep(0.01);
         } while (n === undefined);
         if (t) t.commit();
-        /* either way the thread can read afterwards */
-        r.after = db.get("d", "k");
+        /* either way the thread can read afterwards.  A refused thread can
+           get here before every holder has committed its read transaction,
+           so while the slots are still full, wait for them to free up. */
+        var end = Date.now() + 10000;
+        while (true) {
+            try { r.after = db.get("d", "k"); break; }
+            catch (e) {
+                if (!/MDB_READERS_FULL/.test(e.message) || Date.now() > end) throw e;
+                sleep(0.01);
+            }
+        }
         return r;
     }
     putShared("n", 0);
@@ -1006,6 +1016,11 @@ if (process.argv[2] === "scenario") {
     mkdir(root);
 
     names.forEach(function (name) {
+        /* native Windows has no fork(): rampart.utils.fork() throws there */
+        if (/^fork-/.test(name) && /^Windows/.test(rampart.buildPlatform)) {
+            testFeature.skip(name, "no fork() on Windows");
+            return;
+        }
         var dir = root + "/" + name;
         mkdir(dir);
         var t0 = performance.now();

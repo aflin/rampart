@@ -468,6 +468,10 @@ rp_stack *parse_stack_string_lines(rp_stack *stack, const char *s)
                     else
                     {
                         fn=s;
+                        /* a Windows drive letter ("C:/x.js:12") is not the
+                           ':' before the line number */
+                        if(isalpha((unsigned char)s[0]) && s[1]==':' && (s[2]=='/' || s[2]=='\\'))
+                            s+=2;
                         while(*s && *s!=':' && *s!=')')  s++;
                         if(*s=='\0')
                             goto end;
@@ -948,7 +952,7 @@ char *rp_module_search_path_str(char *buf, size_t sz, const char *modpath)
 
     /* An absolute vararg (the caller's own directory) is checked before
        the standard locations -- see rp_find_path_vari(). */
-    if(modpath && *modpath == '/')
+    if(modpath && RP_IS_ABS_PATH(modpath))
         l = _sp_append(buf, sz, l, modpath, NULL);
 
     for(i=0; i<nstandard_locs; i++)
@@ -1024,7 +1028,7 @@ RPPATH rp_find_path_vari(char *file, ...)
         file++;
         while( *file == '/') file++; // in case of ".//file.js"
     }
-    if(*file == '/')
+    if(RP_IS_ABS_PATH(file))
     {
         //printf("0: checking %s\n", file);
         /* disk-only search; the zip namespace is searched separately */
@@ -1049,7 +1053,7 @@ RPPATH rp_find_path_vari(char *file, ...)
     va_start(args, file);
     while((arg=va_arg(args, char *)))
     {
-        if(arg && *arg == '/')
+        if(arg && RP_IS_ABS_PATH(arg))
         {
             /* F26: bounded join; skip this candidate if it would overflow path[] */
             if (snprintf(path, sizeof(path), "%s/%s", arg, file) < (int)sizeof(path) &&
@@ -1158,7 +1162,7 @@ RPPATH rp_find_path_zip_vari(char *file, ...)
         while (*f == '/') f++;
     }
     /* absolute disk paths are not zip-relative */
-    if (*f == '/') return ret;
+    if (RP_IS_ABS_PATH(f)) return ret;
 
     /* :zip:/ prefix on `file` itself = already-absolute zip path.  Strip
        the prefix and try direct lookup; do not fall through to variadic
@@ -1180,7 +1184,7 @@ RPPATH rp_find_path_zip_vari(char *file, ...)
         while ((arg = va_arg(args, char *)))
         {
             if (!arg || !*arg) continue;
-            if (*arg == '/') continue; /* absolute disk path -- not zip */
+            if (RP_IS_ABS_PATH(arg)) continue; /* absolute disk path -- not zip */
 
             if (strncmp(arg, ":zip:/", 6) == 0)
             {
@@ -1905,6 +1909,10 @@ RPPATH rp_get_home_path(char *file, char *subdir)
     char _home_convpath[PATH_MAX];
     if (home && rp_cygwin_to_posixpath(home, _home_convpath, sizeof(_home_convpath)))
         home = _home_convpath;
+#endif
+#ifdef _WIN32
+    /* the home directory found at startup ($HOME or %USERPROFILE%, '/' separators) */
+    home = home_dir;
 #endif
 
     if( !home || rp_access(home, W_OK)==-1 )
@@ -2932,6 +2940,11 @@ static double _get_total_mem()
     int mib[2] = {CTL_HW, HW_PHYSMEM};
     if (sysctl(mib, 2, &physmem, &len, NULL, 0) == 0)
         total_memory = (double)physmem;
+#elif defined(_WIN32)
+    MEMORYSTATUSEX ms;
+    ms.dwLength = sizeof(ms);
+    if (GlobalMemoryStatusEx(&ms))
+        total_memory = (double)ms.ullTotalPhys;
 #elif __linux__
     struct sysinfo info;
     if (sysinfo(&info) == 0)
@@ -2972,6 +2985,11 @@ static double _get_free_mem()
     if (page <= 0) page = 4096;
     if (sysctlbyname("vm.stats.vm.v_free_count", &free_pages, &len, NULL, 0) == 0)
         free_memory = (double)free_pages * (double)page;
+#elif defined(_WIN32)
+    MEMORYSTATUSEX ms;
+    ms.dwLength = sizeof(ms);
+    if (GlobalMemoryStatusEx(&ms))
+        free_memory = (double)ms.ullAvailPhys;
 #elif __linux__
     struct sysinfo info;
     if (sysinfo(&info) == 0)
@@ -2995,7 +3013,9 @@ static double _get_system_uptime_secs(void)
 {
     double up = 0;
 
-#ifdef __linux__
+#if defined(_WIN32)
+    up = (double)(GetTickCount64() / 1000);
+#elif defined(__linux__)
     struct sysinfo info;
     if (sysinfo(&info) == 0)
         up = (double)info.uptime;
@@ -3686,6 +3706,20 @@ void duk_process_init(duk_context *ctx)
             home_dir = _homedir_conv;
     }
 #endif
+#ifdef _WIN32
+    /* HOME is usually unset on Windows; use the profile directory, with
+       '/' separators like every other path rampart builds */
+    {
+        static char _homedir_win[PATH_MAX];
+        if (!home_dir)
+            home_dir = getenv("USERPROFILE");
+        if (home_dir)
+        {
+            snprintf(_homedir_win, sizeof(_homedir_win), "%s", home_dir);
+            home_dir = rpc_slashify(_homedir_win);
+        }
+    }
+#endif
 
     if ( !home_dir || rp_access(home_dir, R_OK)==-1 )
     {
@@ -3723,6 +3757,34 @@ void duk_process_init(duk_context *ctx)
         }
         i++;
     }
+#ifdef _WIN32
+    /* Windows environment variable names are case-insensitive ("Path" and
+       "PATH" are the same variable), so make process.env lookups, sets and
+       deletes match an existing name regardless of case, as Node does.  The
+       object keeps the names as Windows spells them. */
+    if( duk_peval_string(ctx,
+        "(function(env){\n"
+        "  var has = Object.prototype.hasOwnProperty;\n"
+        "  function name(t, p) {\n"
+        "    if (typeof p != 'string' || has.call(t, p)) return p;\n"
+        "    var u = p.toUpperCase();\n"
+        "    for (var k in t) if (k.toUpperCase() === u) return k;\n"
+        "    return p;\n"
+        "  }\n"
+        "  return new Proxy(env, {\n"
+        "    get: function(t, p) { return t[name(t, p)]; },\n"
+        "    set: function(t, p, v) { t[name(t, p)] = v; return true; },\n"
+        "    has: function(t, p) { return name(t, p) in t; },\n"
+        "    deleteProperty: function(t, p) { return delete t[name(t, p)]; }\n"
+        "  });\n"
+        "})") == 0 )
+    {
+        duk_pull(ctx, -2);           /* [ ..., wrapfn, env ] */
+        duk_call(ctx, 1);            /* [ ..., proxy ] */
+    }
+    else
+        duk_pop(ctx);                /* the error; keep the plain object */
+#endif
     duk_put_prop_string(ctx,-2,"env");
 
     duk_push_c_function(ctx, duk_process_get_total_mem, 0);
@@ -5268,8 +5330,8 @@ duk_ret_t duk_rp_stat_lstat(duk_context *ctx, int islstat)
     DUK_PUT_NUMBER(ctx,  "gid", path_stat.st_gid, -2);
     DUK_PUT_NUMBER(ctx,  "rdev", path_stat.st_rdev, -2);
     DUK_PUT_NUMBER(ctx,  "size", path_stat.st_size, -2);
-    DUK_PUT_NUMBER(ctx,  "blksize", path_stat.st_blksize, -2);
-    DUK_PUT_NUMBER(ctx,  "blocks", path_stat.st_blocks, -2);
+    DUK_PUT_NUMBER(ctx,  "blksize", RP_ST_BLKSIZE(path_stat), -2);
+    DUK_PUT_NUMBER(ctx,  "blocks", RP_ST_BLOCKS(path_stat), -2);
 
     int64_t atime, mtime, ctime;
 
@@ -5548,6 +5610,32 @@ char **make_env(duk_context *ctx, int append)
     duk_pop(ctx); //enum
     env[i]=NULL;
 
+#ifdef _WIN32
+    /* Names are case-insensitive on Windows: when appendEnv merges e.g. a
+       user "path" over an inherited "Path", both are in the object.  Keep
+       only the later one (the caller's). */
+    {
+        int j, k, n=i;
+        for (j=0; j<n; j++)
+        {
+            char *eq = strchr(env[j], '=');
+            size_t nl = eq ? (size_t)(eq - env[j]) : strlen(env[j]);
+            for (k=j+1; k<n; k++)
+            {
+                if ( !strncasecmp(env[j], env[k], nl) && env[k][nl]=='=' )
+                {
+                    free(env[j]);
+                    env[j]=NULL;
+                    break;
+                }
+            }
+        }
+        for (j=0, k=0; j<n; j++)
+            if (env[j]) env[k++]=env[j];
+        env[k]=NULL;
+    }
+#endif
+
     return env;
 }
 
@@ -5658,6 +5746,14 @@ duk_ret_t duk_rp_exec_raw(duk_context *ctx)
     }
     duk_pop(ctx);
 
+#ifdef _WIN32
+    /* as in Node: pass args[1..] to the program unquoted (cmd.exe /c needs this) */
+    int verbatim_args = 0;
+    if(duk_get_prop_string(ctx, -1, "windowsVerbatimArguments"))
+        verbatim_args = REQUIRE_BOOL(ctx, -1, "exec(): windowsVerbatimArguments must be a Boolean");
+    duk_pop(ctx);
+#endif
+
 /*
     if(duk_get_prop_string(ctx, -1, "appendEnv") && duk_get_boolean_default(ctx,-1,0) )
     {
@@ -5757,6 +5853,77 @@ duk_ret_t duk_rp_exec_raw(duk_context *ctx)
      * the throws (search for "SIGCHLD restore"). */
     exec_wait_begin();
 
+#ifdef _WIN32
+    /* No fork() on Windows: rpc_spawn() starts the program directly with
+       the pipes as its stdio.  The parent side below is shared. */
+    {
+        rpc_spawn_opts so = RPC_SPAWN_OPTS_INIT;
+
+        so.stdin_fd = stdin_pipe[0];
+        so.cwd = cd;
+        so.envp = env;
+        if (verbatim_args)
+            so.flags |= RPC_SPAWN_VERBATIM;
+        if (background)
+        {
+            /* what the double fork achieves: a detached process */
+            so.stdout_fd = so.stderr_fd = RPC_SPAWN_NULL;
+            so.flags |= RPC_SPAWN_DETACH;
+        }
+        else
+        {
+            so.stdout_fd = stdout_pipe[1];
+            so.stderr_fd = stderr_pipe[1];
+        }
+        pid = rpc_spawn(path, args, &so);
+        if (pid == -1)
+        {
+            int e = errno;
+            exec_wait_end();
+            rp_pipe_close(stdin_pipe,0);
+            rp_pipe_close(stdin_pipe,1);
+            if (background)
+            {
+                rp_pipe_close(child2par,0);
+                rp_pipe_close(child2par,1);
+            }
+            else
+            {
+                rp_pipe_close(stdout_pipe,0);
+                rp_pipe_close(stdout_pipe,1);
+                rp_pipe_close(stderr_pipe,0);
+                rp_pipe_close(stderr_pipe,1);
+            }
+            free(args);
+            free_made_env(env);
+            RP_THROW(ctx, "exec(): could not execute %s: %s", path, strerror(e));
+            return 0;
+        }
+        if (background)
+        {
+            if(stdin_txt && -1 == write(stdin_pipe[1], stdin_txt, (size_t)stdin_sz))
+                fprintf(error_fh, "exec(): failed to write to stdin of command %s\n", strerror(errno));
+            rp_pipe_close(stdin_pipe,1);
+            rp_pipe_close(stdin_pipe,0);
+            rp_pipe_close(child2par,0);
+            rp_pipe_close(child2par,1);
+            exec_wait_end();
+
+            duk_push_object(ctx);
+            DUK_PUT_NUMBER(ctx,  "pid", pid, -2);
+            duk_push_null(ctx);
+            duk_put_prop_string(ctx, -2, "stderr");
+            duk_push_null(ctx);
+            duk_put_prop_string(ctx, -2, "stdout");
+            duk_push_int(ctx, 0);
+            duk_put_prop_string(ctx, -2, "exitStatus");
+            DUK_PUT(ctx, boolean, "timedOut", 0, -2);
+            free_made_env(env);
+            free(args);
+            return 1;
+        }
+    }
+#else
     if ((pid = fork()) == -1)
     {
         /* SIGCHLD restore — fork-error path */
@@ -5848,6 +6015,7 @@ duk_ret_t duk_rp_exec_raw(duk_context *ctx)
         free_made_env(env);
         exit(EXIT_FAILURE);
     }
+#endif /* _WIN32 */
 
     if (background)
     {
@@ -6252,6 +6420,47 @@ duk_ret_t duk_rp_shell(duk_context *ctx)
     if (duk_is_undefined(ctx,1))
         duk_pop(ctx);
 
+#ifdef _WIN32
+    /* A POSIX shell if $SHELL names one that can be run (Git Bash sets it to
+       /usr/bin/bash, which rpc_spawn finds as bash on PATH); otherwise
+       cmd.exe /d /s /c "command", passed verbatim because cmd does its own
+       parsing. */
+    if (!getenv("SHELL") || !rpc_program_exists(getenv("SHELL")))
+    {
+        const char *cmdexe = getenv("ComSpec");
+        duk_idx_t top, i, opts = -1;
+
+        if (!cmdexe || rp_stat(cmdexe, &sb))
+            cmdexe = "cmd.exe";
+        duk_push_sprintf(ctx, "\"%s\"", duk_get_string(ctx, sidx));
+        duk_replace(ctx, sidx);
+        duk_push_string(ctx, "/c");
+        duk_insert(ctx, 0);
+        duk_push_string(ctx, "/s");
+        duk_insert(ctx, 0);
+        duk_push_string(ctx, "/d");
+        duk_insert(ctx, 0);
+        duk_push_string(ctx, cmdexe);
+        duk_insert(ctx, 0);
+
+        top = duk_get_top(ctx);
+        for (i = 1; i < top; i++)
+            if (duk_is_object(ctx, i) && !duk_is_function(ctx, i) && !duk_is_array(ctx, i))
+            {
+                opts = i;
+                break;
+            }
+        if (opts == -1)
+        {
+            duk_push_object(ctx);
+            opts = duk_get_top_index(ctx);
+        }
+        duk_push_true(ctx);
+        duk_put_prop_string(ctx, opts, "windowsVerbatimArguments");
+        return duk_rp_exec(ctx);
+    }
+#endif
+
     if (getenv("SHELL"))
     {
         sh=getenv("SHELL");
@@ -6265,6 +6474,7 @@ duk_ret_t duk_rp_shell(duk_context *ctx)
         }
 #endif
     }
+#ifndef RP_WINDOWS   /* there $SHELL was checked above with rpc_program_exists() */
     if (!sh || rp_stat(sh, &sb))
     {
         if (rp_stat("/bin/bash", &sb) == 0)
@@ -6274,6 +6484,7 @@ duk_ret_t duk_rp_shell(duk_context *ctx)
         else
             RP_THROW(ctx, "shell(): could not find a shell (tried $SHELL, /bin/bash, /bin/sh)");
     }
+#endif
     duk_push_string(ctx,sh);
     duk_insert(ctx,0);
     duk_push_string(ctx,"-c");
@@ -6644,6 +6855,192 @@ static int rp_proc_foreach(rp_proc_cb cb, void *arg)
     return 0;
 }
 
+#elif defined(_WIN32)
+
+/* Windows: a Toolhelp snapshot for pid, parent and exe name ("name" is the
+   exe's file name, e.g. "rampart.exe"; a name given without ".exe" also
+   matches, see rp_proc_name_matches()).  The command line comes from
+   NtQueryInformationProcess(ProcessCommandLineInformation), the uid is
+   this user's (getuid()) when the process runs as this user and 65534
+   ("nobody") otherwise. */
+#include <tlhelp32.h>
+#include <winternl.h>     /* UNICODE_STRING */
+
+typedef LONG (NTAPI *rp_ntqip_fn)(HANDLE, int, PVOID, ULONG, PULONG);
+
+static char *rp_w_to_u8(const wchar_t *w, int wlen)
+{
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, wlen, NULL, 0, NULL, NULL);
+    char *s;
+    if (n <= 0 || !(s = malloc((size_t)n + 1)))
+        return NULL;
+    WideCharToMultiByte(CP_UTF8, 0, w, wlen, s, n, NULL, NULL);
+    s[n] = '\0';
+    return s;
+}
+
+/* does the token of process h belong to the same user as this process? */
+static int rp_proc_same_user(HANDLE h)
+{
+    static BYTE mine[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_USER)];
+    static int have_mine = 0;
+    BYTE theirs[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_USER)];
+    HANDLE tok;
+    DWORD len;
+    int same = 0;
+
+    if (!have_mine)
+    {
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok))
+            return 0;
+        if (GetTokenInformation(tok, TokenUser, mine, sizeof(mine), &len))
+            have_mine = 1;
+        CloseHandle(tok);
+        if (!have_mine)
+            return 0;
+    }
+    if (!OpenProcessToken(h, TOKEN_QUERY, &tok))
+        return 0;
+    if (GetTokenInformation(tok, TokenUser, theirs, sizeof(theirs), &len))
+        same = EqualSid(((TOKEN_USER *)mine)->User.Sid, ((TOKEN_USER *)theirs)->User.Sid);
+    CloseHandle(tok);
+    return same;
+}
+
+/* uid, argv0 and cmd of an open process (unreadable ones stay unset) */
+static void rp_proc_fill(rp_procinfo *pi)
+{
+    static rp_ntqip_fn ntqip = NULL;
+    static int looked = 0;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pi->pid);
+
+    pi->uid = 65534;
+    if (!h)
+        return;
+    if (rp_proc_same_user(h))
+        pi->uid = getuid();
+    if (!looked)
+    {
+        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+        ntqip = nt ? (rp_ntqip_fn)(void *)GetProcAddress(nt, "NtQueryInformationProcess") : NULL;
+        looked = 1;
+    }
+    if (ntqip)
+    {
+        ULONG len = 0;
+        /* 60: ProcessCommandLineInformation, a UNICODE_STRING and its text */
+        ntqip(h, 60, NULL, 0, &len);
+        if (len && len < RP_PROC_MAXARGS * 2)
+        {
+            UNICODE_STRING *us = malloc(len);
+            if (us && ntqip(h, 60, us, len, &len) >= 0 && us->Buffer && us->Length)
+            {
+                pi->cmd = rp_w_to_u8(us->Buffer, us->Length / sizeof(wchar_t));
+                if (pi->cmd)
+                {
+                    /* argv[0]: the first word, which may be quoted */
+                    const char *s = pi->cmd, *e;
+                    if (*s == '"')
+                    {
+                        s++;
+                        e = strchr(s, '"');
+                    }
+                    else
+                        e = strpbrk(s, " \t");
+                    if (!e)
+                        e = s + strlen(s);
+                    if ((pi->argv0 = malloc((size_t)(e - s) + 1)))
+                    {
+                        memcpy(pi->argv0, s, (size_t)(e - s));
+                        pi->argv0[e - s] = '\0';
+                    }
+                }
+            }
+            free(us);
+        }
+    }
+    CloseHandle(h);
+}
+
+static int rp_proc_fromentry(PROCESSENTRY32W *pe, rp_procinfo *pi)
+{
+    char *name;
+
+    memset(pi, 0, sizeof(*pi));
+    pi->pid = (pid_t)pe->th32ProcessID;
+    pi->ppid = (pid_t)pe->th32ParentProcessID;
+    if ((name = rp_w_to_u8(pe->szExeFile, -1)))
+    {
+        snprintf(pi->comm, sizeof(pi->comm), "%s", name);
+        free(name);
+    }
+    rp_proc_fill(pi);
+    return 1;
+}
+
+static int rp_proc_foreach(rp_proc_cb cb, void *arg)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W pe;
+    rp_procinfo pi;
+
+    if (snap == INVALID_HANDLE_VALUE)
+    {
+        errno = EIO;
+        return -1;
+    }
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe))
+    {
+        do
+        {
+            /* skip the System Idle Process (pid 0) */
+            if (pe.th32ProcessID && rp_proc_fromentry(&pe, &pi))
+            {
+                int stop = cb(&pi, arg);
+                rp_proc_free(&pi);
+                if (stop)
+                    break;
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return 0;
+}
+
+typedef struct { pid_t pid; rp_procinfo *pi; int found; } rp_proc_find;
+
+static int rp_proc_find_cb(rp_procinfo *pi, void *arg)
+{
+    rp_proc_find *f = (rp_proc_find *)arg;
+    if (pi->pid != f->pid)
+        return 0;
+    *f->pi = *pi;                     /* take over its strings */
+    pi->argv0 = pi->cmd = NULL;
+    f->found = 1;
+    return 1;
+}
+
+static int rp_proc_get(pid_t pid, rp_procinfo *pi)
+{
+    rp_proc_find f = { pid, pi, 0 };
+    HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    DWORD code;
+
+    memset(pi, 0, sizeof(*pi));
+    if (h)
+    {
+        /* exited, though something still holds a handle (a zombie, in effect) */
+        int gone = GetExitCodeProcess(h, &code) && code != STILL_ACTIVE;
+        CloseHandle(h);
+        if (gone)
+            return 0;
+    }
+    if (rp_proc_foreach(rp_proc_find_cb, &f) != 0)
+        return 0;
+    return f.found;
+}
+
 #else
 #define RP_PROC_UNSUPPORTED 1
 #endif
@@ -6663,6 +7060,27 @@ static int rp_proc_name_matches(rp_procinfo *pi, const char *name)
 {
     size_t clen = strlen(pi->comm);
 
+#ifdef _WIN32
+    /* exe names: case-insensitive, and "rampart" matches "rampart.exe" */
+    {
+        size_t nlen = strlen(name);
+        const char *b = pi->argv0 ? pi->argv0 + strlen(pi->argv0) : NULL;
+
+        if (!strcasecmp(pi->comm, name))
+            return 1;
+        if (clen == nlen + 4 && !strncasecmp(pi->comm, name, nlen) && !strcasecmp(pi->comm + nlen, ".exe"))
+            return 1;
+        if (b)
+        {
+            /* argv[0]'s basename, with either separator */
+            while (b > pi->argv0 && b[-1] != '/' && b[-1] != '\\')
+                b--;
+            if (!strcasecmp(b, name))
+                return 1;
+        }
+        return 0;
+    }
+#endif
     if (!strcmp(pi->comm, name))
         return 1;
     /* truncated kernel names: 15 chars on Linux, 16 on macOS, 19 on FreeBSD */
@@ -7089,8 +7507,16 @@ duk_ret_t duk_rp_copyFile(duk_context *ctx, char *fname)
         err = rp_stat(dest_filename, &dest_stat);
         if(!err)
         {
+#ifdef RP_WINDOWS
+            /* st_ino has only 16 bits of the file index there */
+            if(rpc_same_file(src_filename, dest_filename))
+#else
             if(dest_stat.st_ino == src_stat.st_ino)
+#endif
+            {
+                rp_fclose(src);
                 RP_THROW(ctx, "copyFile(): same file: '%s' is the same file as or a link to '%s'", src_filename, dest_filename);
+            }
         }
 
         if (!err && !overwrite)
@@ -8591,7 +9017,7 @@ static void find_bundle()
         cur++;
     }
 
-#ifdef __CYGWIN__
+#if defined(__CYGWIN__) || defined(_WIN32)
     /* When the bundled msys-2.0.dll is relocated, the Cygwin root
        changes and the standard CA bundle paths above won't resolve.
        Look for a CA bundle installed alongside rampart as a fallback. */
@@ -8601,6 +9027,11 @@ static void find_bundle()
         if (rp_access(local_bundle, R_OK) == 0)
             rp_ca_bundle = local_bundle;
     }
+#endif
+#ifdef _WIN32
+    /* native Windows: the trusted roots of the Windows certificate store */
+    if (!rp_ca_bundle)
+        rp_ca_bundle = (char *)rpc_windows_ca_bundle();
 #endif
 }
 
@@ -9999,6 +10430,10 @@ static void restore_fh(duk_context *ctx, duk_idx_t this_idx)
     }
 }
 
+#ifdef _WIN32
+static void rp_fbuffer_closing(duk_context *ctx, duk_idx_t idx);
+#endif
+
 duk_ret_t duk_rp_fclose(duk_context *ctx)
 {
     if (!duk_is_object(ctx, 0))
@@ -10035,6 +10470,9 @@ duk_ret_t duk_rp_fclose(duk_context *ctx)
             f = getfh(ctx,0,"fclose()");
             if(f)
             {
+#ifdef _WIN32
+                rp_fbuffer_closing(ctx, 0);
+#endif
                 rp_fclose(f);
                 duk_push_pointer(ctx,NULL);
                 duk_put_prop_string(ctx,0,DUK_HIDDEN_SYMBOL("filehandle") );
@@ -10632,6 +11070,49 @@ static inline int blist_check_exists(void *buffer, int throwerr)
     }
 }
 
+#ifdef _WIN32
+/* Windows has no callback-backed FILE (fopencookie/funopen).  There the
+ * buffer's stream is a temporary file, and buffer->data is a copy of its
+ * contents, refreshed when the data is read back (get_buffer_string) and
+ * when the stream is closed (rp_fbuffer_closing), so that getString() and
+ * getBuffer() still work after fclose() as they do elsewhere. */
+static void buffer_snapshot(buffer_t *buffer)
+{
+    long long len;
+    int fd;
+
+    if(!buffer->file)
+        return;
+    fflush(buffer->file);
+    fd = fileno(buffer->file);
+    len = _filelengthi64(fd);
+    if(len < 0)
+        return;
+    REMALLOC(buffer->data, (size_t)len + 1);
+    buffer->size = (size_t)len + 1;
+    if(len && pread(fd, buffer->data, (size_t)len, 0) != (ssize_t)len)
+        return;
+    /* `used' is one past the last byte written, 0 if nothing was */
+    buffer->used = len ? (size_t)len + 1 : 0;
+}
+
+/* called by fclose() before it closes an fopenBuffer stream */
+static void rp_fbuffer_closing(duk_context *ctx, duk_idx_t idx)
+{
+    buffer_t *buffer = NULL;
+
+    if(duk_get_prop_string(ctx, idx, DUK_HIDDEN_SYMBOL("cookie")) && duk_is_pointer(ctx, -1))
+        buffer = duk_get_pointer(ctx, -1);
+    duk_pop(ctx);
+    if(!buffer || !blist_check_exists(buffer, 0))
+        return;
+    RP_PTLOCK(&buffer->lock);
+    buffer_snapshot(buffer);
+    buffer->file = NULL;
+    RP_PTUNLOCK(&buffer->lock);
+}
+#else
+
 static ssize_t buffer_write(void *cookie, const char *buf, size_t size) {
     buffer_t *buffer = (buffer_t *)cookie;
     size_t needed_size;
@@ -10753,6 +11234,7 @@ static int buffer_fclose(void *cookie)
 
     return 0;
 }
+#endif /* _WIN32 */
 
 static duk_ret_t get_buffer_string(duk_context *ctx, int want_string)
 {
@@ -10768,6 +11250,9 @@ static duk_ret_t get_buffer_string(duk_context *ctx, int want_string)
     {
         blist_check_exists(buffer,1);
         RP_PTLOCK(&buffer->lock);
+#ifdef _WIN32
+        buffer_snapshot(buffer);
+#endif
         if(want_string)
         {
             // if 0, no writes. if 1 \0 written - either way, return empty string.
@@ -10806,7 +11291,11 @@ static duk_ret_t fbuf_get_string(duk_context *ctx)
 
 static FILE *open_memstream_buffer(buffer_t *buffer)
 {
-
+#ifdef _WIN32
+    /* see buffer_snapshot() */
+    (void)buffer;
+    return tmpfile();
+#else
     cookie_io_functions_t io_funcs = {
         .read = buffer_read,
         .write = buffer_write,
@@ -10815,6 +11304,7 @@ static FILE *open_memstream_buffer(buffer_t *buffer)
     };
 
     return fopencookie(buffer, "w+", io_funcs);
+#endif
 }
 
 // no finalizer for fopenBuffer
@@ -11726,6 +12216,36 @@ duk_ret_t duk_rp_forkpipe(duk_context *ctx)
     if (max_fd < 0 || max_fd > 65536) max_fd = 65536;
 
     pid_t pid = -1;
+#ifdef _WIN32
+    /* No fork() on Windows: rpc_spawn() starts the program with the pipes
+       as its stdio and reports a failure to start directly, so the report
+       pipe is not used. */
+    int why[2] = {0, 0};
+    (void)max_fd;
+    if (!failed && cd && access(cd, F_OK) != 0)
+    {
+        failed = errno;
+        why[0] = 1;
+    }
+    if (!failed)
+    {
+        rpc_spawn_opts so = RPC_SPAWN_OPTS_INIT;
+        so.stdin_fd = in[0];
+        so.stdout_fd = out[1];
+        so.stderr_fd = err_mode == FP_STDERR_PIPE ? err[1]
+                     : err_mode == FP_STDERR_NULL ? RPC_SPAWN_NULL : RPC_SPAWN_INHERIT;
+        so.cwd = cd;
+        so.envp = env;
+        exec_wait_begin();          /* so that we get the exit status */
+        pid = rpc_spawn(path, args, &so);
+        if (pid == -1)
+        {
+            failed = errno;
+            why[0] = 2;
+            exec_wait_end();
+        }
+    }
+#else
     if (!failed)
     {
         exec_wait_begin();          /* so that we get the exit status */
@@ -11780,6 +12300,7 @@ duk_ret_t duk_rp_forkpipe(duk_context *ctx)
         if (write(3, why, sizeof(why)) < 0) _exit(126);
         _exit(127);
     }
+#endif /* _WIN32 */
 
     rp_pipe_close(in, 0);
     rp_pipe_close(out, 1);
@@ -11788,6 +12309,7 @@ duk_ret_t duk_rp_forkpipe(duk_context *ctx)
     fp_free_args(args);
     free_made_env(env);
 
+#ifndef _WIN32
     int why[2] = {0, 0};
     if (!failed)
     {
@@ -11800,6 +12322,7 @@ duk_ret_t duk_rp_forkpipe(duk_context *ctx)
             exec_wait_end();
         }
     }
+#endif
     rp_pipe_close(report, 0);
     if (failed)
     {
@@ -12118,6 +12641,20 @@ duk_ret_t duk_rp_forkpty_read(duk_context *ctx)
             return 0; //return undefined
         }
 
+#ifdef _WIN32
+        /* the master is a socket: after the program exits and its output is
+           delivered it reads EOF, where a Linux pty reads EIO (handled
+           above).  Close the same way; otherwise the level-triggered data
+           event would fire on the EOF forever. */
+        if(!r && !bytesread)
+        {
+            duk_push_this(ctx);
+            void *thisptr = duk_get_heapptr(ctx, -1);
+            duk_set_top(ctx,0);
+            duk_rp_forkpty_doclose(ctx, thisptr);
+            return 0; //return undefined
+        }
+#endif
         if(!r) break;
 
         bytesread+=r;
@@ -12163,7 +12700,11 @@ void rp_forkpty_doevent(evutil_socket_t fd, short events, void* arg)
         duk_get_prop_index(ctx, -1, 0); //the function
         // [ .., enum, val_arr, callback_func]
 
-        duk_push_this(ctx); // for the call method
+        /* 'this' for the call is the pty object pushed at otop.  Not
+           duk_push_this(): we are called from libevent with no duktape
+           function frame, so that pushed undefined and the callback got the
+           global object as 'this'. */
+        duk_dup(ctx, otop);
         // [ .., enum, val_arr, callback_func, this]
         duk_get_prop_index(ctx, -3, 1); //user param
         // [ .., enum, val_arr, callback_func, this, arg]
@@ -12355,7 +12896,11 @@ duk_ret_t duk_rp_forkpty_resize(duk_context *ctx)
         RP_THROW(ctx, "forkpty.resize: internal error retrieving file descriptor");
     }
     fd=duk_get_int(ctx, -1);
+#ifdef _WIN32
+    rpc_pty_resize(fd, ws.ws_col, ws.ws_row);
+#else
     ioctl(fd, TIOCSWINSZ, &ws);
+#endif
     return 0;
 }
 
@@ -12399,7 +12944,22 @@ duk_ret_t duk_rp_forkpty(duk_context *ctx)
         args[i]=NULL;
     }
 
+#ifdef _WIN32
+    /* No fork: the program starts in a pseudo console (ConPTY), and fd is a
+       socket carrying the console's output and keyboard input; see
+       rpc_pty_spawn() in src/compat/win.  It reads EOF once the program
+       has exited, where a Linux pty reads EIO. */
+    pid = rpc_pty_spawn(path, args, env, 0, 0, &fd);
+    if (pid == -1) {
+        int e = errno;
+        free_made_env(env);
+        if(args) free(args);
+        RP_THROW(ctx, "forkpty: could not start '%s': %s", path, strerror(e));
+        return 0;
+    }
+#else
     pid = forkpty (&fd, 0, 0, 0);
+#endif
     if (pid == 0) {
         if(env)
             execvpe(path, args, env);
@@ -12414,10 +12974,12 @@ duk_ret_t duk_rp_forkpty(duk_context *ctx)
     } else {
 
         int flags = fcntl(fd, F_GETFL, 0);
-        struct termios attrs, orig;
 
         fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 
+#ifndef _WIN32  /* a ConPTY has no termios */
+        {
+        struct termios attrs, orig;
 
         tcgetattr(fd,&orig); // ==-1, fail
         attrs=orig;
@@ -12438,6 +13000,8 @@ duk_ret_t duk_rp_forkpty(duk_context *ctx)
 
 
         tcsetattr(fd, TCSAFLUSH, &attrs);
+        }
+#endif
 
         duk_push_object(ctx);
         duk_push_int(ctx,fd);
@@ -12499,6 +13063,13 @@ static duk_ret_t rp_fork_daemon(duk_context *ctx, int do_daemon)
     pipeinfo *p;
     char *fname=do_daemon?"daemon":"fork";
     int child2par[2]={0};
+
+#ifdef _WIN32
+    /* A forked child continues with a copy of this process, which Windows
+       cannot make.  Use exec(), shell() or forkpipe() to run a program. */
+    (void)pid; (void)pid2; (void)i; (void)top; (void)p; (void)child2par;
+    RP_THROW(ctx, "%s() is not supported on Windows; use exec(), shell() or forkpipe() to run a separate program", fname);
+#endif
 
     for(i=0;i<top;i++)
     {

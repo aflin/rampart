@@ -6,6 +6,13 @@
 
 #if !defined(RP_H_INCLUDED)
 #define RP_H_INCLUDED
+
+/* RP_WINDOWS: the native Windows build.  Tested instead of _WIN32 because
+   code built with texis's view of the platform (rampart-sql.c, through
+   cmake/windows/texis/rp_texis_posix.h) has _WIN32 hidden. */
+#if (defined(_WIN32) || defined(RP_TEXIS_POSIX_WIN)) && !defined(__CYGWIN__)
+#define RP_WINDOWS 1
+#endif
 #include <limits.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -360,7 +367,9 @@ extern struct event_base **thread_base;      // each thread (or pair or ctxs) ge
 extern int totnthreads;                      // when threading in server - number of ctx contexts
 extern struct evdns_base **thread_dnsbase;   // list of dns resolvers in event loops
 extern int nthread_dnsbase;                  // number of above
+#ifndef RP_WINDOWS                           /* a macro in <stdlib.h> there */
 extern char **environ;
+#endif
 extern char *RP_script_path;
 extern char *RP_script;
 
@@ -549,6 +558,7 @@ extern RPTHR *mainthr;                       //the thread of the main process
 RPTHR *rp_new_thread(uint16_t flags, duk_context *ctx);         // create new thread struct in **rpthread, add base and ctx
 struct evdns_base *rp_make_dns_base(
   duk_context *ctx, struct event_base *base);// create dns base for new server
+void rp_dns_base_add_system_nameservers(struct evdns_base *dnsbase); // resolv.conf or the Windows equivalent
 #ifdef __CYGWIN__
 int rp_cygwin_add_dns_servers(struct evdns_base *dnsbase);
 /* Convert a Cygwin POSIX path to /c/... form.  On full MSYS2, returns
@@ -949,6 +959,22 @@ int clock_gettime(clockid_t type, struct timespec *rettime);
 #endif //CLOCK_MONOTONIC
 
 #endif //__APPLE__
+
+/* An absolute path: on Windows also "C:/x", "C:\x" and "\x" */
+#ifdef RP_WINDOWS
+#define RP_IS_ABS_PATH(p) ((p)[0] == '/' || (p)[0] == '\\' || ((p)[0] && (p)[1] == ':'))
+#else
+#define RP_IS_ABS_PATH(p) ((p)[0] == '/')
+#endif
+
+/* struct stat on Windows has no st_blksize or st_blocks */
+#ifdef RP_WINDOWS
+#define RP_ST_BLKSIZE(st) 4096
+#define RP_ST_BLOCKS(st)  (((st).st_size + 511) / 512)
+#else
+#define RP_ST_BLKSIZE(st) ((st).st_blksize)
+#define RP_ST_BLOCKS(st)  ((st).st_blocks)
+#endif
 
 //#define debug_pipe
 

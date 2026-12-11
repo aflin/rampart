@@ -22,6 +22,13 @@ cmake_minimum_required(VERSION 3.13)
 
 project(Rampart VERSION 0.5.0 LANGUAGES C CXX)
 
+# Native Windows (llvm-mingw, no MSYS2/Cygwin) has its own, smaller build.
+if(WIN32 AND NOT CYGWIN)
+    option(SILENCE_VENDORED_WARNINGS "Silence warnings on vendored upstream libraries" ON)
+    include(cmake/windows/build.cmake)
+    return()
+endif()
+
 # Suppress all warnings on vendored upstream code we don't maintain
 # (libevent, jansson, abseil, re2, cre2, usearch, openssl).  Set OFF
 # when auditing one of these or after a vendor refresh.

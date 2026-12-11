@@ -29,7 +29,38 @@ var child   = process.scriptPath + '/sql-update-child.js';
 var rp      = process.installPathExec;
 var DIM     = 64;
 
-function rm_rf(p) { try { shell("rm -rf " + p); } catch (e) {} }
+var NATIVE_WIN = /^Windows/.test(rampart.buildPlatform);
+
+function rm_rf(p) {
+    if (!NATIVE_WIN) { try { shell("rm -rf " + p); } catch (e) {} return; }
+    /* shell() is cmd.exe here: remove the tree in JS */
+    var st = stat(p);
+    if (!st) return;
+    if (st.isDirectory) {
+        readDir(p).forEach(function (f) { rm_rf(p + '/' + f); });
+        try { rmdir(p); } catch (e) {}
+    } else
+        try { rmFile(p); } catch (e) {}
+}
+
+/* Native Windows: processes have no settable title, so updaters and
+   helpers are found by their command lines (checkProc), not with ps:
+     updater:  rampart.exe .../rampart-sqlUpdate.js <db> --updater-child
+     helper:   rampart.exe -c "var S=require('rampart-sql.so');S.__helper(..)" */
+function normPath(p) { return p.replace(/\\/g, '/').toLowerCase(); }
+function winArgs(cmd) {
+    return (cmd.match(/"[^"]*"|\S+/g) || []).map(function (a) { return a.replace(/^"|"$/g, ''); });
+}
+/* [{pid, ppid, db}] of running updaters (db: its realpath where possible) */
+function winUpdaters() {
+    return checkProc(/rampart-sqlUpdate\.js.*--updater-child/).map(function (p) {
+        var a = winArgs(p.command), i, db = '';
+        for (i = 0; i < a.length - 1; i++)
+            if (/rampart-sqlUpdate\.js$/.test(a[i])) { db = a[i + 1]; break; }
+        try { db = realPath(db); } catch (e) {}
+        return { pid: p.pid, ppid: p.ppid, db: normPath(db) };
+    });
+}
 
 /* ---------------------------------------------------------------- *
  * helpers
@@ -52,6 +83,9 @@ function waitFor(pred, secs, step) {
 /* pids of "rampart indexUpdater <realpath db>" processes */
 function daemons(db) {
     var real = realPath(db);
+    if (NATIVE_WIN)
+        return winUpdaters().filter(function (d) { return d.db === normPath(real); })
+                            .map(function (d) { return { pid: d.pid, ppid: d.ppid }; });
     var out = exec("ps", "-eo", "pid,ppid,args").stdout.split('\n');
     var ret = [];
     for (var i = 0; i < out.length; i++) {
@@ -63,6 +97,9 @@ function daemons(db) {
 
 /* sql_helper children of a given pid */
 function helpersOf(pid) {
+    if (NATIVE_WIN)
+        return checkProc(/__helper\(/).filter(function (p) { return p.ppid === pid; })
+                                       .map(function (p) { return p.pid; });
     var out = exec("ps", "-eo", "pid,ppid,args").stdout.split('\n');
     var ret = [];
     for (var i = 0; i < out.length; i++) {
@@ -192,6 +229,12 @@ function cleanup() {
 
 /* leftovers from an earlier aborted run */
 (function () {
+    if (NATIVE_WIN) {
+        winUpdaters().forEach(function (d) {
+            if (d.db.indexOf(normPath(tmpdir)) === 0) kill(d.pid, 'SIGKILL');
+        });
+        return;
+    }
     var out = exec("ps", "-eo", "pid,args").stdout.split('\n');
     for (var i = 0; i < out.length; i++) {
         var m = /^\s*(\d+)\s+rampart indexUpdater (.*)$/.exec(out[i]);
@@ -541,7 +584,9 @@ function vecGate(index, backend) {
         killDaemons(C);
         csql.scheduleUpdate(index, "now", "hourly", 10);
         waitDaemon(C);
-        var r = waitFor(function () { var r = suRow(C, index); return /skipped/.test(r.COMMENTS) ? r : null; }, 20);
+        /* not just /skipped/: newRowsZero() above left "skipped ... (NewRows = 0)"
+           in COMMENTS, which would match before the daemon has run */
+        var r = waitFor(function () { var r = suRow(C, index); return /skipped.*NewRows = 8\)/.test(r.COMMENTS) ? r : null; }, 20);
         testFeature.must(!!r && /NewRows = 8\)/.test(r.COMMENTS), "4 updates -> NewRows = 8: " + (r && r.COMMENTS));
         var prev = r.PREVIOUS;
         /* boundary: exactly minRows pending does not trigger */
@@ -611,6 +656,10 @@ testFeature("C: three indexes due together are serialized, all complete", functi
        next poll (~60 s later) runs all three in one cycle */
     addRows(csql, 700, 40);
     killDaemons(C);
+    /* PREVIOUS has 1 s resolution: a run from the previous test can share
+       t's second, so a row counts only once PREVIOUS has changed */
+    var before = {};
+    suRows(C).forEach(function (r) { before[r.NAME] = r.PREVIOUS; });
     var due = new Date((now() + 30) * 1000);
     csql.scheduleUpdate("t_txt", due, "hourly", 1);
     csql.scheduleUpdate("t_hnsw", due, "hourly", 1);
@@ -621,7 +670,7 @@ testFeature("C: three indexes due together are serialized, all complete", functi
         var rows = suRows(C), active = 0, fin = 0;
         for (var i = 0; i < rows.length; i++) {
             if (rows[i].ACTION) active++;
-            if (rows[i].PREVIOUS >= t && !rows[i].ACTION) fin++;
+            if (rows[i].PREVIOUS >= t && rows[i].PREVIOUS > before[rows[i].NAME] && !rows[i].ACTION) fin++;
         }
         if (active > 1) concurrent = true;
         return fin === 3;
@@ -643,9 +692,12 @@ testFeature("C: three indexes due together are serialized, all complete", functi
 testFeature("C: a running daemon notices a new schedule within one cycle (no restart)", function () {
     var pid = daemons(C)[0].pid;
     addRows(csql, 800, 10);
+    /* PREVIOUS has 1 s resolution and the previous test's cycle can finish
+       in this same second: wait for PREVIOUS to change, not just for >= t */
+    var before = suRow(C, "t_hnsw").PREVIOUS;
     csql.scheduleUpdate("t_hnsw", "now", "hourly", 1);
     var t = now();
-    var r = waitFor(function () { var r = suRow(C, "t_hnsw"); return r.PREVIOUS >= t ? r : null; }, 75, 0.5);
+    var r = waitFor(function () { var r = suRow(C, "t_hnsw"); return (r.PREVIOUS > before && r.PREVIOUS >= t) ? r : null; }, 75, 0.5);
     testFeature.must(!!r, "ran within 75 s");
     testFeature.mustEq(daemons(C)[0].pid, pid, "same daemon");
 });
@@ -653,11 +705,13 @@ testFeature("C: a running daemon notices a new schedule within one cycle (no res
 testFeature("C: timed schedule runs in [NEXT, NEXT+65s]; new NEXT == NEXT + INTV exactly", function () {
     addRows(csql, 900, 10);
     var start = now() + 90;
+    /* as above: an earlier run can share this second */
+    var before = suRow(C, "t_txt").PREVIOUS;
     csql.scheduleUpdate("t_txt", new Date(start * 1000), "5 minutes", 1);
     var t = now();
     testFeature.mustEq(suRow(C, "t_txt").NEXT, start, "NEXT written");
     testFeature.mustEq(suRow(C, "t_txt").INTV, 300, "INTV written");
-    var r = waitFor(function () { var r = suRow(C, "t_txt"); return r.PREVIOUS >= t ? r : null; }, 170, 0.5);
+    var r = waitFor(function () { var r = suRow(C, "t_txt"); return (r.PREVIOUS > before && r.PREVIOUS >= t) ? r : null; }, 170, 0.5);
     testFeature.must(!!r, "ran");
     testFeature.must(r.PREVIOUS >= start && r.PREVIOUS <= start + 65, "ran at +" + (r.PREVIOUS - start) + "s");
     testFeature.mustEq(r.NEXT, start + 300, "NEXT advanced by exactly INTV");
@@ -706,12 +760,12 @@ testFeature("C: ALTER INDEX failure is logged and the daemon keeps running", fun
     for (var i = 50; i < 60; i++) csql.exec("insert into u values (?,?)", [i, doc(i, 5)]);
     csql.close();
     killDaemons(C);
-    shell("mv " + C + "/u_txt.dat " + C + "/u_txt.dat.bak");
+    rename(C + "/u_txt.dat", C + "/u_txt.dat.bak");
     csql = admin(C);
     csql.scheduleUpdate("u_txt", "now", "hourly", 1);
     var pid = waitDaemon(C);
     var logged = waitFor(function () { return /update error/.test(logText(C)); }, 30);
-    shell("mv " + C + "/u_txt.dat.bak " + C + "/u_txt.dat");
+    rename(C + "/u_txt.dat.bak", C + "/u_txt.dat");
     testFeature.must(logged, "error logged");
     testFeature.must(kill(pid, 0), "daemon alive after error");
     csql.scheduleUpdate("u_txt", -1);

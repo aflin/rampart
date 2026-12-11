@@ -10635,6 +10635,29 @@ static duk_ret_t nodeshim_cp_spawn_native(duk_context *ctx)
     if (pipe_stdout && pipe(out_fds) != 0) goto err_pipe;
     if (pipe_stderr && pipe(err_fds) != 0) goto err_pipe;
 
+#ifdef _WIN32
+    /* no fork: CreateProcess with the child's ends as its stdio.  Nothing
+       else is inherited (rpc_spawn's default), as _cp_close_from_3 does. */
+    duk_get_prop_string(ctx, 0, "windowsVerbatimArguments");
+    int verbatim = duk_to_boolean(ctx, -1); duk_pop(ctx);
+    rpc_spawn_opts so = RPC_SPAWN_OPTS_INIT;
+    so.stdin_fd  = pipe_stdin  ? in_fds[0]  : RPC_SPAWN_INHERIT;
+    so.stdout_fd = pipe_stdout ? out_fds[1] : RPC_SPAWN_INHERIT;
+    so.stderr_fd = pipe_stderr ? err_fds[1] : RPC_SPAWN_INHERIT;
+    so.cwd = cwd_copy;
+    so.envp = envv;
+    so.flags = verbatim ? RPC_SPAWN_VERBATIM : 0;
+    pid_t pid = rpc_spawn(file_copy, args ? args : (char *[]){ file_copy, NULL }, &so);
+    if (pid == -1) {
+        int e = errno;
+        if (pipe_stdin)  { close(in_fds[0]);  close(in_fds[1]);  }
+        if (pipe_stdout) { close(out_fds[0]); close(out_fds[1]); }
+        if (pipe_stderr) { close(err_fds[0]); close(err_fds[1]); }
+        free(file_copy); free(cwd_copy);
+        _cp_free_strv(args); _cp_free_strv(envv);
+        RP_THROW(ctx, "child_process spawn: %s: %s", file, strerror(e));
+    }
+#else
     long max_fd = sysconf(_SC_OPEN_MAX);
     if (max_fd < 0 || max_fd > 65536) max_fd = 65536;
 
@@ -10660,6 +10683,7 @@ static duk_ret_t nodeshim_cp_spawn_native(duk_context *ctx)
         else      execvp (file_copy, args ? args : (char *[]){ file_copy, NULL });
         _exit(127);
     }
+#endif
 
     /* Parent: close child-end fds, mark our ends CLOEXEC + non-blocking
        (so JS-side u.read() returns EAGAIN immediately instead of stalling
@@ -10957,19 +10981,26 @@ static const char *child_process_js =
 "      env:  envv,\n"
 "      stdinPipe:  _isPipe(stdio[0]),\n"
 "      stdoutPipe: _isPipe(stdio[1]),\n"
-"      stderrPipe: _isPipe(stdio[2])\n"
+"      stderrPipe: _isPipe(stdio[2]),\n"
+"      windowsVerbatimArguments: !!opts.windowsVerbatimArguments\n"
 "    });\n"
 "    return new ChildProcess(result, { file: file, args: args });\n"
 "  }\n"
 "\n"
-"  /* exec: spawn through /bin/sh -c, buffer stdout/stderr to strings, callback. */\n"
+"  /* exec: spawn through /bin/sh -c (on Windows, as Node does, %ComSpec% /d /s /c\n"
+"     \"command\" with the arguments passed verbatim), buffer stdout/stderr to\n"
+"     strings, callback. */\n"
 "  function exec(command, opts, cb) {\n"
 "    if (typeof opts === 'function') { cb = opts; opts = {}; }\n"
 "    opts = opts || {};\n"
-"    var shell = opts.shell || '/bin/sh';\n"
+"    var isWin = require('os').platform() === 'win32';\n"
+"    var shell = opts.shell || (isWin ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh');\n"
+"    var winCmd = isWin && /(^|[\\\\/])cmd(\\.exe)?$/i.test(shell);\n"
 "    var maxBuf = (typeof opts.maxBuffer === 'number') ? opts.maxBuffer : 1024 * 1024;\n"
 "    var enc    = opts.encoding || 'utf8';\n"
-"    var child = spawn(shell, ['-c', command], { cwd: opts.cwd, env: opts.env });\n"
+"    var child = winCmd\n"
+"      ? spawn(shell, ['/d', '/s', '/c', '\"' + command + '\"'], { cwd: opts.cwd, env: opts.env, windowsVerbatimArguments: true })\n"
+"      : spawn(shell, ['-c', command], { cwd: opts.cwd, env: opts.env });\n"
 "    var outBufs = [], outLen = 0, errBufs = [], errLen = 0, hitLimit = false;\n"
 "    function accumulate(buf, listArr, lenObj, slot) {\n"
 "      var b = Buffer.isBuffer(buf) ? buf\n"

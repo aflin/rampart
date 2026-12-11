@@ -309,11 +309,23 @@ static duk_ret_t duk_rp_tmpdir(duk_context *ctx)
 static duk_ret_t duk_rp_homedir(duk_context *ctx)
 {
     const char *h = getenv("HOME");
+#ifdef _WIN32
+    /* $HOME (Git Bash sets it) or %USERPROFILE%, with '/' separators */
+    if (h && *h)
+    {
+        char *s = strdup(h);
+        if (!s) RP_THROW(ctx, "homeDir(): out of memory");
+        duk_push_string(ctx, rpc_slashify(s));
+        free(s);
+        return 1;
+    }
+#else
     if (h && *h)
     {
         duk_push_string(ctx, h);
         return 1;
     }
+#endif
     struct passwd *pw = getpwuid(geteuid());
     if (pw && pw->pw_dir && *pw->pw_dir)
     {
@@ -478,8 +490,8 @@ static void rp_push_stat_object(duk_context *ctx, const struct stat *st)
     DUK_PUT_NUMBER(ctx, "gid",     st->st_gid,     -2);
     DUK_PUT_NUMBER(ctx, "rdev",    st->st_rdev,    -2);
     DUK_PUT_NUMBER(ctx, "size",    st->st_size,    -2);
-    DUK_PUT_NUMBER(ctx, "blksize", st->st_blksize, -2);
-    DUK_PUT_NUMBER(ctx, "blocks",  st->st_blocks,  -2);
+    DUK_PUT_NUMBER(ctx, "blksize", RP_ST_BLKSIZE(*st), -2);
+    DUK_PUT_NUMBER(ctx, "blocks",  RP_ST_BLOCKS(*st),  -2);
 
     /* atime / mtime / ctime as Date — include sub-second precision.
        Without this, polling watchers that compare mtimeMs only see

@@ -86,6 +86,15 @@ int texis_vec_blas_probe(const char **err_out)
                     "Debian/Ubuntu: sudo apt install libopenblas0-pthread";
             goto done;
         }
+#elif defined(RP_TEXIS_POSIX_WIN)
+        /* native Windows: libopenblas.dll is linked delay-loaded (rampart's
+         * cmake/windows/openblas.cmake) and loaded on the first BLAS call;
+         * check it can be found (beside rampart.exe) before that call */
+        if (!probe_dlopen("libopenblas.dll")) {
+            g_err = "INDEX_VEC backend=ivfpq requires libopenblas.dll "
+                    "(it belongs beside rampart.exe)";
+            goto done;
+        }
 #elif defined(__FreeBSD__)
         /* libomp.so is base; libgfortran+libquadmath ride in via
          * libopenblas's own DT_NEEDED chain. */

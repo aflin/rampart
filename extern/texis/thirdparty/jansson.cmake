@@ -17,6 +17,8 @@ ExternalProject_Add(${JANSSON_PREFIX}
 		-DCMAKE_C_FLAGS=${CMAKE_C_FLAGS}\ -g
 		-DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}\ -g
 	LOG_INSTALL 1
+	# Ninja must know a step makes the archive that targets link by path
+	BUILD_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/contrib/${JANSSON_PREFIX}/lib/libjansson.a
 )
 
 # get the unpacked source directory path

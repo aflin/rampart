@@ -40,8 +40,11 @@ testFeature.waitServer(base + "/ok");
    server closes it.  Returns {secs, out}; secs is capped by `cap`. */
 function raw(send, cap) {
     var t = Date.now();
-    var r = shell("timeout " + cap + " bash -c 'exec 3<>/dev/tcp/127.0.0.1/" + port +
-                  "; printf \"" + send + "\" >&3; cat <&3'");
+    var cmd = "timeout " + cap + " bash -c 'exec 3<>/dev/tcp/127.0.0.1/" + port +
+              "; printf \"" + send + "\" >&3; cat <&3'";
+    /* native Windows: shell() is cmd.exe there, whose `timeout' is another
+       program; run the line with (Git for Windows') bash instead */
+    var r = /^Windows/.test(rampart.buildPlatform) ? exec("bash", "-c", cmd) : shell(cmd);
     return {secs: (Date.now() - t) / 1000, out: r.stdout};
 }
 

@@ -115,6 +115,25 @@
 #include "rampart.h"
 #include <wand/magick_wand.h>
 #include <magick/list.h>
+#ifdef _WIN32
+#include <windows.h>   /* GetModuleHandleA, GetModuleFileNameA */
+
+/* GraphicsMagick's official Windows build opens files itself, with the
+   MSVC runtime's narrow functions: give it the path as rampart's own file
+   functions would see it ("/tmp" mapped, UTF-8 in the ANSI code page).
+   *tofree gets what must be freed afterwards (NULL if nothing). */
+static const char *gm_path(const char *path, char **tofree)
+{
+    *tofree = rpc_ansi_path(path);
+    return *tofree ? *tofree : path;
+}
+#else
+static const char *gm_path(const char *path, char **tofree)
+{
+    *tofree = NULL;
+    return path;
+}
+#endif
 
 
 
@@ -501,12 +520,18 @@ static duk_ret_t save(duk_context *ctx)
         if(!cwand)
             throw_exception(ctx, wand, 0);
 
-        status = MagickWriteImages(cwand, fn, MagickTrue);
+        char *pfree;
+        status = MagickWriteImages(cwand, gm_path(fn, &pfree), MagickTrue);
+        free(pfree);
 
         DestroyMagickWand(cwand);
     }
     else
-        status = MagickWriteImage(wand, fn);
+    {
+        char *pfree;
+        status = MagickWriteImage(wand, gm_path(fn, &pfree));
+        free(pfree);
+    }
 
     if(status != MagickPass)
         throw_exception(ctx, wand, 0);
@@ -690,16 +715,20 @@ static unsigned int addfilename(duk_context *ctx, MagickWand *wand,
     char *rpath;
 
     /* see addbuffer: direct read for the first image, fresh-wand append after */
+    char *pfree;
+
     if(prev == 0)
     {
-        res = MagickReadImage(wand, file);
+        res = MagickReadImage(wand, gm_path(file, &pfree));
+        free(pfree);
         if(!res)
             return res;
     }
     else
     {
         MagickWand *fresh = NewMagickWand();
-        res = MagickReadImage(fresh, file);
+        res = MagickReadImage(fresh, gm_path(file, &pfree));
+        free(pfree);
         if(!res)
             throw_exception(ctx, fresh, 1); //destroys fresh and throws
         res = append_wand(wand, fresh);
@@ -1878,7 +1907,7 @@ static void add_open_single(duk_context *ctx, MagickWand *wand,
 
 }
     
-static duk_ret_t open(duk_context *ctx)
+static duk_ret_t gm_open(duk_context *ctx)
 {
     MagickWand *wand;
     int isadd=0;
@@ -1934,7 +1963,7 @@ static duk_ret_t open(duk_context *ctx)
         duk_push_c_function(ctx, save, 1);
         duk_put_prop_string(ctx, -2, "save");
 
-        duk_push_c_function(ctx, open, 1);
+        duk_push_c_function(ctx, gm_open, 1);
         duk_put_prop_string(ctx, -2, "add");
 
         duk_push_c_function(ctx, list, 0);
@@ -2007,7 +2036,43 @@ duk_ret_t duk_open_module(duk_context *ctx)
             if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
                 setenv("MAGICK_FILTER_MODULE_PATH", path, 0);
         }
+#ifdef _WIN32
+        /* The official Windows build keeps its coder and filter modules
+           (IM_MOD_RL_*.dll) and .mgk files beside CORE_RL_magick_.dll.  It
+           finds them through the installer's registry keys, or else beside
+           the program -- rampart.exe here.  Point it at the DLL's own
+           directory, so an install whose registry keys are missing (or a
+           copied directory on PATH) works too. */
+        {
+            HMODULE h = GetModuleHandleA("CORE_RL_magick_.dll");
+            char dir[MAX_PATH];
+            DWORD n = h ? GetModuleFileNameA(h, dir, sizeof dir) : 0;
+
+            if (n > 0 && n < sizeof dir)
+            {
+                char *s = strrchr(dir, '\\');
+                if (s)
+                {
+                    *s = '\0';
+                    setenv("MAGICK_CONFIGURE_PATH", dir, 0);
+                    setenv("MAGICK_CODER_MODULE_PATH", dir, 0);
+                    setenv("MAGICK_FILTER_MODULE_PATH", dir, 0);
+                }
+            }
+        }
+#endif
         InitializeMagick(NULL);
+#ifdef _WIN32
+        /* pixel layout: the DLLs must be the Q16 build these headers describe
+           (the Q8 build installs the same DLL names) */
+        {
+            unsigned long depth = 0;
+            MagickGetQuantumDepth(&depth);
+            if (depth != QuantumDepth)
+                RP_THROW(ctx, "rampart-graphicsmagick: the installed GraphicsMagick is the Q%lu build; "
+                              "rampart needs the Q%d build", depth, (int)QuantumDepth);
+        }
+#endif
         is_init=1;
     }
 
@@ -2019,7 +2084,7 @@ duk_ret_t duk_open_module(duk_context *ctx)
     rp_module_no_unload();
 
     /* js function is mod.mogrify and it calls mogrify */
-    duk_push_c_function(ctx, open, 1);
+    duk_push_c_function(ctx, gm_open, 1);
     duk_put_prop_string(ctx, -2, "open");
 
     return 1;

@@ -2473,7 +2473,9 @@ int	TXshowmaxmemusage ARGS((void));
 int     TXgetmeminfo ARGS((size_t mem[2]));
 char   *TXo_flags2str ARGS((char *buf, size_t bufsz, int flags));
 
-#ifndef _WIN32
+/* (RP_TEXIS_POSIX_WIN: the native Windows build, where the C runtime's
+   environ/_environ macros stand -- cmake/windows/texis/rp_texis_posix.h) */
+#if !defined(_WIN32) && !defined(RP_TEXIS_POSIX_WIN)
 #  if !defined(i386) || defined(__linux__) || defined(__bsdi__) || defined(__FreeBSD__)
 #    define _environ      environ
 #  endif

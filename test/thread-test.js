@@ -2,7 +2,7 @@ rampart.globalize(rampart.utils);
 
 var thread = rampart.thread;
 var _hasShell = !!stat('/bin/bash');
-var isWindows = /MSYS_NT/.test(rampart.buildPlatform);
+var isWindows = /MSYS_NT|^Windows/.test(rampart.buildPlatform);
 
 var tmpdir = process.scriptPath + '/tmp-test';
 if (!stat(tmpdir)) mkdir(tmpdir);

@@ -15,6 +15,17 @@ var confpath = tmpdir + '/auth-conf.js';
 var port = 8295;
 var base = 'http://127.0.0.1:' + port;
 
+/* Native Windows: a daemon server.start() starts a new rampart that runs
+   this script again up to that call -- setup (rm -rf of tmpdir, under the
+   first server) and the tests before it included.  So there the second
+   server is started by a separate run of this script that only does that
+   (and whose relaunch does the same). */
+var NATIVE_WIN = /^Windows/.test(rampart.buildPlatform);
+if (NATIVE_WIN && process.argv[2] === "--windows-daemon2") {
+    printf("%d\n", server.start(server2Options()));
+    process.exit(0);
+}
+
 /* ---- setup ---- */
 
 function kill_server(p) {
@@ -575,15 +586,21 @@ var authConf2 = {
 };
 fprintf(confpath2, '%s', 'module.exports = ' + JSON.stringify(authConf2) + ';\n');
 
-pid2 = server.start({
-    bind: "127.0.0.1:" + port2,
+/* native Windows: started by a separate run of this script (see the top) */
+pid2 = NATIVE_WIN ? parseInt(exec(process.argv[0], process.argv[1], "--windows-daemon2").stdout)
+                  : server.start(server2Options());
+
+/* (computed from tmpdir and port, not confpath2/port2: on native Windows
+   this runs before those are set) */
+function server2Options() { return {
+    bind: "127.0.0.1:" + (port + 1),
     daemon: true,
     log: true,
     user: "nobody",
-    accessLog: logsdir + '/access2.log',
-    errorLog: logsdir + '/error2.log',
+    accessLog: tmpdir + '/logs/access2.log',
+    errorLog: tmpdir + '/logs/error2.log',
     developerMode: true,
-    authModConf: confpath2,
+    authModConf: tmpdir + '/auth2-conf.js',
     authMod: function(req) {
         /* custom auth: check for a header instead of a cookie */
         var token = null;
@@ -603,10 +620,10 @@ pid2 = server.start({
         }
     },
     map: {
-        "/":              htmldir,
-        "/apps/":         {modulePath: appsdir}
+        "/":              tmpdir + '/html',
+        "/apps/":         {modulePath: tmpdir + '/apps'}
     }
-});
+}; }
 
 testFeature.waitServer(base2 + "/index.html");
 

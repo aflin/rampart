@@ -965,10 +965,23 @@ static void init_python(const char *program_name, char *ppath)
     int maxp = 3*PATH_MAX+4;
     char tpath[maxp];
 
+#ifdef RP_WINDOWS
+    /* the official Windows build in modules/python (cmake/windows/python.cmake):
+       ppath is its Lib, extension modules are in DLLs, and lists use ';' */
+    snprintf(tpath, maxp, "%s;%s/site-packages;%s/../DLLs", ppath,ppath,ppath);
+    setenv("PYTHONPATH", tpath, 0);
+    {
+        char home[PATH_MAX];
+        snprintf(home, sizeof(home), "%s/python", modules_dir);
+        setenv("PYTHONHOME", home, 0);
+    }
+#else
     //when building for yosemite and running on catalina, this is necessary (perhaps elsewhere too?)
     snprintf(tpath, maxp, "%s:%s/site-packages:%s/lib-dynload", ppath,ppath,ppath);
     setenv("PYTHONPATH", tpath, 0);
+#endif
     /* PYTHONHOME is the real prefix when present, so sysconfig finds include/ */
+#ifndef RP_WINDOWS
     {
         char home[PATH_MAX], stdlib[PATH_MAX];
         int ok = (size_t)snprintf(home, sizeof(home), "%s/python", modules_dir) < sizeof(home) &&
@@ -977,6 +990,7 @@ static void init_python(const char *program_name, char *ppath)
                  access(stdlib, R_OK) == 0;
         setenv("PYTHONHOME", ok ? home : ppath, 0);
     }
+#endif
     if(*pyuserbase)
         setenv("PYTHONUSERBASE", pyuserbase, 0);
 
@@ -1031,7 +1045,11 @@ static void init_python(const char *program_name, char *ppath)
         PyList_SetItem(paths, npath++, PyUnicode_FromString( pyusersite ));
     snprintf(tpath, PATH_MAX, "%s/site-packages", ppath);
     PyList_SetItem(paths, npath++, PyUnicode_FromString( tpath  ));
+#ifdef RP_WINDOWS
+    snprintf(tpath, PATH_MAX, "%s/python/DLLs", modules_dir);
+#else
     snprintf(tpath, PATH_MAX, "%s/lib-dynload", ppath);
+#endif
     PyList_SetItem(paths, npath++, PyUnicode_FromString( tpath  ));
 
     PySys_SetObject("path", paths);
@@ -1057,7 +1075,11 @@ static duk_ret_t rp_duk_python_init(duk_context *ctx)
         if ( strlen(modules_dir) + 27 > PATH_MAX)
             RP_THROW(ctx, "python.init(): Total path length of '%s/python3-lib' is too long", modules_dir);
         strcpy(ppath,modules_dir);
+#ifdef RP_WINDOWS
+        strcat(ppath,"/python/Lib");    /* the official build's layout */
+#else
         strcat(ppath,"/python3-lib");
+#endif
 
         /* user packages: $PYTHONUSERBASE, or ~/.rampart/modules/python3-lib.
            The pip3r wrapper defaults PYTHONUSERBASE the same way, and pip
@@ -1075,12 +1097,26 @@ static duk_ret_t rp_duk_python_init(duk_context *ctx)
             if (home && rp_cygwin_to_posixpath(home, _home_convpath, sizeof(_home_convpath)))
                 home = _home_convpath;
 #endif
-            if(home && *home == '/' && access(home, R_OK) == 0)
+#ifdef RP_WINDOWS
+            if(!home || !*home)
+                home = getenv("USERPROFILE");     /* as pip3r.cmd defaults it */
+#endif
+            if(home && RP_IS_ABS_PATH(home) && access(home, R_OK) == 0)
                 snprintf(pyuserbase, sizeof(pyuserbase), "%s/.rampart/modules/python3-lib", home);
         }
+#ifdef RP_WINDOWS
+        rpc_slashify(pyuserbase);       /* "C:\Users\x" from the environment */
+#endif
+        /* the user site inside PYTHONUSERBASE, as pip --user lays it out:
+           lib/pythonX.Y/site-packages, and on Windows PythonXY/site-packages */
         if(*pyuserbase &&
+#ifdef RP_WINDOWS
+           (size_t)snprintf(pyusersite, sizeof(pyusersite), "%s/Python%d%d/site-packages",
+                pyuserbase, PY_MAJOR_VERSION, PY_MINOR_VERSION) >= sizeof(pyusersite))
+#else
            (size_t)snprintf(pyusersite, sizeof(pyusersite), "%s/lib/python%d.%d/site-packages",
                 pyuserbase, PY_MAJOR_VERSION, PY_MINOR_VERSION) >= sizeof(pyusersite))
+#endif
         {
             pyuserbase[0]='\0';
             pyusersite[0]='\0';
@@ -3721,7 +3757,26 @@ static PFI *check_fork()
         }
 
         /***** fork ******/
+#ifdef RP_WINDOWS
+        /* No fork: start the helper directly, as the child below would exec
+           it, keeping the two pipe ends it is given by number */
+        {
+            char script[1024];
+            char *hargv[] = { rampart_exec, "-c", script, NULL };
+            int keep[2];
+            rpc_spawn_opts so = RPC_SPAWN_OPTS_INIT;
+
+            keep[0] = par2child[0];
+            keep[1] = child2par[1];
+            so.keep_fds = keep;
+            so.nkeep = 2;
+            sprintf(script, scr_txt, par2child[0], child2par[1], get_thread_num());
+            rp_debug_printf(4,"starting %s -c %s\n", rampart_exec, script);
+            finfo->childpid = rpc_spawn(rampart_exec, hargv, &so);
+        }
+#else
         finfo->childpid = fork();
+#endif
         if (finfo->childpid < 0)
         {
             fprintf(stderr, "fork failed");

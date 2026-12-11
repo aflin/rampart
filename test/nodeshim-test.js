@@ -311,7 +311,9 @@ testModule("fs (sync)", function() {
         must(lst.isFile(), "lstatSync.isFile");
         /* chmod / chmodSync */
         fs.chmodSync(fp, 0o644);
-        mustEq(fs.statSync(fp).mode & 0o777, 0o644, "chmodSync");
+        /* Windows keeps only the read-only bit: a writable file is 0o666 (as in Node) */
+        mustEq(fs.statSync(fp).mode & 0o777,
+               require('os').platform() === 'win32' ? 0o666 : 0o644, "chmodSync");
         /* rename / unlink */
         fs.renameSync(fp, tmpdir + '/y.txt');
         must(fs.existsSync(tmpdir + '/y.txt'), "renameSync");

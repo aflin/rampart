@@ -2521,7 +2521,19 @@ static duk_context *new_context(RPTHR *thr)
 
     if(pctx && !bare)
     {
+        /* Threads that are already running write into main_ctx under
+           CTXLOCK (e.g. rampart-lmdb records each opened environment in
+           its global "lmdbenvs").  Copying main_ctx without the lock raced
+           with them: with several threads started in a row, the copy for a
+           later one could read main_ctx mid-update and fail ("invalid
+           bytecode", or a value of the wrong type), then leave an LMDB
+           write transaction open and hang other processes. */
+        int lock_main = (pctx == main_ctx);
+        if (lock_main)
+            CTXLOCK;
         rpthr_copy_global(pctx, tctx);
+        if (lock_main)
+            CTXUNLOCK;
         // we don't want copied rampart events
         duk_push_object(tctx);
         duk_put_global_string(tctx, DUK_HIDDEN_SYMBOL("jsevents"));
@@ -2794,6 +2806,25 @@ int rp_cygwin_add_dns_servers(struct evdns_base *dnsbase)
 }
 #endif /* __CYGWIN__ */
 
+/* give a new evdns base the system's nameservers */
+void rp_dns_base_add_system_nameservers(struct evdns_base *dnsbase)
+{
+#if defined(__CYGWIN__)
+    /* On Cygwin, /etc/resolv.conf doesn't exist and the _WIN32 path
+       in libevent isn't compiled. Use the Windows DNS API directly. */
+    if (rp_cygwin_add_dns_servers(dnsbase) != 0)
+        evdns_base_nameserver_ip_add(dnsbase, "1.1.1.1");
+#elif defined(_WIN32)
+    /* native Windows: libevent reads the adapters' DNS servers itself
+       (without a resolv.conf it would fall back to 127.0.0.1) */
+    if (evdns_base_config_windows_nameservers(dnsbase) != 0 ||
+        evdns_base_count_nameservers(dnsbase) == 0)
+        evdns_base_nameserver_ip_add(dnsbase, "1.1.1.1");
+#else
+    evdns_base_resolv_conf_parse(dnsbase, DNS_OPTIONS_ALL, "/etc/resolv.conf");
+#endif
+}
+
 struct evdns_base *rp_make_dns_base(duk_context *ctx, struct event_base *base)
 {
     /* each thread can/should (but doesn't have to) have a dnsbase.
@@ -2806,14 +2837,7 @@ struct evdns_base *rp_make_dns_base(duk_context *ctx, struct event_base *base)
     if(!dnsbase)
         RP_THROW(ctx, "rampart (new thread) - error creating dnsbase");
 
-#ifdef __CYGWIN__
-    /* On Cygwin, /etc/resolv.conf doesn't exist and the _WIN32 path
-       in libevent isn't compiled. Use the Windows DNS API directly. */
-    if (rp_cygwin_add_dns_servers(dnsbase) != 0)
-        evdns_base_nameserver_ip_add(dnsbase, "1.1.1.1");
-#else
-    evdns_base_resolv_conf_parse(dnsbase, DNS_OPTIONS_ALL, "/etc/resolv.conf");
-#endif
+    rp_dns_base_add_system_nameservers(dnsbase);
 
     return dnsbase;
 }
@@ -3868,7 +3892,15 @@ void rp_thread_preinit()
 
 
 
-/**** init function executed in main thread upon startup *****/
+static pthread_once_t cblock_once = PTHREAD_ONCE_INIT;
+
+static void cblock_init(void)
+{
+    RP_PTINIT(&cblock);
+}
+
+/**** init function executed in main thread upon startup,
+      and for each new thread's context (via duk_init_context) *****/
 
 void duk_thread_init(duk_context *ctx)
 {
@@ -3878,7 +3910,10 @@ void duk_thread_init(duk_context *ctx)
         duk_push_object(ctx);
     }
 
-    RP_PTINIT(&cblock);
+    /* once per process: this also runs for every new thread's context, and
+       re-initializing the global cblock while other threads hold or wait on
+       it breaks it (with winpthreads, waiters are never woken: a deadlock) */
+    pthread_once(&cblock_once, cblock_init);
 
     duk_push_c_function(ctx, new_js_thread, 1);
 

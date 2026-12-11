@@ -35,8 +35,15 @@ set_target_properties(nghttp2_rp PROPERTIES
   OUTPUT_NAME nghttp2
   POSITION_INDEPENDENT_CODE ON)
 target_include_directories(nghttp2_rp PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/lib/includes")
-# what upstream's config.h would give on every supported platform (all POSIX)
+# what upstream's config.h would give on every supported platform
 target_compile_definitions(nghttp2_rp
-  PRIVATE BUILDING_NGHTTP2 HAVE_ARPA_INET_H HAVE_NETINET_IN_H
-          HAVE_CLOCK_GETTIME HAVE_DECL_CLOCK_MONOTONIC=1
+  PRIVATE BUILDING_NGHTTP2
   PUBLIC  NGHTTP2_STATICLIB)
+if(WIN32 AND NOT CYGWIN)
+  # native Windows: nghttp2 has its own WIN32 code (byte order, time)
+  target_compile_definitions(nghttp2_rp PRIVATE HAVE_DECL_CLOCK_MONOTONIC=0)
+else()
+  target_compile_definitions(nghttp2_rp
+    PRIVATE HAVE_ARPA_INET_H HAVE_NETINET_IN_H
+            HAVE_CLOCK_GETTIME HAVE_DECL_CLOCK_MONOTONIC=1)
+endif()

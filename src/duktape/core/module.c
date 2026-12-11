@@ -1144,7 +1144,7 @@ static RPPATH resolve_id(duk_context *ctx, const char *request_id)
        Out-of-node_modules callers fall through to the existing
        resolution path unchanged. */
     if (modpath && is_under_node_modules(modpath) &&
-        request_id[0] != '.' && request_id[0] != '/')
+        request_id[0] != '.' && !RP_IS_ABS_PATH(request_id))
     {
         /* Phase (a): try builtins/standard locations WITHOUT the
            caller's modpath.  rp_find_path/_zip with the same args
@@ -1279,7 +1279,7 @@ static RPPATH resolve_id(duk_context *ctx, const char *request_id)
        above is left untouched, so self-shadow handling for npm-resident
        callers is unchanged. */
     if (id == NULL &&
-        request_id[0] != '.' && request_id[0] != '/' && request_id[0] != ':')
+        request_id[0] != '.' && !RP_IS_ABS_PATH(request_id) && request_id[0] != ':')
     {
         /* Base dir to walk up from: the calling module's directory
            (module.path) when there is one, else the main script's

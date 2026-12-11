@@ -32,7 +32,7 @@
 #include <netinet/in.h>                                                                                                                         
 #endif 
 
-#ifdef __CYGWIN__
+#if defined(__CYGWIN__) || defined(_WIN32)
 #include <dlfcn.h>
 #else
 #include <arpa/nameser.h>
@@ -2069,8 +2069,9 @@ static int push_resolve(duk_context *ctx, const char *hn)
     return 1;
 }
 
-/* resolve arbitrary record types */
-#ifndef __CYGWIN__
+/* resolve arbitrary record types (on Windows, Cygwin or native, through
+   the DnsQuery_A API instead of res_query) */
+#if !defined(__CYGWIN__) && !defined(_WIN32)
 
 static int push_resolve_type(duk_context *ctx, const char *hn, int dns_type, const char *type_str)
 {
@@ -3267,7 +3268,7 @@ static duk_ret_t socket_startTls(duk_context *ctx)
 static int set_nodelay(int fd, int nodelay)
 {
     errno=0;
-    if(setsockopt(fd, SOL_TCP, TCP_NODELAY, &nodelay, sizeof(int) ))
+    if(setsockopt(fd, SOL_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(int) ))
         return 0;// fail
     return 1;
 }
@@ -3304,19 +3305,19 @@ static int set_keepalive(int fd, int keepalive, int idle, int intv, int cnt) {
         if(intv < 1) intv = 1;
         if(cnt  < 1) cnt  = 1;
 
-    	if(setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &keepalive, sz ))
+    	if(setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, (const char *)&keepalive, sz ))
     	    break;
 
         if(!keepalive)
             return 1;
 
-        if(setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sz ))
+        if(setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, (const char *)&cnt, sz ))
             break;
 
-        if(setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sz ))
+        if(setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, (const char *)&idle, sz ))
             break;
 
-        if(setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intv, sz ))
+        if(setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, (const char *)&intv, sz ))
             break;
 
         return 1;//success
@@ -4610,7 +4611,7 @@ static duk_ret_t server_close(duk_context *ctx)
     return 1; //this
 }
 
-static void listener_callback(struct evconnlistener *listener, int fd,
+static void listener_callback(struct evconnlistener *listener, evutil_socket_t fd,
     struct sockaddr *addr, int addrlen, void *arg)
 {
 

@@ -219,3 +219,59 @@ fails on a system without GraphicsMagick:
   Fedora   : sudo dnf install GraphicsMagick
   FreeBSD  : sudo pkg install graphicsmagick
   Alpine   : sudo apk add graphicsmagick
+
+
+Native Windows build (llvm-mingw)
+=================================
+
+rampart.exe and its modules, built natively for Windows with the
+llvm-mingw toolchain (see cmake/windows/), ship three runtime DLLs from
+that toolchain beside rampart.exe:
+
+  libwinpthread-1.dll   POSIX threads for Windows (mingw-w64)
+                                        -> winpthreads-license.txt  (MIT)
+  libc++.dll            the LLVM C++ standard library
+  libunwind.dll         the LLVM unwinder
+  libomp.dll            the LLVM OpenMP runtime (FAISS, in rampart-sql)
+                                        -> llvm-libcxx-libunwind-license.txt
+                                           (Apache-2.0 WITH LLVM-exception)
+  libopenblas.dll       OpenBLAS (FAISS's BLAS; the prebuilt release from
+                        OpenMathLib, downloaded at configure time --
+                        cmake/windows/openblas.cmake -- and loaded only on
+                        first IVFPQ use).  It contains the gfortran runtime
+                        (libgfortran, statically linked)
+                                        -> libopenblas-license.txt  (BSD-3-Clause)
+                                        -> libgfortran-license.txt  (GPL-3 WITH
+                                           GCC Runtime Library Exception; see above)
+  python311.dll,        CPython 3.11, the official Windows build (the PSF's
+  python3.dll,          NuGet package "python", downloaded at configure time
+  modules/python/       -- cmake/windows/python.cmake).  modules/python is the
+                        complete distribution; its LICENSE.txt covers Python
+                        and the third-party code in it (OpenSSL, SQLite,
+                        libffi, zlib, Tcl/Tk, ...)
+                                        -> python-license.txt  (PSF-2.0)
+  vcruntime140.dll,     the Microsoft Visual C++ runtime that the official
+  vcruntime140_1.dll    Python (and every wheel) is built against, as Python
+                        ships it
+                                        -> modules/python/LICENSE.txt
+                                           (redistributable with Python)
+
+Every executable and module also statically links small parts of the
+mingw-w64 C runtime startup code
+                                        -> mingw-w64-runtime-license.txt
+                                           (ZPL-2.1 / public domain /
+                                            MIT-style, per file)
+
+The LLVM exception waives the Apache-2.0 attribution requirements for
+code compiled into a binary from the runtime libraries; the notices are
+included regardless.  The C library itself is Microsoft's Universal C
+Runtime (UCRT), part of Windows, and is not redistributed.
+
+OpenSSL (libssl/libcrypto, Apache-2.0 -> openssl-license.txt) and zlib
+(extern/zlib -> zlib-license.txt) are statically linked into
+rampart-crypto.so and the modules that use them, as on other platforms.
+
+The Windows build has no system time-zone database, so it ships one:
+share/zoneinfo, the IANA tz database (public domain) as compiled in the
+PyPI tzdata package, downloaded at configure time (cmake/windows/tzdata.cmake)
+                                        -> tzdata-license.txt  (Apache-2.0)

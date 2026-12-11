@@ -832,7 +832,7 @@ TXvecCreateIndex(DDIC *ddic, DBTBL *dbtbl,
             "backend=hnsw");
         return -1;
     }
-#elif defined(__linux__) || defined(__FreeBSD__)
+#elif defined(__linux__) || defined(__FreeBSD__) || defined(RP_TEXIS_POSIX_WIN)
     /* IVFPQ uses faiss which uses BLAS + OpenMP + (on Linux) gfortran.
      * Linux: libopenblas / libgomp / libgfortran / libquadmath are NOT
      *   Priority: required on Debian/Ubuntu; bundle ships without DT_NEEDED
@@ -1783,7 +1783,7 @@ TXvecOpen(DDIC *ddic, const char *indfile, const char *params_in)
             "32-bit ARM (FAISS unavailable on this platform)", indfile);
         return NULL;
     }
-#elif defined(__linux__) || defined(__FreeBSD__)
+#elif defined(__linux__) || defined(__FreeBSD__) || defined(RP_TEXIS_POSIX_WIN)
     /* BLAS probe — see parallel comment in TXvecCreateIndex. */
     if (vp.backend == VEC_BACKEND_IVFPQ) {
         const char *blas_err = NULL;

@@ -5,6 +5,10 @@ var testFeature = new (require('./test-feature.js'))({ prefix: "forkpipe" });
 var must = testFeature.must, mustEq = testFeature.mustEq;
 
 var linux = !!stat("/proc/self/fd");
+/* native Windows: no catchable SIGTERM (kill() ends a program at once, so
+   close() never needs to escalate), no /etc/passwd, and the shell is
+   Git for Windows' sh, which sets HOME itself when it is missing */
+var nativeWin = /^Windows/.test(rampart.buildPlatform);
 
 function sh(script, opts) {
     return rampart.utils.forkpipe("/bin/sh", opts || {}, "-c", script);
@@ -93,10 +97,16 @@ testFeature("arguments, args option, env, appendEnv and cd", function () {
     var p = rampart.utils.forkpipe("printf", { args: ["c d", 5] }, "%s|%s|%s|", "a b");
     mustEq(p.readLine(5000), "a b|c d|5|", "arguments");
     p = sh("echo \"$FP_A:$HOME\"; pwd", { env: { FP_A: "1" }, cd: "/" });
-    mustEq(p.readLine(5000), "1:", "only the given environment");
-    mustEq(p.readLine(5000), "/", "cd");
+    if (nativeWin) must(/^1:/.test(p.readLine(5000)), "only the given environment");
+    /* (the root of the current drive, "/c" to Git for Windows' sh) */
+    if (nativeWin) must(/^\/[a-z]?$/i.test(p.readLine(5000)), "cd");
+    else mustEq(p.readLine(5000), "/", "cd");
     p = sh("echo \"$FP_A:$HOME\"", { env: { FP_A: "2" }, appendEnv: true });
-    mustEq(p.readLine(5000), "2:" + process.env.HOME, "appended");
+    if (nativeWin)  /* Git for Windows' sh shows C:\x as /c/x */
+        mustEq(p.readLine(5000), "2:" + String(process.env.HOME).replace(/\\/g, "/")
+               .replace(/^([a-z]):/i, function (m, d) { return "/" + d.toLowerCase(); }), "appended");
+    else
+        mustEq(p.readLine(5000), "2:" + process.env.HOME, "appended");
 });
 
 testFeature("a program that cannot be started throws with the reason", function () {
@@ -105,7 +115,7 @@ testFeature("a program that cannot be started throws with the reason", function 
     must(/could not change directory.*No such file/.test(
              thrown(function () { sh("true", { cd: "/no/such/dir" }); })), "bad cd");
     must(/could not run \/etc\/hostname: Permission denied|could not run .*: Permission denied/.test(
-             thrown(function () { rampart.utils.forkpipe("/etc/passwd"); })), "not executable");
+             thrown(function () { rampart.utils.forkpipe(nativeWin ? process.scriptPath + "/forkpipe-test.js" : "/etc/passwd"); })), "not executable");
 });
 
 if (linux)
@@ -201,8 +211,14 @@ setTimeout(function () {
     testFeature("close() returns at once and forces a program that ignores it", function () {
         must(seen.closeCallMs < 100, "close() took " + seen.closeCallMs);
         mustEq(seen.bStatus, -1, "no exit status");
-        mustEq(seen.bSignal, 9, "SIGKILL");
-        must(seen.bMs >= 280 && seen.bMs < 1500, "after " + seen.bMs + " ms");
+        if (nativeWin) {
+            /* ended by the SIGTERM itself, at once */
+            mustEq(seen.bSignal, 15, "SIGTERM");
+            must(seen.bMs < 1500, "after " + seen.bMs + " ms");
+        } else {
+            mustEq(seen.bSignal, 9, "SIGKILL");
+            must(seen.bMs >= 280 && seen.bMs < 1500, "after " + seen.bMs + " ms");
+        }
     });
     testFeature("exit status is kept with rampart-sql loaded" + (haveSql ? "" : " (no sql)"), function () {
         mustEq(seen.cStatus, 3, "status");

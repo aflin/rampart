@@ -3327,7 +3327,7 @@ static int check_multi_info(CURLM *cm)
    passed, re-examine"; curl is free to find nothing to do. */
 static void multi_all_done(TIMERINFO *tinfo);
 
-static void pump_cb(int fd, short kind, void *userp)
+static void pump_cb(evutil_socket_t fd, short kind, void *userp)
 {
     TIMERINFO *tinfo = (TIMERINFO *)userp;
     int still_running;
@@ -3404,7 +3404,7 @@ static void multi_all_done(TIMERINFO *tinfo)
     free(tinfo);
 }
 
-static void timer_cb(int fd, short kind, void *userp)
+static void timer_cb(evutil_socket_t fd, short kind, void *userp)
 {
     TIMERINFO *tinfo = (TIMERINFO *)userp;
     CURLMcode ret;
@@ -3454,7 +3454,7 @@ static void timer_cb(int fd, short kind, void *userp)
 #endif
 }
 
-static void mevent_cb(int fd, short kind, void *socketp)
+static void mevent_cb(evutil_socket_t fd, short kind, void *socketp)
 {
     int running_handles;
     SOCKINFO *sinfo = (SOCKINFO *)socketp;

@@ -5606,7 +5606,13 @@ static void *http_dothread(void *arg)
     /* execute function "myfunc({object});" */
     duk_dup(ctx,func_idx);
     duk_dup(ctx, req_idx);
-    if ((eno = duk_pcall(ctx, 1)))
+    eno = duk_pcall(ctx, 1);
+#ifdef _WIN32
+    /* the scriptTimeout deadline (http_dothread_in_thread) is for the
+       handler: the error page and the reply below must run */
+    duk_cancel(NULL, -1, NULL);
+#endif
+    if (eno)
     {
         evhtp_headers_add_header(req->headers_out, evhtp_header_new("Content-Type", "text/html", 0, 0));
 
@@ -5837,6 +5843,21 @@ static void *http_dothread(void *arg)
     r;\
 })
 
+#ifdef _WIN32
+/* in cmdline.c */
+extern void rp_cancel_disarm(void);
+
+/* The scriptTimeout deadline passed (see http_dothread_in_thread): throw a
+   RangeError, once.  Disarming first matters: making the error runs
+   JavaScript (rampart's error hook), which a still-armed check would
+   interrupt in turn. */
+static int rp_server_timeout_cb(void)
+{
+    rp_cancel_disarm();
+    return 1;
+}
+#endif
+
 static void *http_dothread_in_thread(void *arg)
 {
     DHR *dhr = arg;
@@ -5849,14 +5870,31 @@ static void *http_dothread_in_thread(void *arg)
     // same for server thread number
     thread_local_server_thread_num = dhr->server_thread_num;
 
+#ifdef _WIN32
+    /* Asynchronous cancellation (see http_thread_callback) crashes in
+       winpthreads.  Instead the script stops itself at its deadline: the
+       bytecode-interrupt check (duk_cancel) throws a RangeError in it, which
+       unwinds normally and is answered with a 500.  Cancellation is only the
+       fallback for a script blocked in C code past the deadline, and is
+       deferred: it takes effect at a cancellation point (sleep() and the
+       like). */
+    pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL);
+#else
     pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, NULL);
+#endif
 
     while(1)
     {
         subt_read(&sig, sizeof(char));
         if(sig != 's')
             continue;
+#ifdef _WIN32
+        duk_cancel(((DHS *)dhr->dhs)->ctx, ((DHS *)dhr->dhs)->timeout, rp_server_timeout_cb);
+#endif
         http_dothread(arg);
+#ifdef _WIN32
+        duk_cancel(NULL, -1, NULL);
+#endif
         subt_write("e", sizeof(char));
     }
     return NULL;
@@ -6009,7 +6047,14 @@ http_thread_callback(evhtp_request_t *req, DHS *dhs, int thrno)
     ufds[0].fd = dhr->reader;
     ufds[0].events = POLLIN;
 
+#ifdef _WIN32
+    /* the script stops itself at the deadline (see http_dothread_in_thread)
+       and answers the request; this only catches one blocked in C code */
+#define RP_SCRIPT_TIMEOUT_GRACE_MS 1000
+    if((pret = poll(ufds, 1, dhs->timeout + RP_SCRIPT_TIMEOUT_GRACE_MS)) == -1)
+#else
     if((pret = poll(ufds, 1, dhs->timeout)) == -1)
+#endif
     {
         fprintf(stderr, "pipe error in http_thread_callback\n");
         exit(1);
@@ -6020,7 +6065,25 @@ http_thread_callback(evhtp_request_t *req, DHS *dhs, int thrno)
     {
         debugf("%d, cancelling\n", (int)x);
         fflush(stdout);
+#ifdef _WIN32
+        {
+            /* deferred cancellation, then wait for the thread to end: its
+               context is replaced below, and must not be in use */
+            int i;
+            pthread_cancel(dhr->script_runner);
+            for (i = 0; i < 200 && _pthread_tryjoin(dhr->script_runner, NULL) != 0; i++)
+                usleep(10000);
+            if (i == 200)
+            {
+                /* still running: leave its context to it (leaked) rather
+                   than free it under the thread */
+                printerr("timed out script did not stop; abandoning its context\n");
+                server_thread[thrno]->ctx = NULL;
+            }
+        }
+#else
         pthread_cancel(dhr->script_runner);
+#endif
         dhr->have_subthread=0;
         debugf("%d, cancelled\n", (int)x);
         fflush(stdout);
@@ -8147,7 +8210,7 @@ void initThread(evhtp_t *htp, evthr_t *evthr, void *arg)
         struct evdns_base *dnsbase = evdns_base_new(base,
             EVDNS_BASE_DISABLE_WHEN_INACTIVE);
         if (dnsbase)
-            evdns_base_resolv_conf_parse(dnsbase, DNS_OPTIONS_ALL, "/etc/resolv.conf");
+            rp_dns_base_add_system_nameservers(dnsbase);
         thr->dnsbase = dnsbase;
         thread_local_no_js = 1;
         SETUPUNLOCK;
@@ -8376,6 +8439,67 @@ void reopen_logs(int sig)
  * the double fork: held any longer, a slow-starting daemon is still on
  * the launcher's terminal when sudo (use_pty) tears it down, and dies.
  * Needs logging() to have run -- it opens access_fh/error_fh. */
+#ifdef _WIN32
+/* the name of the event a daemon signals once listening (see server.start) */
+static char *daemon_ready_event = NULL;
+
+static duk_ret_t rp_daemon_json_encode(duk_context *ctx, void *udata)
+{
+    (void)udata;
+    duk_json_encode(ctx, -1);
+    return 1;
+}
+
+static duk_ret_t rp_daemon_json_decode(duk_context *ctx, void *udata)
+{
+    (void)udata;
+    duk_json_decode(ctx, -1);
+    return 1;
+}
+
+/* Copy the launcher's option values (src, decoded JSON) into this run's
+   options (dst), in place: a string, number, boolean or null replaces a
+   value of those kinds (or a missing one); an object or array is merged
+   into the matching object or array.  Nothing else changes -- functions
+   are not in the JSON, and a RegExp or buffer comes through as {}. */
+static void rp_daemon_merge_opts(duk_context *ctx, duk_idx_t dst, duk_idx_t src, int depth)
+{
+    if (depth > 16)
+        return;
+    duk_enum(ctx, src, DUK_ENUM_OWN_PROPERTIES_ONLY);
+    while (duk_next(ctx, -1, 1))
+    {
+        /* [... enum key val] */
+        duk_idx_t val = duk_get_top_index(ctx), key = val - 1;
+
+        if (duk_is_string(ctx, val) || duk_is_number(ctx, val) || duk_is_boolean(ctx, val) || duk_is_null(ctx, val))
+        {
+            duk_dup(ctx, key);
+            duk_get_prop(ctx, dst);
+            if (duk_is_undefined(ctx, -1) || duk_is_string(ctx, -1) || duk_is_number(ctx, -1) ||
+                duk_is_boolean(ctx, -1) || duk_is_null(ctx, -1))
+            {
+                duk_dup(ctx, key);
+                duk_dup(ctx, val);
+                duk_put_prop(ctx, dst);
+            }
+            duk_pop(ctx);
+        }
+        else if (duk_is_object(ctx, val))
+        {
+            duk_dup(ctx, key);
+            duk_get_prop(ctx, dst);
+            if (duk_is_object(ctx, -1) && !duk_is_function(ctx, -1) &&
+                duk_is_array(ctx, -1) == duk_is_array(ctx, val))
+                rp_daemon_merge_opts(ctx, duk_get_top_index(ctx), val, depth + 1);
+            duk_pop(ctx);
+        }
+        duk_pop_2(ctx);
+    }
+    duk_pop(ctx); /* enum */
+}
+#endif
+
 static void daemonize_stdio(void)
 {
     int afd = (access_fh && access_fh != stdout) ? fileno(access_fh) : -1;
@@ -9393,6 +9517,180 @@ duk_ret_t duk_server_start(duk_context *ctx)
     }
     duk_pop(ctx);
 
+#ifdef _WIN32
+    /* Windows cannot fork: the daemon is a new, detached rampart running the
+       same script with the same arguments.  It finds RAMPART_DAEMON_READY
+       set, so on reaching this point it carries on as the server (as the
+       grandchild does below), and once listening it signals the named event
+       in that variable.  The launcher waits for that -- or for the daemon to
+       exit -- and returns its pid, as the parent does below.  The script
+       runs again in the daemon up to server.start(), so what it does before
+       that point happens twice.
+
+       A script may start several daemons.  The variable is
+       "<event name>;<n>;<pid>,<pid>,..." -- the daemon is the one started by
+       the script's n-th daemon server.start() (from 1), and the pids are
+       those of the daemons the launcher started before it.  In the daemon,
+       those earlier calls return their pid again and start nothing. */
+    if (daemon)
+    {
+        /* in the launcher: pids of the daemons started so far; in a daemon:
+           the pids its launcher passed it, and which call is the daemon */
+        static int ndaemons = 0, daemon_ordinal = 0, npids = 0;
+        static pid_t *daemon_pids = NULL;
+        static int env_read = 0;
+        static char *launcher_opts = NULL;
+        const char *ready = getenv("RAMPART_DAEMON_READY");
+
+        if (!env_read)
+        {
+            env_read = 1;
+            if (ready && *ready)
+            {
+                const char *o = getenv("RAMPART_DAEMON_OPTS");
+                if (o && *o)
+                    launcher_opts = strdup(o);
+                unsetenv("RAMPART_DAEMON_OPTS");
+                const char *p = strchr(ready, ';');
+                daemon_ready_event = strdup(ready);
+                if (p)
+                {
+                    daemon_ready_event[p - ready] = '\0';
+                    daemon_ordinal = atoi(p + 1);
+                    p = strchr(p + 1, ';');
+                    while (p && *(++p))
+                    {
+                        if (!(daemon_pids = realloc(daemon_pids, (npids + 1) * sizeof(pid_t))))
+                            RP_THROW(ctx, "server.start: out of memory");
+                        daemon_pids[npids++] = (pid_t)atoi(p);
+                        p = strchr(p, ',');
+                    }
+                }
+                else
+                    daemon_ordinal = 1;
+                unsetenv("RAMPART_DAEMON_READY");      /* not for anything it runs */
+            }
+        }
+        ndaemons++;
+
+        if (daemon_ordinal && ndaemons == daemon_ordinal && launcher_opts && ob_idx != -1)
+        {
+            /* this is the daemon: take the launcher's option values (a port
+               computed from the pid, a path from the time, ...); functions,
+               which JSON leaves out, come from this run of the script */
+            duk_push_string(ctx, launcher_opts);
+            if (duk_safe_call(ctx, rp_daemon_json_decode, NULL, 1, 1) == DUK_EXEC_SUCCESS)
+                rp_daemon_merge_opts(ctx, ob_idx, duk_normalize_index(ctx, -1), 0);
+            duk_pop(ctx);
+            free(launcher_opts);
+            launcher_opts = NULL;
+        }
+
+        check_logs_writable(ctx, ob_idx);
+        if (daemon_ordinal && ndaemons < daemon_ordinal)
+        {
+            /* in a daemon: an earlier daemon's server.start() -- that one is
+               already running, and this process is a later one */
+            duk_push_int(ctx, ndaemons <= npids ? (int)daemon_pids[ndaemons - 1] : 0);
+            return 1;
+        }
+        if (!daemon_ordinal || ndaemons > daemon_ordinal)
+        {
+            static LONG daemon_count = 0;
+            char evname[64], *envval, *e;
+            HANDLE ev, ph, hs[2];
+            DWORD r;
+            pid_t pid;
+            int i;
+            rpc_spawn_opts so = RPC_SPAWN_OPTS_INIT;
+
+            if (daemon_ordinal)
+                RP_THROW(ctx, "server.start: a daemon server cannot start another daemon server on Windows");
+
+            snprintf(evname, sizeof(evname), "Local\\rampart-daemon-%lu-%ld",
+                     (unsigned long)GetCurrentProcessId(), (long)InterlockedIncrement(&daemon_count));
+            ev = CreateEventA(NULL, TRUE, FALSE, evname);
+            if (!ev)
+                RP_THROW(ctx, "server.start: could not create the daemon start event");
+            if (!(envval = malloc(sizeof(evname) + 16 + 12 * (size_t)npids)))
+                RP_THROW(ctx, "server.start: out of memory");
+            e = envval + sprintf(envval, "%s;%d;", evname, ndaemons);
+            for (i = 0; i < npids; i++)
+                e += sprintf(e, "%s%d", i ? "," : "", (int)daemon_pids[i]);
+            setenv("RAMPART_DAEMON_READY", envval, 1);
+            free(envval);
+            /* this call's option values, for the daemon (see above); an
+               environment variable holds at most 32767 characters */
+            if (ob_idx != -1)
+            {
+                duk_dup(ctx, ob_idx);
+                if (duk_safe_call(ctx, rp_daemon_json_encode, NULL, 1, 1) == DUK_EXEC_SUCCESS &&
+                    duk_is_string(ctx, -1) && duk_get_length(ctx, -1) < 32000)
+                    setenv("RAMPART_DAEMON_OPTS", duk_get_string(ctx, -1), 1);
+                duk_pop(ctx);
+            }
+            so.flags = RPC_SPAWN_DETACH;
+            pid = rpc_spawn(rampart_exec, rampart_argv, &so);
+            unsetenv("RAMPART_DAEMON_READY");
+            unsetenv("RAMPART_DAEMON_OPTS");
+            {
+                /* a failed start keeps its place too, so ordinals line up */
+                pid_t *np = realloc(daemon_pids, (npids + 1) * sizeof(pid_t));
+                if (np)
+                {
+                    daemon_pids = np;
+                    daemon_pids[npids++] = pid == -1 ? 0 : pid;
+                }
+            }
+            if (pid == -1)
+            {
+                int e = errno;
+                CloseHandle(ev);
+                RP_THROW(ctx, "server.start: could not start the daemon: %s", strerror(e));
+            }
+            ph = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+            hs[0] = ev;
+            hs[1] = ph;
+            r = WaitForMultipleObjects(ph ? 2 : 1, hs, FALSE, 120000);
+            if (r != WAIT_OBJECT_0)
+                fprintf(error_fh, "server.start: the daemon (pid %d) %s\n", (int)pid,
+                        r == WAIT_OBJECT_0 + 1 ? "exited before it was listening" :
+                                                 "did not report that it was listening");
+            if (ph)
+                CloseHandle(ph);
+            CloseHandle(ev);
+            duk_push_int(ctx, (int)pid);
+            return 1;
+        }
+
+        /* this is the daemon */
+        logging(ctx, ob_idx);
+        server_pid = getpid();
+        daemonize_stdio();
+
+        /* get first port used */
+        if (duk_rp_GPS_icase(ctx, ob_idx, "bind"))
+        {
+            if ( duk_is_string(ctx, -1) )
+                getipport(duk_get_string(ctx,-1));
+            else if ( duk_is_array(ctx, -1) )
+            {
+                if(duk_get_prop_index(ctx, -1, 0))
+                    getipport(duk_get_string(ctx, -1));
+                duk_pop(ctx);
+            }
+        }
+        duk_pop(ctx);
+
+        // run post fork function after "fork", before threads
+        if (duk_rp_GPS_icase(ctx, ob_idx, "postForkFunc"))
+        {
+            REQUIRE_FUNCTION(ctx, -1, "server.start: postForkFunc must be a function");
+            duk_call(ctx, 0);
+        }
+        duk_pop(ctx);
+    }
+#else
     if (daemon)
     {
         int child2par[2]={0};
@@ -9518,6 +9816,7 @@ duk_ret_t duk_server_start(duk_context *ctx)
             return 1;
         }
     }
+#endif /* _WIN32 */
     /* done with forking, now calloc */
     ssl_config = calloc(1, sizeof(evhtp_ssl_cfg_t));
 
@@ -10417,7 +10716,7 @@ duk_ret_t duk_server_start(duk_context *ctx)
                             if (duk_get_prop_string(ctx, -3, "dbPath"))
                             {
                                 const char *dbrel = duk_get_string(ctx, -1);
-                                if (dbrel && dbrel[0] != '/')
+                                if (dbrel && !RP_IS_ABS_PATH(dbrel))
                                 {
                                     char resolved[PATH_MAX];
                                     snprintf(resolved, PATH_MAX, "%s/%s", srv_base, dbrel);
@@ -10998,7 +11297,7 @@ duk_ret_t duk_server_start(duk_context *ctx)
                                 fname = duk_get_string(ctx, -1);
                                 /* relative to script path -- but not when it
                                    already names a zip-virtual root (:zip:/...) */
-                                if (*fname !='/' && strncmp(fname, ":zip:/", 6) != 0)
+                                if (!RP_IS_ABS_PATH(fname) && strncmp(fname, ":zip:/", 6) != 0)
                                 {
                                     int l = strlen(RP_script_path) + strlen(fname) +2;
                                     char np[l];
@@ -11878,6 +12177,18 @@ duk_ret_t duk_server_start(duk_context *ctx)
         /* run things that need to be run before the loop starts */
         run_b4loop_funcs();
 
+#ifdef _WIN32
+        /* listening now: let the launcher's server.start() return */
+        if (daemon_ready_event)
+        {
+            HANDLE e = OpenEventA(EVENT_MODIFY_STATE, FALSE, daemon_ready_event);
+            if (e)
+            {
+                SetEvent(e);
+                CloseHandle(e);
+            }
+        }
+#endif
         event_base_loop(mainthr->base, 0);
         duk_rp_exit(ctx, 0); //currently we never get here
     }

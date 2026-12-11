@@ -66,7 +66,9 @@ mingw_strcasestr(const char *haystack, const char *needle)
     return NULL;
 }
 #define strcasestr mingw_strcasestr
+#ifdef NO_STRNDUP       /* rampart: only when defined below; newer MinGW has it */
 static char *strndup(const char *s, size_t n);
+#endif
 #endif /* __MINGW32__ */
 
 /* for making an id for websockets -ajf */

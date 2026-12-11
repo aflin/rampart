@@ -32,7 +32,7 @@
 #  define environ	_environ
 #endif
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(RP_TEXIS_POSIX_WIN)
 extern char	**environ;
 #endif
 

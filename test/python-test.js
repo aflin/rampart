@@ -3,16 +3,29 @@ var python = require('rampart-python');
 var Sql = require('rampart-sql');
 var crypto = require('rampart-crypto');
 
+var NATIVE_WIN = /^Windows/.test(rampart.buildPlatform || '');
+
 var tmpdir = process.scriptPath + '/tmp-test';
 if (!stat(tmpdir)) mkdir(tmpdir);
 
 var sql = new Sql.init(tmpdir + "/pytest-sql", true);
 var dbfile = tmpdir + "/test.db";
 
+function rmtree(d) {
+    if (!stat(d)) return;
+    readdir(d).forEach(function (f) {
+        var p = d + "/" + f, st = lstat(p);
+        if (st && st.isDirectory) rmtree(p);
+        else try { rmFile(p); } catch(e) {}
+    });
+    try { rmdir(d); } catch(e) {}
+}
+
 function py_cleanup() {
     try { rmFile(dbfile); } catch(e) {}
     try { rmFile(tmpdir + "/tmp.py"); } catch(e) {}
-    shell("rm -rf " + tmpdir + "/pytest-sql");
+    if (NATIVE_WIN) rmtree(tmpdir + "/pytest-sql");   // no rm without a POSIX shell
+    else shell("rm -rf " + tmpdir + "/pytest-sql");
     try { rmdir(tmpdir); } catch(e) {}
 }
 
@@ -47,6 +60,9 @@ function make_sqlite_db (){
     cursor.execute("SELECT name FROM sqlite_master WHERE type='table' and name='test'");
     var res = cursor.fetchmany({pyType:'integer', value:1});
     res=res.toValue();
+    // closed, so the next make_sqlite_db() can delete the file (Windows
+    // refuses to while sqlite has it open)
+    cursor.connection.close();
     return res[0][0] == "test";
 }
 
@@ -67,6 +83,7 @@ function sqlite_insert() {
         total+= res[i][0]+res[i][1];
     }
     cursor.connection.commit();
+    cursor.connection.close();
     return total == itotal;
 }
 
@@ -88,6 +105,11 @@ function tests(inthr){
 
     testFeature(`python - ${inthr}import pathlib and resolve './'`, function(){
         var pathlib = python.import('pathlib');
+        if (NATIVE_WIN) {
+            // PosixPath cannot be instantiated on Windows (in any CPython)
+            var wp = pathlib.Path('./');
+            return wp.resolve().toValue().replace(/\\/g, '/') == getcwd();
+        }
         var p=pathlib.PosixPath('./');
         return p.resolve().toValue() == getcwd();
     });
@@ -104,8 +126,10 @@ function tests(inthr){
 
     // _ctypes must load on any distro (libffi is statically linked)
     testFeature(`python - ${inthr}import ctypes and call libc strlen`, function(){
+        // CDLL(None), the process's own symbols, is POSIX only; Windows' C library is ucrtbase
         var m = python.importString(
-            "import ctypes\ndef slen(s):\n    return ctypes.CDLL(None).strlen(s.encode())\n");
+            "import ctypes\ndef slen(s):\n    return ctypes.CDLL(" + (NATIVE_WIN ? "'ucrtbase'" : "None") +
+            ").strlen(s.encode())\n");
         return m.slen("hello").toValue() == 5;
     });
 

@@ -8,6 +8,39 @@ rampart.globalize(rampart.utils);
 var crypto = require("rampart-crypto");
 var Lmdb = require("rampart-lmdb");
 
+/* Native Windows: a daemon server.start() starts a new rampart that runs
+   this script again up to that call -- here with a different pid, so a
+   different workdir, and the tests before it run twice.  So there the
+   daemons are started by a separate run of this script that only starts
+   one (and its relaunch, the same): `--windows-daemon which workdir port'. */
+var NATIVE_WIN = /^Windows/.test(rampart.buildPlatform);
+if (NATIVE_WIN && process.argv[2] === "--windows-daemon") {
+    var workdir = process.argv[4], port = parseInt(process.argv[5]);
+    var HITS = workdir + "/token-hits";
+    var serverConf = { dataRoot: workdir, serverRoot: workdir, authModConf: workdir + "/auth-conf.js" };
+    printf("%d\n", require("rampart-server").start(serverOptions(process.argv[3])));
+    process.exit(0);
+}
+
+/* the daemon servers' options, for the run that starts them */
+function serverOptions(which) {
+    if (which === "oauth")
+        return { bind: "127.0.0.1:" + port, daemon: true, useThreads: true,
+                 accessLog: workdir + "/access.log", errorLog: workdir + "/error.log",
+                 map: { "/token": tokenEndpoint } };
+    return { bind: "127.0.0.1:" + (port + 1), daemon: true, useThreads: true,
+             accessLog: workdir + "/web-access.log", errorLog: workdir + "/web-error.log",
+             map: { "/apps/": { modulePath: workdir + "/apps" } } };
+}
+
+/* start a daemon server; its pid */
+function startDaemon(which) {
+    if (!NATIVE_WIN)
+        return require("rampart-server").start(serverOptions(which));
+    var r = exec(process.argv[0], process.argv[1], "--windows-daemon", which, workdir, String(port));
+    return parseInt(r.stdout);
+}
+
 var testFeature = new (require('./test-feature.js'))({ prefix: "auth atomic" });
 var must = testFeature.must, mustEq = testFeature.mustEq;
 
@@ -176,12 +209,7 @@ function tokenEndpoint() {
 }
 
 testFeature("an OAuth state is accepted once", function () {
-    var server = require("rampart-server");
-    var pid = server.start({
-        bind: "127.0.0.1:" + port, daemon: true, useThreads: true,
-        accessLog: workdir + "/access.log", errorLog: workdir + "/error.log",
-        map: { "/token": tokenEndpoint }
-    });
+    var pid = startDaemon("oauth");
     try {
         testFeature.waitServer("http://127.0.0.1:" + port + "/token");
         fprintf(HITS, '%s', "");
@@ -281,11 +309,7 @@ testFeature("an empty reset token over HTTP changes nothing", function () {
     fprintf(apps + "/auth.js", '%s', 'module.exports = require(' + JSON.stringify(AUTH) + ');\n');
     var r = auth.createUser({ username: "webvictim", password: "right-password", email: "v@example.com" });
     must(r.ok, r.error);
-    var pid = server.start({
-        bind: "127.0.0.1:" + web, daemon: true, useThreads: true,
-        accessLog: workdir + "/web-access.log", errorLog: workdir + "/web-error.log",
-        map: { "/apps/": { modulePath: apps } }
-    });
+    var pid = startDaemon("web");
     try {
         testFeature.waitServer(base + "/apps/auth/login");
         /* what anyone can do: ask for a reset of somebody else's password */

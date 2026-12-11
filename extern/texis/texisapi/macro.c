@@ -110,7 +110,11 @@ extern void *epi_free     ARGS((void FAR *));
 #undef time
 #undef realpath
 
-#ifdef unix
+#ifdef RP_TEXIS_POSIX_WIN
+   /* native Windows build (cmake/windows/texis/rp_texis_posix.h): the
+      compat layer's getcwd(), not the C runtime's */
+#  define getcwd rpc_getcwd
+#elif defined(unix)
 #ifndef sgi
    extern char *getcwd ARGS((char *,size_t));
 #endif
@@ -1921,7 +1925,11 @@ int l;
 #undef getcwd
 #undef fullpath
 
-#ifdef unix
+#ifdef RP_TEXIS_POSIX_WIN
+   /* native Windows build (cmake/windows/texis/rp_texis_posix.h): the
+      compat layer's getcwd(), not the C runtime's */
+#  define getcwd rpc_getcwd
+#elif defined(unix)
 #ifndef sgi
    extern char *getcwd ARGS((char *,size_t));
 #endif

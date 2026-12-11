@@ -12,6 +12,27 @@ var t = new (require('./test-feature.js'))({prefix: "rputils"});
 rampart.globalize(rampart.utils);
 
 var TMP = "/tmp/rputils-full-work";
+
+/* Native Windows (rampart built without MSYS/Cygwin): no Unix permission
+   bits (a file is read-only or not), no fork(), no zip program. */
+var NATIVE_WIN = /^Windows/.test(rampart.buildPlatform);
+var WIN_MODES = "Windows has a read-only flag, not Unix permission bits";
+/* a test that cannot apply on native Windows: skipped there, with why */
+function tw(name, why, fn) {
+    if (NATIVE_WIN) t.skip(name, why);
+    else t(name, fn);
+}
+/* make zip file z from the entries `names` (space separated) of dir src:
+   zip(1), or on native Windows its own tar.exe (bsdtar, -a: by suffix) */
+function mkzip(src, z, names) {
+    if (NATIVE_WIN) {
+        var zdir = z.replace(/\/[^\/]*$/, ""), zname = z.substring(zdir.length + 1);
+        return rampart.utils.exec.apply(null, ["C:/Windows/System32/tar.exe", "-a", "-c", "-f",
+            rampart.utils.realPath(zdir) + "/" + zname, "-C", rampart.utils.realPath(src)]
+            .concat(names.split(" ")));
+    }
+    return rampart.utils.exec("bash", "-c", "cd '" + src + "' && zip -q -r '" + z + "' " + names);
+}
 try { rampart.utils.rm(TMP, {recursive:true, force:true}); } catch(e){}
 rampart.utils.mkdir(TMP);
 
@@ -539,7 +560,7 @@ t("writeFile - returns undefined", function(){
     return true;
 });
 
-t("writeFile - Uint8Array buffer with mode option", function(){
+tw("writeFile - Uint8Array buffer with mode option", WIN_MODES, function(){
     var p = TMP + "/wf3.bin";
     rampart.utils.writeFile(p, new Uint8Array([1,2,3]), {mode: 0o600});
     var c = rampart.utils.readFile(p);
@@ -637,7 +658,7 @@ t("stat - directory has isDirectory true", function(){
     return true;
 });
 
-t("stat - permissions string format matches mode", function(){
+tw("stat - permissions string format matches mode", WIN_MODES, function(){
     var p = TMP + "/st2.txt";
     rampart.utils.writeFile(p, "x", {mode: 0o644});
     var st = rampart.utils.stat(p);
@@ -667,7 +688,8 @@ t("lstat - on symlink reports the link itself", function(){
     rampart.utils.writeFile(target, "target contents");
     try { rampart.utils.rmFile(link); } catch(e){}
     /* create symlink via shell (no documented utils.symlink in this group) */
-    rampart.utils.shell("ln -s '" + target + "' '" + link + "'");
+    if (NATIVE_WIN) rampart.utils.symlink(target, link);  /* cmd.exe has no ln */
+    else rampart.utils.shell("ln -s '" + target + "' '" + link + "'");
     var lst = rampart.utils.lstat(link);
     t.must(lst, "lstat link ok");
     t.mustEq(lst.isSymbolicLink, true, "isSymbolicLink true for link");
@@ -784,6 +806,13 @@ t("exec - env option sets environment", function(){
 });
 
 t("exec - empty env removes all variables", function(){
+    if (NATIVE_WIN) {
+        /* not an MSYS program: those (sh) set HOME themselves */
+        var w = rampart.utils.exec("C:/Windows/System32/cmd.exe", "/d", "/c",
+            "if defined HOME (echo [%HOME%]) else (echo [])", {env: {}, windowsVerbatimArguments: true});
+        t.mustEq(rampart.utils.trim(w.stdout), "[]", "empty env removes HOME");
+        return true;
+    }
     var ret = rampart.utils.exec("/bin/sh", "-c", "echo [$HOME]", {env: {}});
     t.mustEq(ret.stdout, "[]\n", "empty env removes HOME");
     return true;
@@ -804,6 +833,13 @@ t("exec - changeDirectory / cd option", function(){
      * against the resolved path: on macOS /tmp is a symlink to
      * /private/tmp, and chdir("/tmp") lands the process there. */
     var want = rampart.utils.realPath("/tmp");
+    if (NATIVE_WIN) {
+        /* cmd's cd prints the Windows path (MSYS pwd would print "/tmp") */
+        var pwd = function (o) { return rampart.utils.trim(rampart.utils.exec("C:/Windows/System32/cmd.exe", "/d", "/c", "cd", o).stdout).replace(/\\/g, "/"); };
+        t.mustEq(pwd({changeDirectory: "/tmp"}), want, "changeDirectory works");
+        t.mustEq(pwd({cd: "/tmp"}), want, "cd alias works");
+        return true;
+    }
     var ret = rampart.utils.exec("/bin/pwd", {changeDirectory: "/tmp"});
     t.mustEq(rampart.utils.trim(ret.stdout), want, "changeDirectory works");
     var ret2 = rampart.utils.exec("/bin/pwd", {cd: "/tmp"});
@@ -868,6 +904,28 @@ t("setenv - throws on invalid name (contains '=')", function(){
     return true;
 });
 
+/* ---------- process.env names ignore case on Windows ---------- */
+if (NATIVE_WIN) {
+    t("process.env - names ignore case (Windows)", function(){
+        var e = process.env;
+        var paths = Object.keys(e).filter(function(k){ return k.toUpperCase() == "PATH"; });
+        t.mustEq(paths.length, 1, "one PATH key, spelled as Windows has it");
+        t.mustEq(e.path, e.PATH, "path and PATH are the same variable");
+        t.must("pAtH" in e, "'in' ignores case");
+        e.Rp_Env_Case = "1"; e.RP_ENV_CASE = "2";
+        t.mustEq(Object.keys(e).filter(function(k){ return k.toUpperCase() == "RP_ENV_CASE"; }),
+                 ["Rp_Env_Case"], "a set in another case updates the existing name");
+        t.mustEq(e.rp_env_case, "2", "and the value");
+        delete e.RP_env_CASE;
+        t.must(!("Rp_Env_Case" in e), "delete ignores case");
+        var r = rampart.utils.exec("cmd.exe", "/c", "set",
+                                   {env: {path: "C:\\rp-env-case"}, appendEnv: true});
+        var lines = r.stdout.split(/\r?\n/).filter(function(l){ return /^path=/i.test(l); });
+        t.mustEq(lines, ["path=C:\\rp-env-case"], "appendEnv: the caller's 'path' replaces 'Path'");
+        return true;
+    });
+}
+
 /* ---------- unsetenv ---------- */
 t("unsetenv - removes variable, returns undefined (doc example)", function(){
     rampart.utils.setenv("TEMP_VAR_A2", "x");
@@ -878,7 +936,8 @@ t("unsetenv - removes variable, returns undefined (doc example)", function(){
 });
 
 /* ---------- shell ---------- */
-t("shell - runs bash command, return shape (doc example)", function(){
+/* POSIX shell syntax: on native Windows shell() is cmd.exe unless $SHELL is set */
+(NATIVE_WIN && !process.env.SHELL ? function (n) { t.skip(n, "shell() is cmd.exe here; set $SHELL for a POSIX shell"); } : t)("shell - runs bash command, return shape (doc example)", function(){
     var ret = rampart.utils.shell('echo -n "hello"; echo "hi" 1>&2;');
     t.mustEq(ret.stdout, "hello", "stdout captured");
     t.mustEq(ret.stderr, "hi\n", "stderr captured");
@@ -895,7 +954,7 @@ t("shell - supports exec options (timeout)", function(){
 });
 
 /* ---------- fork ---------- */
-t("fork - parent gets child pid, child gets 0 and exits", function(){
+tw("fork - parent gets child pid, child gets 0 and exits", "no fork() on Windows", function(){
     var pid = rampart.utils.fork();
     if (pid === -1) {
         t.must(false, "fork failed");
@@ -928,7 +987,7 @@ t("newPipe - returns object of functions", function(){
     return true;
 });
 
-t("newPipe - parent->child message via fork + blocking read", function(){
+tw("newPipe - parent->child message via fork + blocking read", "no fork() on Windows", function(){
     var pipe = rampart.utils.newPipe();
     var pid = rampart.utils.fork(pipe);
     if (pid === -1) { t.must(false, "fork failed"); return true; }
@@ -960,7 +1019,55 @@ t("newPipe - parent->child message via fork + blocking read", function(){
 t.skip("daemon", "would detach the test process (double-fork)");
 
 /* ---------- forkpty ---------- */
+if (NATIVE_WIN) {
+    /* A ConPTY (src/compat/win rpc_pty_spawn): drive cmd.exe without the
+       event loop, polling the non-blocking read().  The output is the
+       console's rendering (VT sequences, repaints after a resize), so the
+       checks look for text in it, escapes stripped. */
+    t("forkpty - ConPTY: output, input, resize, exit closes (Windows)", function(){
+        var pty = rampart.utils.forkpty("cmd.exe"), out = "", closed = false;
+        pty.on("close", function () { closed = true; });
+        function strip(s) { return s.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g, ""); }
+        function until(re, ms) {
+            var end = Date.now() + (ms || 10000);
+            while (Date.now() < end) {
+                if (!pty.read) return re === null;          // closed
+                var d = pty.read();
+                if (d && d.length) out += rampart.utils.bufferToString(d);
+                if (re && re.test(strip(out))) return true;
+                rampart.utils.sleep(0.05);
+            }
+            return false;
+        }
+        if (!until(/>\s*$/)) { pty.close && pty.close(); return false; }       // the prompt
+        pty.write("echo fp-%OS%-ok\r");
+        if (!until(/fp-Windows_NT-ok/)) { pty.close(); return false; }
+        pty.resize(100, 30);
+        pty.write("mode con\r");
+        if (!until(/Lines:\s+30[\s\S]*Columns:\s+100/)) { pty.close(); return false; }
+        pty.write("exit\r");
+        return until(null) && closed && !rampart.utils.kill(pty.pid, 0);
+    });
+} else
 t.skip("forkpty", "interactive pseudo-terminal");
+
+t("forkpty - on('data') callback gets the pty as 'this'", function(){
+    /* event-loop driven; bounded so it can't hang the suite */
+    var pty = NATIVE_WIN
+        ? rampart.utils.forkpty("cmd.exe", "/c", "echo fp-this-ok")
+        : rampart.utils.forkpty("/bin/echo", "fp-this-ok");
+    var sawThis = null, out = "";
+    pty.on("data", function () {
+        if (sawThis === null) sawThis = (this === pty);
+        var d = this.read && this.read(true);
+        if (d) out += d;
+    });
+    setTimeout(function(){
+        if (pty.close) pty.close();
+        t.mustEq(sawThis, true, "'this' in the data callback is the pty");
+        t.must(/fp-this-ok/.test(out), "this.read() returned the output");
+    }, 1500);
+});
 
 /* ---------- kill ---------- */
 t("kill - signal 0 checks existence; SIGTERM ends process (doc example)", function(){
@@ -998,7 +1105,8 @@ t("getcwd - returns a string path", function(){
     var cwd = rampart.utils.getcwd();
     t.mustEq(typeof cwd, "string", "returns string");
     t.must(cwd.length > 0, "non-empty path");
-    t.mustEq(cwd.charAt(0), "/", "absolute path");
+    if (NATIVE_WIN) t.must(/^([A-Za-z]:)?\//.test(cwd), "absolute path");
+    else t.mustEq(cwd.charAt(0), "/", "absolute path");
     return true;
 });
 
@@ -1039,7 +1147,7 @@ t("mkdir - creates missing parent dirs", function(){
     rampart.utils.rm(base, {recursive:true, force:true});
 });
 
-t("mkdir - mode as octal number 0755", function(){
+tw("mkdir - mode as octal number 0755", WIN_MODES, function(){
     var d = TMP + "/mk_mode_num";
     try { rampart.utils.rm(d, {recursive:true, force:true}); } catch(e){}
     rampart.utils.mkdir(d, 0755);
@@ -1048,7 +1156,7 @@ t("mkdir - mode as octal number 0755", function(){
     rampart.utils.rmdir(d);
 });
 
-t("mkdir - mode as octal string '700'", function(){
+tw("mkdir - mode as octal string '700'", WIN_MODES, function(){
     var d = TMP + "/mk_mode_str";
     try { rampart.utils.rm(d, {recursive:true, force:true}); } catch(e){}
     rampart.utils.mkdir(d, "700");
@@ -1072,7 +1180,7 @@ t("mkdTemp - returns created unique dir path", function(){
     rampart.utils.rmdir(dir);
 });
 
-t("mkdTemp - created with mode 0700", function(){
+tw("mkdTemp - created with mode 0700", WIN_MODES, function(){
     var dir = rampart.utils.mkdTemp(TMP + "/mtemp700-");
     var st = rampart.utils.stat(dir);
     t.mustEq(st.mode & 0777, 0700, "mode is 0700 owner-only");
@@ -1335,7 +1443,7 @@ t("zipList - describes every entry", function(){
     rampart.utils.mkdir(src + "/lib");
     rampart.utils.fprintf(src + "/README.md", "hello readme\n");
     rampart.utils.fprintf(src + "/lib/x.js", "var x=1;\n");
-    var rc = rampart.utils.exec("bash", "-c", "cd '" + src + "' && zip -q -r '" + z + "' README.md lib");
+    var rc = mkzip(src, z, "README.md lib");
     t.mustEq(rc.exitStatus, 0, "zip command succeeded");
     var e = rampart.utils.zipList(z);
     t.mustEq(rampart.utils.getType(e), "Object", "returns Object");
@@ -1364,7 +1472,7 @@ t("zipList - mtime is a Date when present", function(){
     try { rampart.utils.rm(src, {recursive:true, force:true}); } catch(e){}
     rampart.utils.mkdir(src);
     rampart.utils.fprintf(src + "/a.txt", "data\n");
-    rampart.utils.exec("bash", "-c", "cd '" + src + "' && zip -q '" + z + "' a.txt");
+    mkzip(src, z, "a.txt");
     var e = rampart.utils.zipList(z);
     if (e["a.txt"].hasOwnProperty("mtime"))
         t.mustEq(rampart.utils.getType(e["a.txt"].mtime), "Date", "mtime is a Date");
@@ -1388,7 +1496,7 @@ t("zipGet - returns Buffer of uncompressed contents", function(){
     try { rampart.utils.rm(src, {recursive:true, force:true}); } catch(e){}
     rampart.utils.mkdir(src);
     rampart.utils.fprintf(src + "/README.md", "hello readme contents\n");
-    rampart.utils.exec("bash", "-c", "cd '" + src + "' && zip -q '" + z + "' README.md");
+    mkzip(src, z, "README.md");
     var buf = rampart.utils.zipGet(z, "README.md");
     t.mustEq(rampart.utils.getType(buf), "Buffer", "returns Buffer");
     t.mustEq(rampart.utils.bufferToString(buf), "hello readme contents\n", "decompressed contents match");
@@ -1403,7 +1511,7 @@ t("zipGet - throws on missing entry", function(){
     try { rampart.utils.rm(src, {recursive:true, force:true}); } catch(e){}
     rampart.utils.mkdir(src);
     rampart.utils.fprintf(src + "/only.txt", "x\n");
-    rampart.utils.exec("bash", "-c", "cd '" + src + "' && zip -q '" + z + "' only.txt");
+    mkzip(src, z, "only.txt");
     t.mustThrow(function(){ rampart.utils.zipGet(z, "nope.txt"); }, "missing entry throws");
     rampart.utils.rmFile(z);
     rampart.utils.rm(src, {recursive:true, force:true});
@@ -1417,7 +1525,7 @@ t("zipExtract - extracts all entries, returns count", function(){
     rampart.utils.mkdir(src + "/lib");
     rampart.utils.fprintf(src + "/README.md", "readme\n");
     rampart.utils.fprintf(src + "/lib/x.js", "var x;\n");
-    rampart.utils.exec("bash", "-c", "cd '" + src + "' && zip -q -r '" + z + "' README.md lib");
+    mkzip(src, z, "README.md lib");
     var dest = TMP + "/zedest";
     try { rampart.utils.rm(dest, {recursive:true, force:true}); } catch(e){}
     var n = rampart.utils.zipExtract(z, dest);
@@ -1438,7 +1546,7 @@ t("zipExtract - selective extract with entries array", function(){
     rampart.utils.mkdir(src);
     rampart.utils.fprintf(src + "/a.txt", "AAA\n");
     rampart.utils.fprintf(src + "/b.txt", "BBB\n");
-    rampart.utils.exec("bash", "-c", "cd '" + src + "' && zip -q '" + z + "' a.txt b.txt");
+    mkzip(src, z, "a.txt b.txt");
     var dest = TMP + "/zesdest";
     try { rampart.utils.rm(dest, {recursive:true, force:true}); } catch(e){}
     rampart.utils.zipExtract(z, dest, ["a.txt"]);
@@ -1458,7 +1566,7 @@ t("zipExtract - 'dir/' selector extracts whole tree", function(){
     rampart.utils.fprintf(src + "/templates/t1.html", "<p>1</p>\n");
     rampart.utils.fprintf(src + "/templates/t2.html", "<p>2</p>\n");
     rampart.utils.fprintf(src + "/other.txt", "other\n");
-    rampart.utils.exec("bash", "-c", "cd '" + src + "' && zip -q -r '" + z + "' templates other.txt");
+    mkzip(src, z, "templates other.txt");
     var dest = TMP + "/zetdest";
     try { rampart.utils.rm(dest, {recursive:true, force:true}); } catch(e){}
     rampart.utils.zipExtract(z, dest, ["templates/"]);
@@ -1573,7 +1681,9 @@ t("symlink - object form {src,target}", function(){
 
 /* ===================== readLink ===================== */
 t("readLink - returns verbatim target", function(){
-    var s = TMP + "/rl_src";
+    /* native Windows: "/tmp" is mapped to %TEMP% when the link is made,
+       so give the target as the real path, which is stored verbatim */
+    var s = (NATIVE_WIN ? rampart.utils.realPath(TMP) : TMP) + "/rl_src";
     var d = TMP + "/rl_lnk";
     try { rampart.utils.rmFile(d); } catch(e){}
     rampart.utils.fprintf(s, "x\n");
@@ -1599,7 +1709,7 @@ t("readLink - throws on non-symlink", function(){
 });
 
 /* ===================== chmod ===================== */
-t("chmod - octal number mode", function(){
+tw("chmod - octal number mode", WIN_MODES, function(){
     var f = TMP + "/chm_num";
     rampart.utils.fprintf(f, "x\n");
     var r = rampart.utils.chmod(f, 0640);
@@ -1608,7 +1718,7 @@ t("chmod - octal number mode", function(){
     rampart.utils.rmFile(f);
 });
 
-t("chmod - octal string mode '600'", function(){
+tw("chmod - octal string mode '600'", WIN_MODES, function(){
     var f = TMP + "/chm_str";
     rampart.utils.fprintf(f, "x\n");
     rampart.utils.chmod(f, "600");
@@ -1827,7 +1937,7 @@ t("lchown - negative number leaves side unchanged", function(){
 });
 
 /* ===================== lchmod ===================== */
-t("lchmod - falls through to chmod for non-symlink (Linux)", function(){
+tw("lchmod - falls through to chmod for non-symlink (Linux)", WIN_MODES, function(){
     var f = TMP + "/lchm_plain";
     rampart.utils.fprintf(f, "x\n");
     var r = rampart.utils.lchmod(f, "640");
@@ -1836,7 +1946,7 @@ t("lchmod - falls through to chmod for non-symlink (Linux)", function(){
     rampart.utils.rmFile(f);
 });
 
-t("lchmod - on an actual symlink, per platform", function(){
+tw("lchmod - on an actual symlink, per platform", WIN_MODES, function(){
     var s = TMP + "/lchm_src";
     var l = TMP + "/lchm_lnk";
     try { rampart.utils.rmFile(l); } catch(e){}
@@ -2817,7 +2927,7 @@ t("fh.ftruncate - extends file with zero bytes", function(){
 
 /* ---------- fh.fchmod ---------- */
 
-t("fh.fchmod - changes mode (numeric)", function(){
+tw("fh.fchmod - changes mode (numeric)", WIN_MODES, function(){
     var p = TMP+"/fchmod.txt";
     var h = rampart.utils.fopen(p, "w+");
     h.fchmod(0o600);
@@ -2826,7 +2936,7 @@ t("fh.fchmod - changes mode (numeric)", function(){
     rampart.utils.rmFile(p);
 });
 
-t("fh.fchmod - changes mode (octal string)", function(){
+tw("fh.fchmod - changes mode (octal string)", WIN_MODES, function(){
     var p = TMP+"/fchmod2.txt";
     var h = rampart.utils.fopen(p, "w+");
     h.fchmod("0640");
@@ -2973,7 +3083,7 @@ t("open - O.EXCL fails when file exists", function(){
     rampart.utils.rmFile(p);
 });
 
-t("open - mode as octal string", function(){
+tw("open - mode as octal string", WIN_MODES, function(){
     var O = rampart.utils.O;
     var p = TMP+"/openmode.txt";
     try { rampart.utils.rmFile(p); } catch(e){}
@@ -3123,7 +3233,7 @@ t("ftruncateFd - shrink and extend by fd", function(){
 
 /* ---------- fchmodFd ---------- */
 
-t("fchmodFd - change perms by fd (numeric and octal string)", function(){
+tw("fchmodFd - change perms by fd (numeric and octal string)", WIN_MODES, function(){
     var O = rampart.utils.O;
     var p = TMP+"/fchmodfd.txt";
     var fd = rampart.utils.open(p, O.RDWR|O.CREAT|O.TRUNC, 0o644);

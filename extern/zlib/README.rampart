@@ -1,0 +1,12 @@
+zlib 1.4, vendored for the native Windows build
+==============================================
+
+Source:   https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz
+SHA-256:  02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584
+License:  zlib license (LICENSE here; copied to licenses/zlib-license.txt)
+
+Unmodified.  (contrib/ is kept because zlib's CMakeLists.txt always adds
+it; its add-ons are off by default and are not built.)
+
+Used by cmake/windows/modules.cmake: Linux, macOS and FreeBSD link the
+system zlib instead, so the POSIX builds do not use this copy.

@@ -71,12 +71,24 @@
 #  define PATH_ESC   '\\'                           /* RE escape char */
 #  define PATH_ESC_S "\\"                           /* RE escape char */
 #  define ALLPATTERN "*"
+#  ifdef RP_TEXIS_POSIX_WIN
+/* native Windows, texis built as POSIX code (rampart's
+   cmake/windows/texis/rp_texis_posix.h): PATH lists are ';'-separated, and
+   ':' belongs to drive letters */
+#  define PATH_DIV   ';'
+#  define PATH_DIV_S ";"
+#  define TX_PATH_DIV_REX_CHAR_CLASS    "[;]"   /* bracketed, sans repeat op*/
+#  define TX_PATH_DIV_REX_CHAR_CLASS_LEN        3
+#  define TX_PATH_DIV_REPLACE_EXPR      ";"
+#  define TX_PATH_DIV_REPLACE_EXPR_LEN  1
+#  else
 #  define PATH_DIV   ':'          /* MAW 05-20-91 - separator in PATH */
 #  define PATH_DIV_S ":"          /* MAW 05-20-91 - separator in PATH */
 #  define TX_PATH_DIV_REX_CHAR_CLASS    "[:]"   /* bracketed, sans repeat op*/
 #  define TX_PATH_DIV_REX_CHAR_CLASS_LEN        3
 #  define TX_PATH_DIV_REPLACE_EXPR      ":"
 #  define TX_PATH_DIV_REPLACE_EXPR_LEN  1
+#  endif
 #  ifndef PATH_MAX                           /* MAW 12-04-92 - set it */
 #     ifdef _POSIX_PATH_MAX
 #        define PATH_MAX _POSIX_PATH_MAX

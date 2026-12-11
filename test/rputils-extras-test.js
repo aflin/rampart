@@ -18,7 +18,10 @@
  */
 rampart.globalize(rampart.utils);
 
-var isWindows = /MSYS_NT/.test(rampart.buildPlatform);
+var isWindows = /MSYS_NT|^Windows/.test(rampart.buildPlatform);
+/* the native build (llvm-mingw, not MSYS): files have no POSIX mode bits
+   beyond read-only, and paths start with a drive letter */
+var isNativeWindows = /^Windows/.test(rampart.buildPlatform);
 var _hasShell = !!stat('/bin/bash');
 var _isRoot   = _hasShell ? (trim(shell("whoami").stdout) === "root") : false;
 
@@ -51,6 +54,9 @@ testFeature("writeFile / appendFile", function() {
     return ok;
 });
 
+if (isNativeWindows)
+    testFeature("writeFile - with mode option", "skipping (no POSIX modes on Windows)");
+else
 testFeature("writeFile - with mode option", function() {
     var fp = tmpdir + "/secret.txt";
     writeFile(fp, "shh", {mode: 0o600});
@@ -117,7 +123,8 @@ testFeature("tmpDir", function() {
 
 testFeature("homeDir", function() {
     var h = homeDir();
-    return typeof h === 'string' && h.length > 0 && h[0] === '/';
+    return typeof h === 'string' && h.length > 0 &&
+        (h[0] === '/' || (isNativeWindows && /^[A-Za-z]:\//.test(h)));
 });
 
 testFeature("mkdTemp", function() {
@@ -171,6 +178,9 @@ testFeature("fopen handle - ftruncate", function() {
     return sz === 4;
 });
 
+if (isNativeWindows)
+    testFeature("fopen handle - fchmod", "skipping (no POSIX modes on Windows)");
+else
 testFeature("fopen handle - fchmod", function() {
     var fp = tmpdir + "/fcm.bin";
     var fh = fopen(fp, "w");
@@ -297,6 +307,8 @@ testFeature("ftruncateFd / fchmodFd", function() {
     close(fd);
     var final = stat(fp);
     rmFile(fp);
+    if (isNativeWindows)            /* no POSIX modes; still writable */
+        return final.size === 5 && (final.mode & 0o200) !== 0;
     return final.size === 5 && (final.mode & 0o777) === 0o600;
 });
 
@@ -489,6 +501,9 @@ if (isWindows) {
     else
         testFeature("lchown", "skipping (not root)");
 
+    if (isNativeWindows)
+        testFeature("lchmod - regular file (chmod fallthrough)", "skipping (no POSIX modes on Windows)");
+    else
     testFeature("lchmod - regular file (chmod fallthrough)", function() {
         var fp = tmpdir + "/lcm.txt";
         writeFile(fp, "x", {mode: 0o644});

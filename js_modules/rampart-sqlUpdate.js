@@ -271,9 +271,17 @@ function sweepStaleTemps(db) {
     }
 }
 
+/* Native Windows has no fork()/daemon(): the updater is this script started
+   again as a detached process, with WIN_CHILD_ARG after the database path.
+   Windows cannot retitle a process either (setProcTitle does nothing), so
+   the updater is recognized by that argument in its command line. */
+var NATIVE_WIN = /^Windows/.test(rampart.buildPlatform);
+var WIN_CHILD_ARG = '--updater-child';
+
 /* true if pid is alive AND is an index updater (guards against pid reuse) */
 function isUpdaterPid(pid) {
-    return pid > 0 && rampart.utils.checkProc(/rampart indexUpdater/, pid);
+    return pid > 0 && rampart.utils.checkProc(
+        NATIVE_WIN ? /rampart-sqlUpdate\.js.*--updater-child/ : /rampart indexUpdater/, pid);
 }
 
 /* Atomically claim the updater slot for a database.  POSIX link(2) is
@@ -605,7 +613,21 @@ else {
     }
 
 
-    var fpid = daemon();
+    var fpid;
+    if (!NATIVE_WIN)
+        fpid = daemon();
+    else if (process.argv[3] === WIN_CHILD_ARG)
+        fpid = 0;               /* we are the detached updater */
+    else {
+        /* exec's background option starts a detached process with no
+           console and its stdio on NUL, as the double fork does */
+        try {
+            fpid = exec(process.installPathExec, process.argv[1], db, WIN_CHILD_ARG,
+                        {background: true}).pid;
+        } catch(e) {
+            fpid = -1;
+        }
+    }
 
     if(fpid == -1) { //parent - fork fail, exit with message
         thrmsg('failed to fork new index updater process');

@@ -1062,7 +1062,7 @@ void run_b4loop_funcs()
         exit_to_repl=2;
 }
 
-static void evhandler_repl(int sig, short events, void *flag)
+static void evhandler_repl(evutil_socket_t sig, short events, void *flag)
 {
     if(flag == NULL)
     {
@@ -4262,7 +4262,7 @@ static void sigint_handler(int sig) {
     duk_rp_exit(main_ctx, 0);
 }
 
-static void evhandler(int sig, short events, void *base)
+static void evhandler(evutil_socket_t sig, short events, void *base)
 {
     signal(SIGINT, sigint_handler);
     signal(SIGTERM, sigint_handler);
@@ -4564,7 +4564,11 @@ int main(int argc, char *argv[])
 
     /* do this first */
     rp_thread_preinit();
+#ifdef _WIN32
+    evthread_use_windows_threads();   /* libevent has no pthreads backend on Windows */
+#else
     evthread_use_pthreads();
+#endif
 
     SLIST_INIT(&tohead); //timeout list
 
@@ -4598,6 +4602,11 @@ int main(int argc, char *argv[])
         if (rp_cygwin_to_posixpath(argv0, convpath, sizeof(convpath)))
             strcpy(argv0, convpath);
     }
+#endif
+#ifdef _WIN32
+    /* rampart splits paths on '/'; Windows accepts it too */
+    rpc_slashify(rampart_exec);
+    rpc_slashify(argv0);
 #endif
 
     /* Detect SFX-style appended zip payload before any other startup work. */
@@ -4990,7 +4999,7 @@ int main(int argc, char *argv[])
 
         strcpy(p, argv[scriptarg]);
 
-#ifdef __CYGWIN__
+#if defined(__CYGWIN__) || defined(_WIN32)
         /* When invoked from PowerShell/CMD, argv contains Windows-style
            paths with backslashes.  Normalize to forward slashes so that
            strrchr(p,'/') below can split the directory from the filename. */
@@ -5172,15 +5181,9 @@ int main(int argc, char *argv[])
 
             /* for unknown reasons, setting EVDNS_BASE_INITIALIZE_NAMESERVERS
                above results in dnsbase not exiting when event loop is otherwise empty */
-#ifdef __CYGWIN__
-            /* On Cygwin, /etc/resolv.conf doesn't exist and the _WIN32 path
-               in libevent isn't compiled. Skip resolv_conf_parse and use
-               the Windows DNS API to configure nameservers directly. */
-            if (rp_cygwin_add_dns_servers(dnsbase) != 0)
-                evdns_base_nameserver_ip_add(dnsbase, "1.1.1.1");
-#else
-            evdns_base_resolv_conf_parse(dnsbase, DNS_OPTIONS_ALL, "/etc/resolv.conf");
-#endif
+            /* resolv.conf, or on Windows (Cygwin or native) the system's
+               DNS servers -- see rampart-thread.c */
+            rp_dns_base_add_system_nameservers(dnsbase);
 
             duk_push_global_stash(ctx);
             duk_push_pointer(ctx, dnsbase);
@@ -5342,15 +5345,9 @@ int main(int argc, char *argv[])
 
             /* for unknown reasons, setting EVDNS_BASE_INITIALIZE_NAMESERVERS
                above results in dnsbase not exiting when event loop is otherwise empty */
-#ifdef __CYGWIN__
-            /* On Cygwin, /etc/resolv.conf doesn't exist and the _WIN32 path
-               in libevent isn't compiled. Skip resolv_conf_parse and use
-               the Windows DNS API to configure nameservers directly. */
-            if (rp_cygwin_add_dns_servers(dnsbase) != 0)
-                evdns_base_nameserver_ip_add(dnsbase, "1.1.1.1");
-#else
-            evdns_base_resolv_conf_parse(dnsbase, DNS_OPTIONS_ALL, "/etc/resolv.conf");
-#endif
+            /* resolv.conf, or on Windows (Cygwin or native) the system's
+               DNS servers -- see rampart-thread.c */
+            rp_dns_base_add_system_nameservers(dnsbase);
 
             duk_push_global_stash(ctx);
             duk_push_pointer(ctx, dnsbase);

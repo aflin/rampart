@@ -593,9 +593,10 @@ t("importCsv - column reorder via ordering array", function(){
 
 /* run this script again as another process; returns what it printed */
 function child(args){
-    var cmd = "'" + process.argv[0] + "' '" + process.argv[1] + "' --child";
-    for (var i = 0; i < args.length; i++) cmd += " '" + args[i] + "'";
-    return shell(cmd + " 2>&1").stdout.trim();
+    /* exec, not a shell command line: no shell quoting to depend on */
+    var r = exec.apply(null, [process.argv[0], process.argv[1], "--child"].concat(args));
+    /* stderr first: callers parse the last line of stdout */
+    return ((r.stderr ? r.stderr + "\n" : "") + r.stdout).trim();
 }
 function ids(q, params, col){
     var r = params ? sql.exec(q, params, {maxRows:-1}) : sql.exec(q, {maxRows:-1});
@@ -796,7 +797,11 @@ function rlook(c){
            c.one("select S from r where Id = 0").S;
 }
 
-t("replaced database - open connection follows a directory swapped in (old kept)", function(){
+/* Windows refuses to rename a directory while a file in it is open, which
+   these need (the connection holds its database files) */
+var NATIVE_WIN = /^Windows/.test(rampart.buildPlatform);
+var tswap = NATIVE_WIN ? function (n) { t.skip(n, "Windows cannot rename a directory with open files"); } : t;
+tswap("replaced database - open connection follows a directory swapped in (old kept)", function(){
     var d = tmpdir + "/swapdb";
     mkdb(d, "old", 5); mkdb(d + ".new", "new", 9);
     var c = new Sql.connection(d), before = rlook(c);
@@ -809,7 +814,7 @@ t("replaced database - open connection follows a directory swapped in (old kept)
     return before === "5/old0/old0" && after === "9/new0/new0" && later === "9/new0/new0" && kept;
 });
 
-t("replaced database - a running statement finishes on the old one", function(){
+tswap("replaced database - a running statement finishes on the old one", function(){
     var d = tmpdir + "/swapdb2";
     mkdb(d, "old", 5); mkdb(d + ".new", "new", 9);
     var c = new Sql.connection(d), seen = [], inner = null;

@@ -1,7 +1,12 @@
 //first line
 rampart.globalize(rampart.utils);
 
-var isWindows = /MSYS_NT/.test(rampart.buildPlatform);
+var isWindows = /MSYS_NT|^Windows/.test(rampart.buildPlatform);
+/* native Windows: no pid 1 (the System process is pid 4), and a process
+   name is its exe file name ("sleep.exe") */
+var isNativeWindows = /^Windows/.test(rampart.buildPlatform);
+var initPid = isNativeWindows ? 4 : 1;
+var sleepName = isNativeWindows ? "sleep.exe" : "sleep";
 var _hasShell = !!stat('/bin/bash');
 
 chdir(process.scriptPath);
@@ -341,6 +346,12 @@ testFeature("reference touch",function(){
     return stat1.atime.getSeconds() == stat2.atime.getSeconds() && stat1.mtime.getSeconds() == stat2.mtime.getSeconds();
 });
 
+/* native Windows has no fork(): rampart.utils.fork()/daemon() throw there */
+if (isNativeWindows) {
+    testFeature.skip("fork and pipe", "no fork() on Windows");
+    testFeature.skip("daemon and pipe", "no fork() on Windows");
+} else {
+
 testFeature("fork and pipe", function(){
     var pipe = newPipe();
     var pipe2 = newPipe();
@@ -424,6 +435,8 @@ testFeature("daemon and pipe", function(){
     }
 
 });
+
+} /* !isNativeWindows */
 
 var wai = _hasShell ? trim(shell("whoami").stdout) : "";
 if (wai=="root")
@@ -1195,13 +1208,13 @@ testFeature("checkProc - RegExp tests the command line", function() {
 
 testFeature("checkProc - pid alone, including another user's process", function() {
     return checkProc(null, cpChild) === true &&
-           checkProc({pid: 1}) === true &&
+           checkProc({pid: initPid}) === true &&
            checkProc(null, process.getpid()) === true;
 });
 
 testFeature("checkProc - sameUser", function() {
     var mine = checkProc({name: "sleep", pid: cpChild, sameUser: true});
-    var pid1 = checkProc({pid: 1, sameUser: true});
+    var pid1 = checkProc({pid: initPid, sameUser: true});
     var root = trim(exec("id", "-u").stdout) === "0";
     return mine === true && pid1 === root;
 });
@@ -1210,7 +1223,7 @@ testFeature("checkProc - list by name, without this process", function() {
     var l = checkProc("sleep"), all = checkProc();
     var me = all.some(function(p) { return p.pid === process.getpid(); });
     var hit = l.filter(function(p) { return p.pid === cpChild; })[0];
-    return !me && all.length > 1 && !!hit && hit.name === "sleep" &&
+    return !me && all.length > 1 && !!hit && hit.name === sleepName &&
            /sleep 37/.test(hit.command) && typeof hit.ppid === "number" &&
            typeof hit.uid === "number";
 });

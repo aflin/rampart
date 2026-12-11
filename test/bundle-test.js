@@ -50,7 +50,15 @@ function which_zip() {
     for (var i = 0; i < p.length; i++) if (stat(p[i])) return p[i];
     return '';
 }
+var NATIVE_WIN = /^Windows/.test(rampart.buildPlatform);
 var ZIP = which_zip();
+var ZIP_IS_TAR = false;
+if (!ZIP && NATIVE_WIN) {
+    /* Windows 10 1803+ ships bsdtar, which writes zip archives (-a: format
+       from the .zip extension) */
+    var _tar = (process.env.SystemRoot || 'C:/Windows') + '/System32/tar.exe';
+    if (stat(_tar)) { ZIP = _tar; ZIP_IS_TAR = true; }
+}
 if (!ZIP) {
     fprintf(stderr,
         "bundle-test: 'zip' not in PATH; SKIPPING bundle tests\n");
@@ -59,9 +67,11 @@ if (!ZIP) {
 
 /* ---- stage a temp build tree ------------------------------------- */
 
-var work    = '/tmp/rampart-bundle-test-' + process.getpid();
+var work    = (NATIVE_WIN ? (process.env.TEMP || 'C:/Windows/Temp').replace(/\\/g, '/') : '/tmp') +
+              '/rampart-bundle-test-' + process.getpid();
 var stage   = work + '/staged';
-var bundle  = work + '/myapp-bin';
+/* Windows only runs a program with an .exe name */
+var bundle  = work + (NATIVE_WIN ? '/myapp-bin.exe' : '/myapp-bin');
 var zipfile = work + '/payload.zip';
 
 try { mkdir(work, true); } catch(e) {}
@@ -131,7 +141,11 @@ fprintf(stage + '/admin/run.js', "%s", admin_src);
 
 /* ---- build the bundle: zip the stage tree, cat onto rampart ------ */
 
-var r = exec(ZIP, "-qr", zipfile, ".", { changeDirectory: stage });
+/* tar would store "." entries as "./name": list the top-level names instead */
+var r = ZIP_IS_TAR
+    ? exec(ZIP, "-a", "-cf", zipfile, "entry_script.js", "data.txt", "inc.js", "lib", "admin",
+           { changeDirectory: stage })
+    : exec(ZIP, "-qr", zipfile, ".", { changeDirectory: stage });
 if (r.exitStatus !== 0) {
     fprintf(stderr, "bundle-test: zip failed: %J\n", r);
     cleanup(); process.exit(1);

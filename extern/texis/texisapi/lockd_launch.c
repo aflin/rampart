@@ -1,4 +1,12 @@
 #include "texint.h"
+
+/* The lock server's file name: on native Windows (texis built as POSIX
+   code, cmake/windows/texis/rp_texis_posix.h) it has the .exe suffix. */
+#ifdef RP_TEXIS_POSIX_WIN
+#  define TX_LOCKD_NAME  "texislockd.exe"
+#else
+#  define TX_LOCKD_NAME  "texislockd"
+#endif
 #include <errno.h>
 #include <unistd.h>
 #include <limits.h>
@@ -61,11 +69,11 @@ TXrunlockdaemon(DDIC *ddic)
        discarded a hit in %EXEDIR% */
     for (i = 0; i < n && !thepath; i++) {
       if (!list[i]) continue;  /* %SYSLIBPATH%, not relevant here */
-      thepath = epipathfindmode("texislockd", list[i], 0x8 /* or maybe 0x9 not sure */);
+      thepath = epipathfindmode(TX_LOCKD_NAME, list[i], 0x8 /* or maybe 0x9 not sure */);
     }
   }
 	if(!thepath) {
-		thepath = epipathfindmode("texislockd", getenv("PATH"), 0x8);
+		thepath = epipathfindmode(TX_LOCKD_NAME, getenv("PATH"), 0x8);
 	}
 
 	errno = 0;
@@ -76,7 +84,26 @@ TXrunlockdaemon(DDIC *ddic)
 	}
 	else
 	{
-#ifndef _WIN32
+#if defined(RP_TEXIS_POSIX_WIN)
+		/* native Windows: no fork; start it detached, as the child below
+		   would exec it (rampart's compat layer, rpc_spawn()) */
+		rpc_spawn_opts so = RPC_SPAWN_OPTS_INIT;
+
+		nargs = 0;
+		args[nargs++] = thepath;
+		if (hook_used) {
+			if (hook_idle_secs > 0) {
+				htsnpf(idle_arg, sizeof(idle_arg), "%d", hook_idle_secs);
+				args[nargs++] = "-i";
+				args[nargs++] = idle_arg;
+			}
+			args[nargs++] = "-u";
+		}
+		args[nargs] = CHARPN;
+		so.stdin_fd = so.stdout_fd = so.stderr_fd = RPC_SPAWN_NULL;
+		so.flags = RPC_SPAWN_DETACH;
+		dbMonPid = (PID_T)rpc_spawn(thepath, args, &so);
+#elif !defined(_WIN32)
 		char	cmdArgs[PATH_MAX];
 
 		htsnpf(cmdArgs, sizeof(cmdArgs), "%s", thepath);

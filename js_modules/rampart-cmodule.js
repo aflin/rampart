@@ -181,10 +181,15 @@ function sanitizeToCName(name) {
     return sanitized;
 }
 
+/* native Windows (not MSYS2/Cygwin): built with llvm-mingw against the compat
+   layer (src/compat/win) -- see the iswin branches below */
+var iswin = !!rampart.buildPlatform.match(/^Windows/);
+
 function findRampartHeader(hint){
     var ret=null;
     var candidates = [
         process.installPath + '/include/rampart.h', // where it should be
+        process.installPath + '/../src/include/rampart.h', // a build tree (build-win/../src)
         '../../src/include/rampart.h',              // if we are in the github build/src dir
         '/usr/local/rampart/include/rampart.h',     // where it might be if standard install
         '/usr/local/include/rampart.h'              // where it might be if rampart is in /usr/local/bin
@@ -201,7 +206,7 @@ function findRampartHeader(hint){
             ret = candidates[i];
             // resolve relative paths to absolute so the #include works
             // regardless of where the .c file is written
-            if(ret.charAt(0) !== '/')
+            if(ret.charAt(0) !== '/' && !/^[A-Za-z]:[\/\\]/.test(ret))
                 ret = rampart.utils.getcwd() + '/' + ret;
             break;
         }
@@ -222,7 +227,7 @@ function findCallerDir() {
 
     for (var i = 1; i < lines.length; i++) {
         /* Match "at funcname (/absolute/path:line)" or "at /absolute/path:line" */
-        var match = lines[i].match(/\(?(\/.+?):\d+\)?/);
+        var match = lines[i].match(/\(?((?:[A-Za-z]:)?\/.+?):\d+\)?/);
         if (match) {
             var filepath = match[1];
             /* Skip cmodule itself */
@@ -269,13 +274,16 @@ function findCompiler() {
     /* cc from PATH, resolved to a full path -- the MSYS2 bash selection
      * in wrapCommand() wants the compiler's directory */
     var path = process.env.PATH || "";
-    var dirs = path.split(process.platform === 'windows' ? ';' : ':');
+    var dirs = path.split(iswin ? ';' : ':');
+    var names = iswin ? ['cc.exe', 'clang.exe', 'gcc.exe'] : ['cc'];
     for (var i = 0; i < dirs.length; i++) {
         if (!dirs[i].length) continue;
-        var cand = dirs[i].replace(/\/+$/, '') + '/cc';
-        var st = stat(cand);
-        if (st && !st.isDirectory)
-            return (_compiler = cand);
+        for (var j = 0; j < names.length; j++) {
+            var cand = dirs[i].replace(/\\/g, '/').replace(/\/+$/, '') + '/' + names[j];
+            var st = stat(cand);
+            if (st && !st.isDirectory)
+                return (_compiler = cand);
+        }
     }
     if (rampart.buildCC && stat(rampart.buildCC))
         return (_compiler = rampart.buildCC);
@@ -357,8 +365,21 @@ function makeCModule(name, prog, support, flags, libs, rpHeaderLoc) {
     var eline, allflags;
     var baresoname = sofile.split('/').pop();
 
+    /* native Windows: the module is a DLL that takes rampart's API from
+       rampart.exe (its import library, librampart.dll.a), and the headers
+       are compiled against the compat layer, as rampart itself is */
+    var compatinc = null;
+    if(iswin) {
+        var rpinc = rpheader ? rpheader.replace(/\/[^\/]*$/, '') : '';
+        [rpinc + '/compat', rpinc + '/../compat/win/include'].forEach(function(d){
+            if(!compatinc && stat(d + '/rp_compat.h')) compatinc = d;
+        });
+    }
+
     if(isapple)
         allflags='-Wall -dynamiclib -Wl,-headerpad_max_install_names -undefined dynamic_lookup -install_name '+baresoname;
+    else if(iswin)
+        allflags='-Wall -shared';
     else
         allflags='-Wall -fPIC -shared -Wl,-soname,'+baresoname;
 
@@ -372,6 +393,18 @@ function makeCModule(name, prog, support, flags, libs, rpHeaderLoc) {
 
     var compiler = findCompiler();
     var eline = sprintf("%s -o '%s' %s '%s' %s", compiler, sofile, allflags, cfile, libs);
+    var winargs = null;
+    if(iswin) {
+        /* run as an argument list (no shell); eline is what it amounts to */
+        var libdir = [process.installPathBin, process.installPath + '/lib', process.installPath].filter(function(d){
+            return d && stat(d + '/librampart.dll.a');
+        })[0] || process.installPathBin;
+        winargs = [compiler, '-o', sofile].concat(allflags.split(' '));
+        if(compatinc) winargs.push('-I' + compatinc, '-include', compatinc + '/rp_compat.h');
+        winargs.push(cfile, '-L' + libdir, '-lrampart');
+        if(libs) winargs = winargs.concat(libs.split(/\s+/).filter(function(x){ return x.length; }));
+        eline = winargs.map(function(a){ return /\s/.test(a) ? '"' + a + '"' : a; }).join(' ');
+    }
 
     var barecfile = cfile.split('/').pop();
     var spacelen = 20-barecfile.length;
@@ -422,7 +455,9 @@ function makeCModule(name, prog, support, flags, libs, rpHeaderLoc) {
     var compilerDir = compiler.lastIndexOf('/') > 0 ? compiler.substring(0, compiler.lastIndexOf('/')) : '';
     var msysBash = compilerDir ? compilerDir + '/bash' : '';
     var res;
-    if (msysBash && stat(msysBash))
+    if (winargs)
+        res = exec.apply(null, winargs);
+    else if (msysBash && stat(msysBash))
         res = exec(msysBash, "-l", "-c", "export MSYSTEM=MSYS && " + eline);
     else
         res = exec("sh", "-c", eline);
