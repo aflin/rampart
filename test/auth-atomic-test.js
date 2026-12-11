@@ -136,7 +136,17 @@ function verify(auth, a) {
 function callback(auth, a) {
     var plugin = require(PLUGIN);
     plugin.init(require(serverConf.authModConf), auth);
-    var r = plugin.endpoints["/oauth/test/callback"]({ query: { code: "c", state: a.state }, cookies: {} });
+    /* The token endpoint here answers {}, which the plugin reports on stderr
+       for the one callback that gets that far.  That is expected: send this
+       thread's stderr to a file, to keep it off the terminal. */
+    var keep = global.stderr, r;
+    global.stderr = fopen(workdir + "/plugin-stderr", "a");
+    try {
+        r = plugin.endpoints["/oauth/test/callback"]({ query: { code: "c", state: a.state }, cookies: {} });
+    } finally {
+        fclose(global.stderr);
+        global.stderr = keep;
+    }
     return { status: r.status };
 }
 
@@ -221,6 +231,9 @@ testFeature("an OAuth state is accepted once", function () {
         }
         var hits = readFile(HITS, { returnString: true }).split("\n").filter(Boolean).length;
         mustEq(hits, rounds, "codes exchanged for " + rounds + " states");
+        var said = readFile(workdir + "/plugin-stderr", { returnString: true }).split("\n").filter(Boolean);
+        mustEq(said.length, rounds, "one report per state: " + said.join(" | "));
+        must(said.every(function (s) { return /no access_token or id_token in response/.test(s); }), "reports: " + said.join(" | "));
     } finally {
         kill(pid, 15);
     }

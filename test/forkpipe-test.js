@@ -197,9 +197,13 @@ try { require("rampart-sql"); haveSql = true; } catch (e) {}
 var c = sh("exit 3");
 c.on("close", function (status) { seen.cStatus = status; });
 
-var d = sh("echo x");
-d.on("data", function () { this.read(); throw new Error("expected: thrown by the forkpipe test"); });
-d.on("close", function () { seen.dClosed = true; });
+/* A listener that throws: rampart reports it on stderr and carries on.  Run
+   in a child, so that the report is checked and stays off the terminal. */
+var d = exec(process.argv[0], "-c",
+    'var d = rampart.utils.forkpipe("/bin/sh", {}, "-c", "echo x");' +
+    'd.on("data", function () { this.read(); throw new Error("expected: thrown by the forkpipe test"); });' +
+    'd.on("close", function () { rampart.utils.printf("closed\\n"); });',
+    { timeout: 20000 });
 
 setTimeout(function () {
     testFeature("data, stderr and close events", function () {
@@ -225,7 +229,9 @@ setTimeout(function () {
         mustEq(seen.cStatus, 3, "status");
     });
     testFeature("a listener that throws does not stop the rest", function () {
-        mustEq(seen.dClosed, true, "close still fired");
+        must(d.stderr.indexOf("Error in forkpipe 'data' callback: Error: expected: thrown by the forkpipe test") >= 0,
+             "the error is reported: " + d.stderr);
+        mustEq(d.stdout, "closed\n", "close still fired");
     });
     /* left running: rampart's exit must stop it */
     var left = sh("sleep 600");

@@ -36,16 +36,36 @@ pid = server.start({
 });
 testFeature.waitServer(base + "/ok");
 
+var nativeWin = /^Windows/.test(rampart.buildPlatform);
+
+function find_bash() {
+    var paths = ["/bin/bash", "/usr/local/bin/bash", "/usr/bin/bash"], i;
+    if (nativeWin) return "bash";          /* Git for Windows', from PATH */
+    for (i = 0; i < paths.length; i++)
+        if (stat(paths[i])) return paths[i];
+    return null;
+}
+var bash = find_bash();
+
 /* Open a raw connection, write `send` (may be empty), then read until the
-   server closes it.  Returns {secs, out}; secs is capped by `cap`. */
+   server closes it.  Returns {secs, out}; secs is capped by `cap`.
+
+   The read is bounded by exec()'s own timeout rather than by timeout(1),
+   which macOS does not ship.  "exec cat" replaces bash with cat so that
+   the timeout signal reaches the process reading the socket. */
 function raw(send, cap) {
-    var t = Date.now();
-    var cmd = "timeout " + cap + " bash -c 'exec 3<>/dev/tcp/127.0.0.1/" + port +
-              "; printf \"" + send + "\" >&3; cat <&3'";
-    /* native Windows: shell() is cmd.exe there, whose `timeout' is another
-       program; run the line with (Git for Windows') bash instead */
-    var r = /^Windows/.test(rampart.buildPlatform) ? exec("bash", "-c", cmd) : shell(cmd);
+    var t = Date.now(), r;
+    var line = "exec 3<>/dev/tcp/127.0.0.1/" + port + "; printf \"" + send + "\" >&3; ";
+    if (nativeWin)   /* as before there: bounded by Git for Windows' timeout */
+        r = exec(bash, "-c", "timeout " + cap + " bash -c '" + line + "cat <&3'");
+    else
+        r = exec(bash, "-c", line + "exec cat <&3", {timeout: cap * 1000});
     return {secs: (Date.now() - t) / 1000, out: r.stdout};
+}
+
+/* a test that needs raw(); skipped where there is no bash for /dev/tcp */
+function rawTest(name, fn) {
+    testFeature(name, bash ? fn : "skipping (no bash for /dev/tcp)");
 }
 
 testFeature("handler slower than connectTimeout still replies", function() {
@@ -53,22 +73,22 @@ testFeature("handler slower than connectTimeout still replies", function() {
     return r.status === 200 && r.text === "slow done";
 });
 
-testFeature("idle client with no request is dropped after connectTimeout", function() {
+rawTest("idle client with no request is dropped after connectTimeout", function() {
     var r = raw("", 10);
     return r.secs >= CT - 0.5 && r.secs < CT + 2;
 });
 
-testFeature("client that stops mid-request is dropped after connectTimeout", function() {
+rawTest("client that stops mid-request is dropped after connectTimeout", function() {
     var r = raw("GET /ok HTTP/1.1\\r\\nHost: x\\r\\n", 10);
     return r.out === "" && r.secs >= CT - 0.5 && r.secs < CT + 2;
 });
 
-testFeature("idle keep-alive connection is dropped after connectTimeout", function() {
+rawTest("idle keep-alive connection is dropped after connectTimeout", function() {
     var r = raw("GET /ok HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n", 10);
     return /ok$/.test(r.out) && r.secs >= CT - 0.5 && r.secs < CT + 2;
 });
 
-testFeature("idle keep-alive after a slow handler is dropped after connectTimeout", function() {
+rawTest("idle keep-alive after a slow handler is dropped after connectTimeout", function() {
     var r = raw("GET /slow HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n", 20);
     return /slow done$/.test(r.out) && r.secs >= 5 + CT - 0.5 && r.secs < 5 + CT + 2;
 });

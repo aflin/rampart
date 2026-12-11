@@ -97,12 +97,14 @@ function global_report_result(res){
                 }
             }
             testFeature("thread - multiple threads with sql forks", ret );
+            thread.put("SQLDONE", true);
         } else if(total>nruns) {
             clearInterval(iv);
         }
         if(niv > 100) {
             clearInterval(iv);
             testFeature("thread - multiple threads with sql forks", false);
+            thread.put("SQLDONE", true);
         }
 
     }, 100);
@@ -399,10 +401,13 @@ thr5.exec(function(){
             kill_server(pid);
             pid=false;
         }
+        thread.put("SERVERDONE", true);
     },
     {threadDelay: 500}
 );
 } // end if(!isWindows)
+else
+    thread.put("SERVERDONE", true);
 
 
 // must make locks first or they will not be copied to threads
@@ -473,7 +478,9 @@ lthr2.exec(function(){
 });
 
 var iv=setInterval(function(){
-    if(thread.get("DONE") && thread.get("LMDBDONE")) {
+    /* wait for every part: exiting on the first two alone could end the run
+       before the sql and server tests reported, leaving the server running */
+    if(thread.get("DONE") && thread.get("LMDBDONE") && thread.get("SQLDONE") && thread.get("SERVERDONE")) {
         testFeature("thread - wait for exit while events pending", true);
         clearInterval(iv);
         cleanup();
