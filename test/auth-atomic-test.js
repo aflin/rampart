@@ -45,7 +45,10 @@ var testFeature = new (require('./test-feature.js'))({ prefix: "auth atomic" });
 var must = testFeature.must, mustEq = testFeature.mustEq;
 
 var workdir = process.scriptPath + "/tmp-auth-atomic-" + process.getpid();
+/* the source tree's web_server: beside test/, or two up when this is run from
+   a build directory's src/.  Otherwise the installed one. */
 var apps = process.scriptPath + "/../web_server/apps";
+if (!stat(apps)) apps = process.scriptPath + "/../../web_server/apps";
 if (!stat(apps)) apps = process.installPath + "/web_server/apps";
 
 shell("rm -rf '" + workdir + "'");
