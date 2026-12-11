@@ -98,6 +98,7 @@ testFeature("arguments, args option, env, appendEnv and cd", function () {
     mustEq(p.readLine(5000), "a b|c d|5|", "arguments");
     p = sh("echo \"$FP_A:$HOME\"; pwd", { env: { FP_A: "1" }, cd: "/" });
     if (nativeWin) must(/^1:/.test(p.readLine(5000)), "only the given environment");
+    else mustEq(p.readLine(5000), "1:", "only the given environment");
     /* (the root of the current drive, "/c" to Git for Windows' sh) */
     if (nativeWin) must(/^\/[a-z]?$/i.test(p.readLine(5000)), "cd");
     else mustEq(p.readLine(5000), "/", "cd");

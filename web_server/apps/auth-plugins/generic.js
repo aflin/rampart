@@ -100,7 +100,6 @@ exports.init = function(conf, api) {
         exports.endpoints["/oauth/" + key] = makeStartHandler(key);
         exports.endpoints["/oauth/" + key + "/callback"] = makeCallbackHandler(key);
         count++;
-        fprintf(stderr, "  generic oauth provider: %s (%s)\n", key, pc.pkce ? "with PKCE" : "standard");
     }
 
     return count > 0;
