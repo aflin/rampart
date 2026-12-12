@@ -141,6 +141,14 @@ char *rpc_ansi_path(const char *path)
     return s;
 }
 
+/* The same for a library that takes UTF-16 paths (wchar_t, e.g. ONNX
+   Runtime's ORTCHAR_T): "/tmp" mapped as above.  Newly allocated; NULL with
+   errno on error. */
+wchar_t *rpc_wide_path(const char *path)
+{
+    return path_to_w(path);
+}
+
 /* UTF-16 -> newly allocated UTF-8. */
 static char *w_to_u8(const wchar_t *w)
 {

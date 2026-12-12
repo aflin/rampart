@@ -674,6 +674,8 @@ char *rpc_slashify(char *path);
    the ANSI code page (an MSVC-built DLL): "/tmp" mapped as for open(), the
    UTF-8 converted to the ANSI code page.  malloc()ed; NULL with errno. */
 char *rpc_ansi_path(const char *path);
+/* the same as UTF-16, for a library taking wchar_t paths (ONNX Runtime) */
+wchar_t *rpc_wide_path(const char *path);
 
 /* A PEM file of the trusted root certificates in the Windows certificate
    store (ROOT), for OpenSSL and curl, which want a CA bundle file.  Written

@@ -13,6 +13,15 @@
 #ifndef RP_COMPAT_CXX_H
 #define RP_COMPAT_CXX_H
 
+/* Before the C++ headers below: they reach mingw's <sys/stat.h> and
+   <sys/types.h>, which fix the size of struct stat and off_t on first
+   inclusion.  The compat layer is built with 64-bit file offsets, and
+   rpc_stat() fills that larger struct stat; a 32-bit one here would be
+   overrun (rp_compat.h sets this too, but only C sources see it first). */
+#ifndef _FILE_OFFSET_BITS
+#define _FILE_OFFSET_BITS 64
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
