@@ -134,7 +134,9 @@ static void nodeshim_init_repl(duk_context *ctx);
  * POSIX semantics ported from node's lib/path.js, implemented
  * natively in C (no inline JS) for performance — path methods
  * are on every require/file-open hot path.
- * win32 is currently aliased to posix; real win32 logic later.
+ * path.win32 has node's win32 semantics (the pathw_ functions below).
+ * require("path") is the win32 object on native Windows and the posix
+ * object everywhere else, as in node.
  * ============================================================ */
 
 /* --- node-style TypeError helpers --- */
@@ -254,7 +256,8 @@ static int ns_sb_grow(ns_sb *s, size_t need)
 static int ns_sb_append(ns_sb *s, const char *p, size_t n)
 {
     if (ns_sb_grow(s, s->len + n) != 0) return -1;
-    memcpy(s->buf + s->len, p, n);
+    if (n)                          /* p may be NULL when n is 0 */
+        memcpy(s->buf + s->len, p, n);
     s->len += n;
     return 0;
 }
@@ -1509,18 +1512,20 @@ static duk_ret_t pathw_format(duk_context *ctx)
 }
 
 /* path.win32.toNamespacedPath(path) */
+static duk_ret_t pathw_resolve(duk_context *ctx);
+
 static duk_ret_t pathw_to_namespaced_path(duk_context *ctx)
 {
     if (!duk_is_string(ctx, 0) || duk_get_length(ctx, 0) == 0) {
         duk_dup(ctx, 0);
         return 1;
     }
-    /* call win32.resolve(path) to get an absolute path */
-    duk_push_c_function(ctx, NULL, 0); /* placeholder, will fix when we have resolve */
-    duk_pop(ctx);
-    /* For now, use the path as-is and apply the wrap */
+    /* as node does: resolve first, then wrap what can be wrapped */
+    duk_push_c_function(ctx, pathw_resolve, DUK_VARARGS);
+    duk_dup(ctx, 0);
+    duk_call(ctx, 1);
     duk_size_t rlen;
-    const char *r = duk_get_lstring(ctx, 0, &rlen);
+    const char *r = duk_get_lstring(ctx, -1, &rlen);
     if (rlen <= 2) { duk_dup(ctx, 0); return 1; }
     int c0 = (unsigned char)r[0], c1 = (unsigned char)r[1], c2 = (unsigned char)r[2];
     if (c0 == '\\') {
@@ -1543,7 +1548,7 @@ static duk_ret_t pathw_to_namespaced_path(duk_context *ctx)
         free(out.buf);
         return 1;
     }
-    duk_dup(ctx, 0);
+    /* the resolved path is on top */
     return 1;
 }
 
@@ -2001,9 +2006,9 @@ static duk_ret_t pathw_relative(duk_context *ctx)
 static void nodeshim_init_path(duk_context *ctx)
 {
     /* Build a posix object and a win32 object as siblings, then return
-       posix as the "default" path (since rampart is linux-only). Both
-       have .posix and .win32 properties pointing at the same pair.
-       This matches node's structure on a posix host. */
+       the one for this platform as the "default" path: win32 on native
+       Windows, posix everywhere else.  Both have .posix and .win32
+       properties pointing at the same pair, as in node. */
 
 #define POSIX_FN(name, fn, nargs) do { \
     duk_push_c_function(ctx, fn, nargs); \
@@ -2082,8 +2087,13 @@ static void nodeshim_init_path(duk_context *ctx)
     duk_put_prop_string(ctx, posix_idx, "matchesGlob");
     duk_put_prop_string(ctx, win32_idx, "matchesGlob");
 
+#ifdef _WIN32
+    /* pop posix; leave win32 on stack as the returned object */
+    duk_remove(ctx, posix_idx);
+#else
     /* pop win32; leave posix on stack as the returned object */
     duk_remove(ctx, win32_idx);
+#endif
 }
 
 #if 0  /* obsolete inline-JS path implementation, kept as comment for reference */
@@ -5119,7 +5129,7 @@ static duk_ret_t proc_setgroups(duk_context *ctx)
 static duk_ret_t proc_stdout_write(duk_context *ctx)
 {
     duk_size_t len;
-    const char *s = duk_safe_to_lstring(ctx, 0, &len);
+    const char *s = duk_rp_safe_to_utf8_lstring(ctx, 0, &len);
     if (s && len) fwrite(s, 1, len, stdout);
     fflush(stdout);
     duk_push_true(ctx);
@@ -5129,7 +5139,7 @@ static duk_ret_t proc_stdout_write(duk_context *ctx)
 static duk_ret_t proc_stderr_write(duk_context *ctx)
 {
     duk_size_t len;
-    const char *s = duk_safe_to_lstring(ctx, 0, &len);
+    const char *s = duk_rp_safe_to_utf8_lstring(ctx, 0, &len);
     if (s && len) fwrite(s, 1, len, stderr);
     fflush(stderr);
     duk_push_true(ctx);
@@ -10583,7 +10593,7 @@ static char **_cp_build_strv(duk_context *ctx, duk_idx_t idx)
     if (!v) return NULL;
     for (duk_size_t i = 0; i < n; i++) {
         duk_get_prop_index(ctx, idx, (duk_uarridx_t)i);
-        const char *s = duk_safe_to_string(ctx, -1);
+        const char *s = duk_rp_safe_to_utf8_string(ctx, -1);
         v[i] = s ? strdup(s) : strdup("");
         duk_pop(ctx);
         if (!v[i]) { _cp_free_strv(v); return NULL; }
@@ -10601,7 +10611,7 @@ static duk_ret_t nodeshim_cp_spawn_native(duk_context *ctx)
 
     /* file */
     duk_get_prop_string(ctx, 0, "file");
-    const char *file = duk_require_string(ctx, -1);
+    const char *file = duk_rp_require_utf8_string(ctx, -1);
     char *file_copy = strdup(file);
     duk_pop(ctx);
 
@@ -10617,7 +10627,7 @@ static duk_ret_t nodeshim_cp_spawn_native(duk_context *ctx)
 
     /* cwd */
     duk_get_prop_string(ctx, 0, "cwd");
-    const char *cwd = duk_is_string(ctx, -1) ? duk_get_string(ctx, -1) : NULL;
+    const char *cwd = duk_is_string(ctx, -1) ? duk_rp_utf8_string(ctx, -1) : NULL;
     char *cwd_copy = cwd ? strdup(cwd) : NULL;
     duk_pop(ctx);
 

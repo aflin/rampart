@@ -3,6 +3,8 @@
 
 ## to build with -fsanitize=address
 #   cmake -DRP_SANITIZE=1 ../
+## and/or with -fsanitize=undefined
+#   cmake -DRP_SANITIZE_UB=1 ../
 # Run with ASAN_OPTIONS=detect_leaks=0:detect_odr_violation=0 —
 # rampart intentionally skips some frees at exit, and the dlopen'd
 # modules embed duplicate copies of some src/ globals (e.g.
@@ -21,6 +23,44 @@
 cmake_minimum_required(VERSION 3.13)
 
 project(Rampart VERSION 0.5.0 LANGUAGES C CXX)
+
+# -DRP_SANITIZE=1 (AddressSanitizer) and -DRP_SANITIZE_UB=1
+# (UndefinedBehaviorSanitizer; may be combined) build the ENTIRE in-tree CMake
+# build with the sanitizer, not just src/.  Folding the flags into
+# CMAKE_*_FLAGS here (before any add_subdirectory / include(extern.cmake), and
+# before the Windows build branches off) makes every native target inherit
+# them: src/ and its loadable modules, plus the vendored add_subdirectory deps
+# (faiss, texis, oniguruma, curl, libevent, libevhtp_ws, tidy, cmark, robotstxt,
+# upa).  Linker flags cover executables, shared libs, and the .so modules.
+# Using CMAKE_*_FLAGS (vs add_compile_options) also instruments try_compile
+# feature checks and any sub-build that forwards CMAKE_*_FLAGS, and the vendored
+# `-w` save/restore in extern.cmake preserves these since they're already in
+# CMAKE_C_FLAGS at save time.
+#
+# NOTE: the autotools ExternalProjects (Python, ICU, OpenSSL) run their own
+# configure/make and do NOT inherit these; they build uninstrumented, which is
+# fine — the ASan runtime is linked into the final binary and mixed
+# instrumented/uninstrumented code is supported.  See the header comment for
+# the runtime knobs (ASAN_OPTIONS, PYTHONMALLOC=malloc).  On Windows
+# (llvm-mingw) there is no LeakSanitizer, and libclang_rt.asan_dynamic-*.dll
+# from the toolchain's bin directory must be on PATH at run time.
+set(RP_SAN_LIST "")
+if (RP_SANITIZE)
+    list(APPEND RP_SAN_LIST address)
+endif ()
+if (RP_SANITIZE_UB)
+    list(APPEND RP_SAN_LIST undefined)
+endif ()
+if (RP_SAN_LIST)
+    list(JOIN RP_SAN_LIST "," RP_SAN_ARG)
+    set(RP_ASAN_FLAGS "-fsanitize=${RP_SAN_ARG} -fno-omit-frame-pointer")
+    set(CMAKE_C_FLAGS             "${CMAKE_C_FLAGS} ${RP_ASAN_FLAGS}")
+    set(CMAKE_CXX_FLAGS           "${CMAKE_CXX_FLAGS} ${RP_ASAN_FLAGS}")
+    set(CMAKE_EXE_LINKER_FLAGS    "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=${RP_SAN_ARG}")
+    set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -fsanitize=${RP_SAN_ARG}")
+    set(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -fsanitize=${RP_SAN_ARG}")
+    message("###### Sanitizers (${RP_SAN_ARG}) enabled for the entire in-tree build ######")
+endif ()
 
 # Native Windows (llvm-mingw, no MSYS2/Cygwin) has its own, smaller build.
 if(WIN32 AND NOT CYGWIN)
@@ -136,32 +176,6 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
     endif (MACOS_UNIVERSAL)
 
 endif(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
-
-# -DRP_SANITIZE=1 builds the ENTIRE in-tree CMake build with AddressSanitizer,
-# not just src/.  Folding the flags into CMAKE_*_FLAGS here (before any
-# add_subdirectory / include(extern.cmake)) makes every native target inherit
-# them: src/ and its loadable modules, plus the vendored add_subdirectory deps
-# (faiss, texis, oniguruma, curl, libevent, libevhtp_ws, tidy, cmark, robotstxt,
-# upa).  Linker flags cover executables, shared libs, and the .so modules.
-# Using CMAKE_*_FLAGS (vs add_compile_options) also instruments try_compile
-# feature checks and any sub-build that forwards CMAKE_*_FLAGS, and the vendored
-# `-w` save/restore in extern.cmake preserves these since they're already in
-# CMAKE_C_FLAGS at save time.
-#
-# NOTE: the autotools ExternalProjects (Python, ICU, OpenSSL) run their own
-# configure/make and do NOT inherit these; they build uninstrumented, which is
-# fine — the ASan runtime is linked into the final binary and mixed
-# instrumented/uninstrumented code is supported.  See the header comment for
-# the runtime knobs (ASAN_OPTIONS, PYTHONMALLOC=malloc).
-if (RP_SANITIZE)
-    set(RP_ASAN_FLAGS "-fsanitize=address -fno-omit-frame-pointer")
-    set(CMAKE_C_FLAGS             "${CMAKE_C_FLAGS} ${RP_ASAN_FLAGS}")
-    set(CMAKE_CXX_FLAGS           "${CMAKE_CXX_FLAGS} ${RP_ASAN_FLAGS}")
-    set(CMAKE_EXE_LINKER_FLAGS    "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=address")
-    set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -fsanitize=address")
-    set(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -fsanitize=address")
-    message("###### RP_SANITIZE: AddressSanitizer enabled for the entire in-tree build ######")
-endif (RP_SANITIZE)
 
 message("###### CONFIGURING DEPENDENCIES ######")
 

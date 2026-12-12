@@ -8398,6 +8398,7 @@ struct duk_hthread {
 	duk_activation *callstack_curr; /* current activation (or NULL if none) */
 	duk_size_t callstack_top; /* number of activation records in callstack (0 if none) */
 	duk_size_t callstack_preventcount; /* number of activation records in callstack preventing a yield */
+	duk_size_t rp_hold_n; /* rampart: number of values held by duk_rp_hold() */
 
 	/* Yield/resume book-keeping. */
 	duk_hthread *resumer; /* who resumed us (if any) */
@@ -28569,6 +28570,149 @@ DUK_INTERNAL void duk_hbufobj_validated_write(duk_hthread *thr, duk_hbufobj *h_b
 /* Helper to create a fixed buffer from argument value at index 0.
  * Node.js and allocPlain() compatible.
  */
+/*
+ *  rampart: UTF-8 view of a string, and values held for one native call
+ */
+
+/* duk_rp_hold(ctx, idx): keep the value at idx alive until the native
+ * function that is running now returns, however the value stack changes in
+ * between.  rampart code very often does
+ *
+ *     duk_get_prop_string(ctx, obj, "x"); p = duk_get_string(ctx, -1); duk_pop(ctx);
+ *
+ * and goes on using p, which is fine while the object holds the string.  A
+ * string made by duk_rp_utf8_lstring() has no such owner, so it is held here.
+ *
+ * Held values live in the thread stash as [value, depth, value, depth, ...]
+ * with depth = callstack_top when the value was held; depths never decrease
+ * along the array.  Values are dropped
+ *   - when a call starts: everything held at the depth of the new activation
+ *     or deeper belongs to activations that have ended (duk__rp_hold_trim()
+ *     from duk__handle_call_raw()), and
+ *   - when another value is held: everything deeper than the current call.
+ * With no native function running (C code on an empty call stack) a value is
+ * held until the next call is made from that level.
+ */
+#define DUK__RP_HOLD_KEY "\xff" "rp_hold"
+
+/* drop held values whose depth is >= depth */
+DUK_LOCAL void duk__rp_hold_trim(duk_hthread *thr, duk_size_t depth) {
+	duk_size_t n = thr->rp_hold_n;
+
+	duk_require_stack(thr, 4);
+	duk_push_thread_stash(thr, thr);
+	if (!duk_get_prop_string(thr, -1, DUK__RP_HOLD_KEY)) {
+		thr->rp_hold_n = 0;
+		duk_pop_2(thr);
+		return;
+	}
+	while (n > 0U) {
+		duk_size_t d;
+
+		(void) duk_get_prop_index(thr, -1, (duk_uarridx_t) (2U * n - 1U));
+		d = (duk_size_t) duk_get_uint(thr, -1);
+		duk_pop(thr);
+		if (d < depth) {
+			break;
+		}
+		n--;
+	}
+	if (n != thr->rp_hold_n) {
+		thr->rp_hold_n = n;
+		duk_set_length(thr, -1, 2U * n);
+	}
+	duk_pop_2(thr);
+}
+
+DUK_EXTERNAL void duk_rp_hold(duk_hthread *thr, duk_idx_t idx) {
+	duk_size_t depth = thr->callstack_top;
+	duk_size_t n;
+
+	idx = duk_require_normalize_index(thr, idx);
+	if (thr->rp_hold_n != 0U) {
+		duk__rp_hold_trim(thr, depth + 1U);
+	}
+	n = thr->rp_hold_n;
+	duk_require_stack(thr, 4);
+	duk_push_thread_stash(thr, thr);
+	if (!duk_get_prop_string(thr, -1, DUK__RP_HOLD_KEY)) {
+		duk_pop(thr);
+		duk_push_array(thr);
+		duk_dup_top(thr);
+		duk_put_prop_string(thr, -3, DUK__RP_HOLD_KEY);
+		n = 0;
+	}
+	duk_dup(thr, idx);
+	duk_put_prop_index(thr, -2, (duk_uarridx_t) (2U * n));
+	duk_push_uint(thr, (duk_uint_t) depth);
+	duk_put_prop_index(thr, -2, (duk_uarridx_t) (2U * n + 1U));
+	thr->rp_hold_n = n + 1U;
+	duk_pop_2(thr);
+}
+
+/* The string at idx as UTF-8 (declared and described in rampart.h).  Duktape
+ * holds a character above U+FFFF that was made in JS as two 3-byte
+ * surrogates (CESU-8); here each complete pair becomes the 4-byte UTF-8
+ * form.  When there is such a pair the value at idx is replaced by the
+ * converted string, which is also held (duk_rp_hold) until the running
+ * native function returns.  Lone surrogates and every other byte pass
+ * through.  NULL (length 0) when idx is not a string.
+ */
+#define DUK__RP_CESU8_PAIR(p) \
+	((p)[0] == 0xEDU && ((p)[1] & 0xF0U) == 0xA0U && ((p)[2] & 0xC0U) == 0x80U && \
+	 (p)[3] == 0xEDU && ((p)[4] & 0xF0U) == 0xB0U && ((p)[5] & 0xC0U) == 0x80U)
+
+DUK_EXTERNAL const char *duk_rp_utf8_lstring(duk_hthread *thr, duk_idx_t idx, duk_size_t *lenp) {
+	duk_size_t len = 0;
+	const duk_uint8_t *in = (const duk_uint8_t *) duk_get_lstring(thr, idx, &len);
+	const duk_uint8_t *end, *scan;
+	duk_uint8_t *out, *buf;
+
+	if (in == NULL) {
+		if (lenp != NULL) {
+			*lenp = 0;
+		}
+		return NULL;
+	}
+	end = in + len;
+	scan = len >= 6U ? (const duk_uint8_t *) memchr((const void *) in, 0xED, len - 5U) : NULL;
+	while (scan != NULL && !DUK__RP_CESU8_PAIR(scan)) {
+		scan++;
+		scan = (duk_size_t) (end - scan) >= 6U ? (const duk_uint8_t *) memchr((const void *) scan, 0xED, (duk_size_t) (end - scan) - 5U) : NULL;
+	}
+	if (scan == NULL) {
+		if (lenp != NULL) {
+			*lenp = len;
+		}
+		return (const char *) in;
+	}
+
+	idx = duk_require_normalize_index(thr, idx);
+	duk_require_stack(thr, 2);
+	buf = out = (duk_uint8_t *) duk_push_fixed_buffer(thr, len);
+	duk_memcpy((void *) out, (const void *) in, (duk_size_t) (scan - in));
+	out += scan - in;
+	in = scan;
+	while (in < end) {
+		if ((duk_size_t) (end - in) >= 6U && DUK__RP_CESU8_PAIR(in)) {
+			out[0] = (duk_uint8_t) (0xF0U | ((in[1] + 1U) & 0x1CU) >> 2);
+			out[1] = (duk_uint8_t) (0x80U | ((in[1] + 1U) & 0x03U) << 4 | (in[2] & 0x3CU) >> 2);
+			out[2] = (duk_uint8_t) (0x80U | (in[2] & 0x03U) << 4 | (in[4] & 0x0FU));
+			out[3] = in[5];
+			in += 6;
+			out += 4;
+		} else {
+			*out++ = *in++;
+		}
+	}
+	(void) duk_push_lstring(thr, (const char *) buf, (duk_size_t) (out - buf));
+	duk_replace(thr, idx);
+	duk_pop(thr); /* the work buffer */
+	duk_rp_hold(thr, idx);
+	return duk_get_lstring(thr, idx, lenp);
+}
+#define duk_rp__utf8_lstring duk_rp_utf8_lstring
+
 DUK_LOCAL duk_hbuffer *duk__hbufobj_fixed_from_argvalue(duk_hthread *thr) {
 	duk_int_t len;
 	duk_int_t i;
@@ -28617,6 +28761,7 @@ DUK_LOCAL duk_hbuffer *duk__hbufobj_fixed_from_argvalue(duk_hthread *thr) {
 		/* ignore encoding for now */
 		duk_require_hstring_notsymbol(thr, 0);
 		duk_dup_0(thr);
+		(void) duk_rp__utf8_lstring(thr, -1, NULL); /* rampart: the string's UTF-8 bytes */
 		(void) duk_to_buffer(thr, -1, &buf_size);
 		break;
 	}
@@ -31530,9 +31675,55 @@ DUK_LOCAL void duk__cbor_encode_string_top(duk_cbor_encode_context *enc_ctx) {
 #elif defined(DUK_CBOR_BYTE_STRINGS)
 	duk__cbor_encode_uint32(enc_ctx, (duk_uint32_t) len, 0x40U);
 #else
-	duk__cbor_encode_uint32(enc_ctx,
-	                        (duk_uint32_t) len,
-	                        (DUK_LIKELY(duk_unicode_is_utf8_compatible(str, len) != 0) ? 0x60U : 0x40U));
+	if (DUK_LIKELY(duk_unicode_is_utf8_compatible(str, len) != 0)) {
+		duk__cbor_encode_uint32(enc_ctx, (duk_uint32_t) len, 0x60U);
+	} else {
+		/* rampart: a character above U+FFFF made in JS is held as two
+		 * 3-byte surrogates (CESU-8), which is not UTF-8, so such a
+		 * string used to be written as a BYTE string and came back from
+		 * decode as a buffer.  Write the pairs as 4-byte UTF-8 in a text
+		 * string (behaviour 2 above, pairs only).  Anything still invalid
+		 * after that stays a byte string.
+		 */
+		duk_size_t npairs = 0, i = 0;
+
+		while (i + 6U <= len) {
+			if (DUK__RP_CESU8_PAIR(str + i)) {
+				npairs++;
+				i += 6U;
+			} else {
+				i++;
+			}
+		}
+		if (npairs > 0U) {
+			duk_size_t off = (duk_size_t) (enc_ctx->ptr - enc_ctx->buf);
+			duk_size_t newlen = len - 2U * npairs;
+			const duk_uint8_t *in = str, *end = str + len;
+			duk_uint8_t *q;
+
+			duk__cbor_encode_uint32(enc_ctx, (duk_uint32_t) newlen, 0x60U);
+			duk__cbor_encode_ensure(enc_ctx, newlen);
+			q = enc_ctx->ptr;
+			while (in < end) {
+				if ((duk_size_t) (end - in) >= 6U && DUK__RP_CESU8_PAIR(in)) {
+					q[0] = (duk_uint8_t) (0xF0U | ((in[1] + 1U) & 0x1CU) >> 2);
+					q[1] = (duk_uint8_t) (0x80U | ((in[1] + 1U) & 0x03U) << 4 | (in[2] & 0x3CU) >> 2);
+					q[2] = (duk_uint8_t) (0x80U | (in[2] & 0x03U) << 4 | (in[4] & 0x0FU));
+					q[3] = in[5];
+					in += 6;
+					q += 4;
+				} else {
+					*q++ = *in++;
+				}
+			}
+			if (duk_unicode_is_utf8_compatible(enc_ctx->ptr, newlen) != 0) {
+				enc_ctx->ptr = q;
+				return;
+			}
+			enc_ctx->ptr = enc_ctx->buf + off; /* take it back */
+		}
+		duk__cbor_encode_uint32(enc_ctx, (duk_uint32_t) len, 0x40U);
+	}
 #endif
 	duk__cbor_encode_ensure(enc_ctx, len);
 	p = enc_ctx->ptr;
@@ -35237,7 +35428,7 @@ DUK_INTERNAL duk_double_t duk_bi_date_get_monotonic_time_clock_gettime(void) {
 
 /* The necessary #includes are in place in duk_config.h. */
 
-#if defined(DUK_USE_DATE_NOW_WINDOWS) || defined(DUK_USE_DATE_TZO_WINDOWS)
+#if defined(DUK_USE_DATE_NOW_WINDOWS) || defined(DUK_USE_DATE_NOW_WINDOWS_SUBMS) || defined(DUK_USE_DATE_TZO_WINDOWS)  /* rampart: SUBMS added (its "now" provider is used without the TZO one) */
 /* Shared Windows helpers. */
 DUK_LOCAL void duk__convert_systime_to_ularge(const SYSTEMTIME *st, ULARGE_INTEGER *res) {
 	FILETIME ft;
@@ -41047,8 +41238,24 @@ DUK_LOCAL double duk__cbrt(double x) {
 	 */
 
 #if defined(DUK_CBRT)
-	/* cbrt() matches ES2015 requirements. */
-	return DUK_CBRT(x);
+	/* cbrt() matches ES2015 requirements.
+	 *
+	 * rampart: one Newton step on the library's result.  C libraries differ
+	 * in the last bit (glibc's cbrt(27.0) is 3.0000000000000004, others
+	 * give 3); the step lands on the nearest root, so Math.cbrt() of a
+	 * perfect cube is exact and the same everywhere.
+	 */
+	{
+		double y = DUK_CBRT(x);
+		if (y != 0.0 && y == y && y - y == 0.0) {     /* finite and non-zero */
+			double c = y * y * y;
+			/* (not near the subnormals, where y*y*y is itself imprecise) */
+			if (c - c == 0.0 && (x > 1e-290 || x < -1e-290)) {   /* y*y*y did not overflow */
+				y -= (c - x) / (3.0 * y * y);
+			}
+		}
+		return y;
+	}
 #else
 	duk_small_int_t c = (duk_small_int_t) DUK_FPCLASSIFY(x);
 
@@ -68525,6 +68732,11 @@ DUK_LOCAL duk_int_t duk__handle_call_raw(duk_hthread *thr, duk_idx_t idx_func, d
 
 	DUK_STATS_INC(thr->heap, stats_call_all);
 
+	/* rampart: values held for calls that have ended, see duk_rp_hold() */
+	if (DUK_UNLIKELY(thr->rp_hold_n != 0U)) {
+		duk__rp_hold_trim(thr, thr->callstack_top == 0U ? 0U : thr->callstack_top + 1U);
+	}
+
 	/* If a tail call:
 	 *   - an ECMAScript activation must be on top of the callstack
 	 *   - there cannot be any catch stack entries that would catch
@@ -71667,8 +71879,30 @@ duk_regconst_t duk__ispec_toregconst_raw(duk_compiler_ctx *comp_ctx,
 			return dest;
 		}
 		case DUK_TAG_POINTER: {
+#if defined(DUK_RP_USE_BIGINT)
+			/* rampart: a BigInt literal (DUK_TOK_BIGINT pushes one as a
+			 * plain value).  Load it from the constant pool, as a string
+			 * is.  This case used to be DUK_UNREACHABLE(): optimized builds
+			 * only worked because the compiler happened to fold this path
+			 * into the string case below; UBSan builds stopped here.
+			 */
+			duk_regconst_t dest;
+			duk_regconst_t constidx;
+
+			duk_dup(thr, x->valstack_idx);
+			constidx = duk__getconst(comp_ctx);
+
+			if (flags & DUK__IVAL_FLAG_ALLOW_CONST) {
+				return constidx;
+			}
+
+			dest = (forced_reg >= 0 ? forced_reg : DUK__ALLOCTEMP(comp_ctx));
+			duk__emit_a_bc(comp_ctx, DUK_OP_LDCONST, dest, constidx);
+			return dest;
+#else
 			DUK_UNREACHABLE();
 			break;
+#endif
 		}
 		case DUK_TAG_STRING: {
 			duk_hstring *h;
@@ -71699,8 +71933,31 @@ duk_regconst_t duk__ispec_toregconst_raw(duk_compiler_ctx *comp_ctx,
 			return dest;
 		}
 		case DUK_TAG_OBJECT: {
+#if defined(DUK_RP_USE_BIGINT)
+			/* rampart: a BigInt literal is an object value here (the
+			 * wrapper duk_rp_push_bigint_from_string() pushes for
+			 * DUK_TOK_BIGINT).  Load it from the constant pool, as a
+			 * string is.  This case was DUK_UNREACHABLE(): optimized
+			 * builds only worked because the compiler folded it into the
+			 * string case above; UBSan builds stopped here (f(1n)).
+			 */
+			duk_regconst_t dest;
+			duk_regconst_t constidx;
+
+			duk_dup(thr, x->valstack_idx);
+			constidx = duk__getconst(comp_ctx);
+
+			if (flags & DUK__IVAL_FLAG_ALLOW_CONST) {
+				return constidx;
+			}
+
+			dest = (forced_reg >= 0 ? forced_reg : DUK__ALLOCTEMP(comp_ctx));
+			duk__emit_a_bc(comp_ctx, DUK_OP_LDCONST, dest, constidx);
+			return dest;
+#else
 			DUK_UNREACHABLE();
 			break;
+#endif
 		}
 		case DUK_TAG_BUFFER: {
 			DUK_UNREACHABLE();
@@ -93889,7 +94146,7 @@ DUK_INTERNAL void duk_regexp_match_force_global(duk_hthread *thr) {
     const char *__rp_r = NULL;                                       \
     duk_idx_t __rp_i = (idx);                                        \
     if (duk_is_string((ctx), __rp_i))                                \
-        __rp_r = duk_get_lstring((ctx), __rp_i, (sz));               \
+        __rp_r = duk_rp__utf8_lstring((ctx), __rp_i, (sz));               \
     else if (duk_is_buffer_data((ctx), __rp_i))                      \
         __rp_r = (const char *) duk_get_buffer_data((ctx), __rp_i, (sz));\
     else                                                             \
@@ -105944,7 +106201,8 @@ duk_ret_t duk_rp_buffer_from(duk_context *ctx)
         duk_push_number(ctx, (double)length);
         duk_new(ctx, 1);
         void *to_buf = duk_get_buffer_data(ctx, -1, NULL);
-        memcpy(to_buf, from_buf + offset, length);
+        if (length) /* an empty source may have no data pointer at all */
+            memcpy(to_buf, from_buf + offset, length);
     } else if (duk_is_array(ctx, 0)) {
         duk_size_t arr_len = duk_get_length(ctx, 0);
         duk_size_t i;
@@ -106014,6 +106272,7 @@ static duk_ret_t buf_byte_length(duk_context *ctx)
     const char *s = duk_require_lstring(ctx, 0, &slen);
     buf_encoding_t enc = ENC_UTF8;
     if (duk_is_string(ctx, 1)) enc = parse_encoding(duk_get_string(ctx, 1));
+    if (enc == ENC_UTF8 || enc == ENC_UNKNOWN) s = duk_rp__utf8_lstring(ctx, 0, &slen);
 
     size_t out;
     switch (enc) {
@@ -106169,6 +106428,7 @@ static duk_ret_t buf_write(duk_context *ctx)
         case ENC_UTF8:
         case ENC_UNKNOWN:
         default:
+            s = duk_rp__utf8_lstring(ctx, 0, &slen);
             written = slen < (size_t)length ? slen : (size_t)length;
             memcpy(buf + offset, s, written);
             break;
@@ -106227,7 +106487,7 @@ static unsigned char *resolve_needle(duk_context *ctx, duk_idx_t idx, size_t *ou
     }
     if (duk_is_string(ctx, idx)) {
         duk_size_t sz;
-        const char *p = duk_get_lstring(ctx, idx, &sz);
+        const char *p = duk_rp__utf8_lstring(ctx, idx, &sz);
         buf_encoding_t enc = ENC_UTF8;
         /* In indexOf, the encoding is the 3rd arg (after value, byteOffset).
          * We don't know which arg we are — caller handles that. For now,
@@ -106269,7 +106529,7 @@ static duk_ret_t buf_indexof_impl(duk_context *ctx, int last)
 
     if (duk_is_string(ctx, 0)) {
         duk_size_t slen;
-        const char *s = duk_get_lstring(ctx, 0, &slen);
+        const char *s = (enc == ENC_UTF8 || enc == ENC_UNKNOWN) ? duk_rp__utf8_lstring(ctx, 0, &slen) : duk_get_lstring(ctx, 0, &slen);
         if (enc == ENC_HEX) {
             nlen = hex_decode_len(s, slen);
             needle_alloc = malloc(nlen ? nlen : 1);

@@ -306,7 +306,8 @@ static int rp_tz_read_v2(FILE *file, rp_tz_zone_entry *zone)
     for (i = 0; i < zone->timecnt; i++) {
         int64_t t;
         if (!rp_tz_read_bytes(file, b, 8)) return 0;
-        t = ((int64_t)rp_tz_get32(b) << 32) | (uint32_t)rp_tz_get32(b + 4);
+        /* (shifted as unsigned: a left shift of a negative value is undefined) */
+        t = (int64_t)(((uint64_t)(uint32_t)rp_tz_get32(b) << 32) | (uint32_t)rp_tz_get32(b + 4));
         zone->transitions[i] = t < INT32_MIN ? INT32_MIN : t > INT32_MAX ? INT32_MAX : (int32_t)t;
     }
     if (zone->timecnt && !rp_tz_read_bytes(file, zone->types, (size_t)zone->timecnt)) return 0;
@@ -884,3 +885,262 @@ int main(int argc, char *argv[]) {
 }
 
 #endif
+
+/* Load one zone by name ("America/Los_Angeles") from the zoneinfo directory
+   `path` (NULL: the default one), without scanning the directory as
+   rp_tz_load_timezones() does.  NULL if there is no such zone file.  The
+   caller owns the entry. */
+rp_tz_zone_entry *rp_tz_load_zone(const char *path, const char *name)
+{
+    char p[PATH_MAX];
+    int n;
+
+    if (!name || !*name || name[0] == '/' || name[0] == '\\' || strstr(name, "..") || strchr(name, ':'))
+        return NULL;
+    if (!path)
+#ifdef _WIN32
+        path = rp_tz_default_path();
+#else
+        path = RP_TIMEZONE_PATH;
+#endif
+    n = snprintf(p, sizeof(p), "%s/%s", path, name);
+    if (n < 0 || n >= (int)sizeof(p))
+        return NULL;
+    return (rp_tz_zone_entry *)extract_timezone_info(p, (int)strlen(path) + 1);
+}
+
+#ifdef _WIN32
+/* ---- local time on Windows, from the tz database --------------------------
+   The C runtime knows one daylight-saving rule (today's) and applies it to
+   every year, and it has no zone abbreviations, only Windows' long names
+   ("Pacific Standard Time").  rampart ships the tz database, so its compat
+   layer asks here instead (rpc_set_localtime_provider(), set in main()):
+   the same answers as localtime() on the other platforms, for 1901-2037.
+   Outside that range, or when the zone cannot be found, this declines and
+   the compat layer falls back to what Windows itself knows.
+
+   The zone is $TZ when that names a zone file ("Europe/Paris", "EST5EDT",
+   "UTC"), else the Windows time zone setting mapped to its tz name. */
+
+/* Windows time zone key -> tz database name (CLDR windowsZones, the
+   territory-neutral "001" entry); alt is an older name for the same zone,
+   tried when the first is not in the installed database. */
+static const struct { const char *win, *tz, *alt; } rp_tz_win_zones[] = {
+    { "Dateline Standard Time", "Etc/GMT+12", NULL },
+    { "UTC-11", "Etc/GMT+11", NULL },
+    { "Aleutian Standard Time", "America/Adak", NULL },
+    { "Hawaiian Standard Time", "Pacific/Honolulu", NULL },
+    { "Marquesas Standard Time", "Pacific/Marquesas", NULL },
+    { "Alaskan Standard Time", "America/Anchorage", NULL },
+    { "UTC-09", "Etc/GMT+9", NULL },
+    { "Pacific Standard Time (Mexico)", "America/Tijuana", NULL },
+    { "UTC-08", "Etc/GMT+8", NULL },
+    { "Pacific Standard Time", "America/Los_Angeles", NULL },
+    { "US Mountain Standard Time", "America/Phoenix", NULL },
+    { "Mountain Standard Time (Mexico)", "America/Mazatlan", NULL },
+    { "Mountain Standard Time", "America/Denver", NULL },
+    { "Yukon Standard Time", "America/Whitehorse", NULL },
+    { "Central America Standard Time", "America/Guatemala", NULL },
+    { "Central Standard Time", "America/Chicago", NULL },
+    { "Easter Island Standard Time", "Pacific/Easter", NULL },
+    { "Central Standard Time (Mexico)", "America/Mexico_City", NULL },
+    { "Canada Central Standard Time", "America/Regina", NULL },
+    { "SA Pacific Standard Time", "America/Bogota", NULL },
+    { "Eastern Standard Time (Mexico)", "America/Cancun", NULL },
+    { "Eastern Standard Time", "America/New_York", NULL },
+    { "Haiti Standard Time", "America/Port-au-Prince", NULL },
+    { "Cuba Standard Time", "America/Havana", NULL },
+    { "US Eastern Standard Time", "America/Indiana/Indianapolis", "America/Indianapolis" },
+    { "Turks And Caicos Standard Time", "America/Grand_Turk", NULL },
+    { "Paraguay Standard Time", "America/Asuncion", NULL },
+    { "Atlantic Standard Time", "America/Halifax", NULL },
+    { "Venezuela Standard Time", "America/Caracas", NULL },
+    { "Central Brazilian Standard Time", "America/Cuiaba", NULL },
+    { "SA Western Standard Time", "America/La_Paz", NULL },
+    { "Pacific SA Standard Time", "America/Santiago", NULL },
+    { "Newfoundland Standard Time", "America/St_Johns", NULL },
+    { "Tocantins Standard Time", "America/Araguaina", NULL },
+    { "E. South America Standard Time", "America/Sao_Paulo", NULL },
+    { "SA Eastern Standard Time", "America/Cayenne", NULL },
+    { "Argentina Standard Time", "America/Argentina/Buenos_Aires", "America/Buenos_Aires" },
+    { "Greenland Standard Time", "America/Nuuk", "America/Godthab" },
+    { "Montevideo Standard Time", "America/Montevideo", NULL },
+    { "Magallanes Standard Time", "America/Punta_Arenas", NULL },
+    { "Saint Pierre Standard Time", "America/Miquelon", NULL },
+    { "Bahia Standard Time", "America/Bahia", NULL },
+    { "UTC-02", "Etc/GMT+2", NULL },
+    { "Mid-Atlantic Standard Time", "Etc/GMT+2", NULL },
+    { "Azores Standard Time", "Atlantic/Azores", NULL },
+    { "Cape Verde Standard Time", "Atlantic/Cape_Verde", NULL },
+    { "UTC", "Etc/UTC", "UTC" },
+    { "GMT Standard Time", "Europe/London", NULL },
+    { "Greenwich Standard Time", "Atlantic/Reykjavik", NULL },
+    { "Sao Tome Standard Time", "Africa/Sao_Tome", NULL },
+    { "Morocco Standard Time", "Africa/Casablanca", NULL },
+    { "W. Europe Standard Time", "Europe/Berlin", NULL },
+    { "Central Europe Standard Time", "Europe/Budapest", NULL },
+    { "Romance Standard Time", "Europe/Paris", NULL },
+    { "Central European Standard Time", "Europe/Warsaw", NULL },
+    { "W. Central Africa Standard Time", "Africa/Lagos", NULL },
+    { "Jordan Standard Time", "Asia/Amman", NULL },
+    { "GTB Standard Time", "Europe/Bucharest", NULL },
+    { "Middle East Standard Time", "Asia/Beirut", NULL },
+    { "Egypt Standard Time", "Africa/Cairo", NULL },
+    { "E. Europe Standard Time", "Europe/Chisinau", NULL },
+    { "Syria Standard Time", "Asia/Damascus", NULL },
+    { "West Bank Standard Time", "Asia/Hebron", NULL },
+    { "South Africa Standard Time", "Africa/Johannesburg", NULL },
+    { "FLE Standard Time", "Europe/Kyiv", "Europe/Kiev" },
+    { "Israel Standard Time", "Asia/Jerusalem", NULL },
+    { "South Sudan Standard Time", "Africa/Juba", NULL },
+    { "Kaliningrad Standard Time", "Europe/Kaliningrad", NULL },
+    { "Sudan Standard Time", "Africa/Khartoum", NULL },
+    { "Libya Standard Time", "Africa/Tripoli", NULL },
+    { "Namibia Standard Time", "Africa/Windhoek", NULL },
+    { "Arabic Standard Time", "Asia/Baghdad", NULL },
+    { "Turkey Standard Time", "Europe/Istanbul", NULL },
+    { "Arab Standard Time", "Asia/Riyadh", NULL },
+    { "Belarus Standard Time", "Europe/Minsk", NULL },
+    { "Russian Standard Time", "Europe/Moscow", NULL },
+    { "E. Africa Standard Time", "Africa/Nairobi", NULL },
+    { "Volgograd Standard Time", "Europe/Volgograd", NULL },
+    { "Iran Standard Time", "Asia/Tehran", NULL },
+    { "Arabian Standard Time", "Asia/Dubai", NULL },
+    { "Astrakhan Standard Time", "Europe/Astrakhan", NULL },
+    { "Azerbaijan Standard Time", "Asia/Baku", NULL },
+    { "Russia Time Zone 3", "Europe/Samara", NULL },
+    { "Mauritius Standard Time", "Indian/Mauritius", NULL },
+    { "Saratov Standard Time", "Europe/Saratov", NULL },
+    { "Georgian Standard Time", "Asia/Tbilisi", NULL },
+    { "Caucasus Standard Time", "Asia/Yerevan", NULL },
+    { "Afghanistan Standard Time", "Asia/Kabul", NULL },
+    { "West Asia Standard Time", "Asia/Tashkent", NULL },
+    { "Ekaterinburg Standard Time", "Asia/Yekaterinburg", NULL },
+    { "Pakistan Standard Time", "Asia/Karachi", NULL },
+    { "Qyzylorda Standard Time", "Asia/Qyzylorda", NULL },
+    { "India Standard Time", "Asia/Kolkata", "Asia/Calcutta" },
+    { "Sri Lanka Standard Time", "Asia/Colombo", NULL },
+    { "Nepal Standard Time", "Asia/Kathmandu", "Asia/Katmandu" },
+    { "Central Asia Standard Time", "Asia/Bishkek", "Asia/Almaty" },
+    { "Bangladesh Standard Time", "Asia/Dhaka", NULL },
+    { "Omsk Standard Time", "Asia/Omsk", NULL },
+    { "Myanmar Standard Time", "Asia/Yangon", "Asia/Rangoon" },
+    { "SE Asia Standard Time", "Asia/Bangkok", NULL },
+    { "Altai Standard Time", "Asia/Barnaul", NULL },
+    { "W. Mongolia Standard Time", "Asia/Hovd", NULL },
+    { "North Asia Standard Time", "Asia/Krasnoyarsk", NULL },
+    { "N. Central Asia Standard Time", "Asia/Novosibirsk", NULL },
+    { "Tomsk Standard Time", "Asia/Tomsk", NULL },
+    { "China Standard Time", "Asia/Shanghai", NULL },
+    { "North Asia East Standard Time", "Asia/Irkutsk", NULL },
+    { "Singapore Standard Time", "Asia/Singapore", NULL },
+    { "W. Australia Standard Time", "Australia/Perth", NULL },
+    { "Taipei Standard Time", "Asia/Taipei", NULL },
+    { "Ulaanbaatar Standard Time", "Asia/Ulaanbaatar", NULL },
+    { "Aus Central W. Standard Time", "Australia/Eucla", NULL },
+    { "Transbaikal Standard Time", "Asia/Chita", NULL },
+    { "Tokyo Standard Time", "Asia/Tokyo", NULL },
+    { "North Korea Standard Time", "Asia/Pyongyang", NULL },
+    { "Korea Standard Time", "Asia/Seoul", NULL },
+    { "Yakutsk Standard Time", "Asia/Yakutsk", NULL },
+    { "Cen. Australia Standard Time", "Australia/Adelaide", NULL },
+    { "AUS Central Standard Time", "Australia/Darwin", NULL },
+    { "E. Australia Standard Time", "Australia/Brisbane", NULL },
+    { "AUS Eastern Standard Time", "Australia/Sydney", NULL },
+    { "West Pacific Standard Time", "Pacific/Port_Moresby", NULL },
+    { "Tasmania Standard Time", "Australia/Hobart", NULL },
+    { "Vladivostok Standard Time", "Asia/Vladivostok", NULL },
+    { "Lord Howe Standard Time", "Australia/Lord_Howe", NULL },
+    { "Bougainville Standard Time", "Pacific/Bougainville", NULL },
+    { "Russia Time Zone 10", "Asia/Srednekolymsk", NULL },
+    { "Magadan Standard Time", "Asia/Magadan", NULL },
+    { "Norfolk Standard Time", "Pacific/Norfolk", NULL },
+    { "Sakhalin Standard Time", "Asia/Sakhalin", NULL },
+    { "Central Pacific Standard Time", "Pacific/Guadalcanal", NULL },
+    { "Russia Time Zone 11", "Asia/Kamchatka", NULL },
+    { "New Zealand Standard Time", "Pacific/Auckland", NULL },
+    { "UTC+12", "Etc/GMT-12", NULL },
+    { "Fiji Standard Time", "Pacific/Fiji", NULL },
+    { "Kamchatka Standard Time", "Asia/Kamchatka", NULL },
+    { "Chatham Islands Standard Time", "Pacific/Chatham", NULL },
+    { "UTC+13", "Etc/GMT-13", NULL },
+    { "Tonga Standard Time", "Pacific/Tongatapu", NULL },
+    { "Samoa Standard Time", "Pacific/Apia", NULL },
+    { "Line Islands Standard Time", "Pacific/Kiritimati", NULL },
+};
+
+static rp_tz_zone_entry *rp_tz_win_zone = NULL;     /* NULL: decline */
+static pthread_once_t rp_tz_win_once = PTHREAD_ONCE_INIT;
+
+static void rp_tz_win_init(void)
+{
+    const char *tz = getenv("TZ");
+    DYNAMIC_TIME_ZONE_INFORMATION d;
+    char key[160];
+    size_t i;
+
+    if (tz && *tz == ':') tz++;
+    if (tz && *tz)
+    {
+        /* a zone name, or one of the POSIX-style names the database has
+           ("EST5EDT"); anything else is left to the C runtime's TZ parser */
+        rp_tz_win_zone = rp_tz_load_zone(NULL, tz);
+        return;
+    }
+    if (GetDynamicTimeZoneInformation(&d) == TIME_ZONE_ID_INVALID) return;
+    /* "Adjust for daylight saving time automatically" turned off: Windows
+       then keeps standard time all year, which the database does not model */
+    if (d.DynamicDaylightTimeDisabled) return;
+    if (!WideCharToMultiByte(CP_UTF8, 0, d.TimeZoneKeyName, -1, key, sizeof(key), NULL, NULL)) return;
+    for (i = 0; i < sizeof(rp_tz_win_zones) / sizeof(rp_tz_win_zones[0]); i++)
+    {
+        if (strcmp(rp_tz_win_zones[i].win, key)) continue;
+        rp_tz_win_zone = rp_tz_load_zone(NULL, rp_tz_win_zones[i].tz);
+        if (!rp_tz_win_zone && rp_tz_win_zones[i].alt)
+            rp_tz_win_zone = rp_tz_load_zone(NULL, rp_tz_win_zones[i].alt);
+        return;
+    }
+}
+
+/* The provider: offset from UTC in seconds, daylight flag and abbreviation
+   in effect at t in the local zone.  0 on success, -1 to decline. */
+int rp_tz_win_local(time_t t, long *gmtoff, int *isdst, const char **abbr)
+{
+    rp_tz_zone_entry *z;
+    rp_tz_type *ty;
+    int lo, hi, idx;
+
+    pthread_once(&rp_tz_win_once, rp_tz_win_init);
+    z = rp_tz_win_zone;
+    if (!z || z->typecnt < 1) return -1;
+    if (t > (time_t)INT32_MAX || t < (time_t)INT32_MIN) return -1;
+
+    if (z->timecnt == 0 || t < (time_t)z->transitions[0])
+    {
+        /* before the first transition: the first standard-time type */
+        idx = 0;
+        for (lo = 0; lo < z->typecnt; lo++)
+            if (!z->ttinfo[lo].isdst) { idx = lo; break; }
+    }
+    else
+    {
+        /* (the listed transitions run through 2037; t is within 32 bits,
+           so the last one still applies) */
+        lo = 0;
+        hi = z->timecnt - 1;
+        while (lo < hi)
+        {
+            int mid = (lo + hi + 1) / 2;
+            if ((time_t)z->transitions[mid] <= t) lo = mid; else hi = mid - 1;
+        }
+        idx = z->types[lo];
+        if (idx >= z->typecnt) return -1;
+    }
+    ty = &z->ttinfo[idx];
+    if (ty->abbrind >= z->charcnt) return -1;
+    *gmtoff = (long)ty->gmtoff;
+    *isdst = ty->isdst ? 1 : 0;
+    *abbr = z->abbrs + ty->abbrind;
+    return 0;
+}
+#endif /* _WIN32 */

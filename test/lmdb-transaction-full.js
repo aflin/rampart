@@ -886,15 +886,27 @@ function serverNested() {
     return { text: /transaction open/.test(m) ? "refused" : "allowed " + m };
 }
 
-/* the documented zero-copy pattern: commit from a timer, after the reply */
+/* The documented zero-copy pattern: the transaction is committed from a
+   timer, after the reply.  A timer set in a handler does not always run
+   before the same server thread's next request (two connections that are
+   ready in one pass of the event loop are both served first), and a thread
+   can have one transaction open.  So the handler first ends the one its
+   last request left.  SREF is a global: one per server thread. */
+var SREF;
+
+function serverRefEnd(t) {
+    if (SREF !== t) return;
+    SREF = undefined;
+    try { t.commit(); rampart.thread.put("committed-" + Math.random(), 1); }
+    catch (e) { rampart.thread.put("ref-error", e.message); }
+}
+
 function serverRef() {
     try {
-        var t = new SDB.transaction(SDBI, false);
+        if (SREF) serverRefEnd(SREF);
+        var t = SREF = new SDB.transaction(SDBI, false);
         var ref = t.getRef("blob");
-        setTimeout(function () {
-            try { t.commit(); rampart.thread.put("committed-" + Math.random(), 1); }
-            catch (e) { rampart.thread.put("ref-error", e.message); }
-        }, 0);
+        setTimeout(function () { serverRefEnd(t); }, 0);
         return { bin: ref };
     } catch (e) { return { status: 500, text: e.message }; }
 }
@@ -950,6 +962,9 @@ scenarios["server"] = function (path) {
            [odd(all("/inc", 80), "ok"), SDB.get(SDBI, "never")], [[], undefined]);
     } finally {
         kill(pid, 15);
+        /* wait for the daemon to go: until it has, Windows cannot remove
+           the database files it holds open and the clean-up fails */
+        for (var w = 0; w < 200 && kill(pid, 0); w++) sleep(0.05);
     }
 };
 

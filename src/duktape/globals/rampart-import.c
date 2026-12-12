@@ -233,7 +233,7 @@ DCSV duk_rp_parse_csv(duk_context *ctx, int isfile, int normalize, const char *f
     {
         if (isfile)
         {
-            filename = duk_get_string(ctx, dcsv.str_idx);
+            filename = duk_rp_utf8_string(ctx, dcsv.str_idx);
             csv=openCSV((char*)filename);
         }
         else

@@ -179,7 +179,7 @@ static int passwd_parse_line(const char *line, const char **salt, duk_size_t *sa
 static duk_ret_t passwd_components(duk_context *ctx)
 {
     const char *sa=NULL, *ha=NULL, *mode=NULL,
-               *line = REQUIRE_STRING(ctx, 0, "passwdComponents - parameter must be a String (encoded salt/password line)");
+               *line = REQUIRE_UTF8(ctx, 0, "passwdComponents - parameter must be a String (encoded salt/password line)");
     duk_size_t sz=0, saltlen=0;
 
     int ret = passwd_parse_line(line, &sa, &sz, &ha);
@@ -222,7 +222,7 @@ static duk_ret_t passwd_components(duk_context *ctx)
 
 static duk_ret_t do_passwd(duk_context *ctx)
 {
-    const char *passwd = REQUIRE_STRING(ctx, 0, "crypto.passwd - first argument must be a string (password)");
+    const char *passwd = REQUIRE_UTF8(ctx, 0, "crypto.passwd - first argument must be a string (password)");
     const char *salt = NULL;
     const char *type = "sha512";
     char *salt_malloc=NULL;
@@ -234,7 +234,7 @@ static duk_ret_t do_passwd(duk_context *ctx)
 
     if(!duk_is_undefined(ctx,1) && !duk_is_null(ctx,1))
     {
-        salt = REQUIRE_STRING(ctx, 1, "crypto.passwd - second argument, if defined and not null, must be a string (salt)");
+        salt = REQUIRE_UTF8(ctx, 1, "crypto.passwd - second argument, if defined and not null, must be a string (salt)");
         passed_salt=1;
     }
 
@@ -310,8 +310,8 @@ static duk_ret_t do_passwd(duk_context *ctx)
 static duk_ret_t check_passwd(duk_context *ctx)
 {
     const char *sa=NULL, *ha=NULL,
-               *line = REQUIRE_STRING(ctx, 0, "passwdCheck - first parameter must be a String (encoded salt/password line)"),
-               *passwd = REQUIRE_STRING(ctx, 1, "passwdCheck - first parameter must be a String (password)");
+               *line = REQUIRE_UTF8(ctx, 0, "passwdCheck - first parameter must be a String (encoded salt/password line)"),
+               *passwd = REQUIRE_UTF8(ctx, 1, "passwdCheck - first parameter must be a String (password)");
     char *s=NULL, *freesa=NULL, *hash=NULL;
     duk_size_t sz=0, saltlen=0;
     int mode = crypto_passwd_sha512;
@@ -803,13 +803,13 @@ duk_ret_t duk_rp_pass_to_keyiv(duk_context *ctx)
     REQUIRE_OBJECT(ctx, 0, "passToKeyIv requires an object of options as its argument");
     
     if(duk_get_prop_string(ctx, 0, "password"))
-        pass = REQUIRE_STRING(ctx, -1, "option 'password' must be a string");
+        pass = REQUIRE_UTF8(ctx, -1, "option 'password' must be a string");
     duk_pop(ctx);
 
     if(!pass)
     {
         if(duk_get_prop_string(ctx, 0, "pass"))
-            pass = REQUIRE_STRING(ctx, -1, "option 'password' must be a string");
+            pass = REQUIRE_UTF8(ctx, -1, "option 'password' must be a string");
         duk_pop(ctx);
     }
 
@@ -933,7 +933,7 @@ static duk_ret_t duk_rp_crypt(duk_context *ctx, int decrypt)
         if (duk_get_prop_string(ctx, 0, "aad"))
         {
             if (duk_is_string(ctx, -1))
-                aad = duk_get_lstring(ctx, -1, &aad_len);
+                aad = duk_rp_utf8_lstring(ctx, -1, &aad_len);
             else if (duk_is_buffer_data(ctx, -1))
                 aad = duk_get_buffer_data(ctx, -1, &aad_len);
             else if (!duk_is_null(ctx, -1) && !duk_is_undefined(ctx, -1))
@@ -970,7 +970,7 @@ static duk_ret_t duk_rp_crypt(duk_context *ctx, int decrypt)
 
         if(duk_get_prop_string(ctx, 0, "pass"))
         {
-            const char *pass=duk_require_string(ctx, -1);
+            const char *pass=duk_rp_require_utf8_string(ctx, -1);
 
             if(!salt_p && decrypt)
                 (void)duk_error(ctx, DUK_ERR_ERROR, "decrypt: ciphertext was not encrypted with a password, use key and iv to decrypt");
@@ -1058,7 +1058,7 @@ static duk_ret_t duk_rp_crypt(duk_context *ctx, int decrypt)
     {
         const char *pass;
 
-        pass=REQUIRE_STRING(ctx,0, "first argument must be a password or an object with options");
+        pass=REQUIRE_UTF8(ctx,0, "first argument must be a password or an object with options");
 
         in_buffer = (void *) REQUIRE_STR_OR_BUF(ctx, 1, &in_len, "crypto.en/decrypt - second argument must be data to en/decrypt (string or buffer)");
 
@@ -1236,7 +1236,7 @@ static duk_ret_t duk_md5(duk_context *ctx)
     MD5_CTX md5_ctx;
     duk_size_t sz;
 
-    if(duk_is_string(ctx, 0)) duk_to_buffer(ctx, 0, &sz);
+    if(duk_is_string(ctx, 0)) { (void)duk_rp_utf8_lstring(ctx, 0, NULL); duk_to_buffer(ctx, 0, &sz); }
     in = duk_require_buffer_data(ctx, 0, &in_len);
 
     if (!MD5_Init(&md5_ctx))
@@ -1667,7 +1667,7 @@ static duk_ret_t duk_seed_rand(duk_context *ctx)
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx, 0, "file"))
-            file = REQUIRE_STRING(ctx, -1, "crypto.seed - \"file\" requires a string (filename)");
+            file = REQUIRE_UTF8(ctx, -1, "crypto.seed - \"file\" requires a string (filename)");
         duk_pop(ctx);
     }
 
@@ -1707,14 +1707,14 @@ duk_ret_t duk_rsa_pub_encrypt_bak(duk_context *ctx)
 
     // data to be encrypted
     if(duk_is_string(ctx, 0) )
-        plain = (unsigned char *) duk_get_lstring(ctx, 0, &sz);
+        plain = (unsigned char *) duk_rp_utf8_lstring(ctx, 0, &sz);
     else if (duk_is_buffer_data(ctx, 0) )
         plain = (unsigned char *) duk_get_buffer_data(ctx, 0, &sz);
     else
         RP_THROW(ctx, "crypt.rsa_pub_encrypt - first argument must be a string or buffer (data to encrypt)");
 
     if(duk_is_string(ctx, 1) )
-        pubfile = duk_get_lstring(ctx, 1, &psz);
+        pubfile = duk_rp_utf8_lstring(ctx, 1, &psz);
     else if (duk_is_buffer_data(ctx, 1) )
         pubfile = (const char *) duk_get_buffer_data(ctx, 1, &psz);
     else
@@ -1818,49 +1818,49 @@ duk_ret_t duk_gen_csr(duk_context *ctx)
 
         if(duk_get_prop_string(ctx, obj_idx, "country"))
         {
-            txt=REQUIRE_STRING(ctx, -1, "crypto.gen_csr - 'country' parameter must be a string");
+            txt=REQUIRE_UTF8(ctx, -1, "crypto.gen_csr - 'country' parameter must be a string");
             ret = X509_NAME_add_entry_by_txt(x509_name,"C", MBSTRING_ASC, (const unsigned char*)txt, -1, -1, 0);
         }
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx, obj_idx, "state"))
         {
-            txt=REQUIRE_STRING(ctx, -1, "crypto.gen_csr - 'state' parameter must be a string (state/province)");
+            txt=REQUIRE_UTF8(ctx, -1, "crypto.gen_csr - 'state' parameter must be a string (state/province)");
             ret = X509_NAME_add_entry_by_txt(x509_name,"ST", MBSTRING_ASC, (const unsigned char*)txt, -1, -1, 0);
         }
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx, obj_idx, "city"))
         {
-            txt=REQUIRE_STRING(ctx, -1, "crypto.gen_csr - 'city' parameter must be a string (city/locality)");
+            txt=REQUIRE_UTF8(ctx, -1, "crypto.gen_csr - 'city' parameter must be a string (city/locality)");
             ret = X509_NAME_add_entry_by_txt(x509_name,"L", MBSTRING_ASC, (const unsigned char*)txt, -1, -1, 0);
         }
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx, obj_idx, "organization"))
         {
-            txt=REQUIRE_STRING(ctx, -1, "crypto.gen_csr - 'organization' parameter must be a string (organization)");
+            txt=REQUIRE_UTF8(ctx, -1, "crypto.gen_csr - 'organization' parameter must be a string (organization)");
             ret = X509_NAME_add_entry_by_txt(x509_name,"O", MBSTRING_ASC, (const unsigned char*)txt, -1, -1, 0);
         }
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx, obj_idx, "organizationUnit"))
         {
-            txt=REQUIRE_STRING(ctx, -1, "crypto.gen_csr - 'organizationUnit' parameter must be a string (organization Unit)");
+            txt=REQUIRE_UTF8(ctx, -1, "crypto.gen_csr - 'organizationUnit' parameter must be a string (organization Unit)");
             ret = X509_NAME_add_entry_by_txt(x509_name,"OU", MBSTRING_ASC, (const unsigned char*)txt, -1, -1, 0);
         }
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx, obj_idx, "name"))
         {
-            txt=REQUIRE_STRING(ctx, -1, "crypto.gen_csr - 'name' parameter must be a string (name/domain name/common name)");
+            txt=REQUIRE_UTF8(ctx, -1, "crypto.gen_csr - 'name' parameter must be a string (name/domain name/common name)");
             ret = X509_NAME_add_entry_by_txt(x509_name,"CN", MBSTRING_ASC, (const unsigned char*)txt, -1, -1, 0);
         }
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx, obj_idx, "email"))
         {
-            txt=REQUIRE_STRING(ctx, -1, "crypto.gen_csr - 'email' parameter must be a string (email address)");
+            txt=REQUIRE_UTF8(ctx, -1, "crypto.gen_csr - 'email' parameter must be a string (email address)");
             ret = X509_NAME_add_entry_by_txt(x509_name,"C", MBSTRING_ASC, (const unsigned char*)txt, -1, -1, 0);
         }
         duk_pop(ctx);
@@ -1921,14 +1921,14 @@ duk_ret_t duk_gen_csr(duk_context *ctx)
                 for (; i<l;i++)
                 {
                     duk_get_prop_index(ctx, -1, (duk_uarridx_t)i);
-                    san = REQUIRE_STRING(ctx, -1, "crypto.gen_csr - 'subjectAltName' parameter must be a string or array of strings");
+                    san = REQUIRE_UTF8(ctx, -1, "crypto.gen_csr - 'subjectAltName' parameter must be a string or array of strings");
                     addext(san);
                     duk_pop(ctx);
                 }
             }
             else
             {
-                san = REQUIRE_STRING(ctx, -1, "crypto.gen_csr - 'subjectAltName' parameter must be a string or array of strings");
+                san = REQUIRE_UTF8(ctx, -1, "crypto.gen_csr - 'subjectAltName' parameter must be a string or array of strings");
                 addext(san);
             }
 
@@ -1949,7 +1949,7 @@ duk_ret_t duk_gen_csr(duk_context *ctx)
     }
 
     if(!duk_is_null(ctx, pass_idx) && !duk_is_undefined(ctx, pass_idx))
-        passwd = REQUIRE_STRING(ctx, pass_idx, "crypto.gen_csr - parameter %d must be a string (password)", (int)(pass_idx + 1));
+        passwd = REQUIRE_UTF8(ctx, pass_idx, "crypto.gen_csr - parameter %d must be a string (password)", (int)(pass_idx + 1));
 
     pfile = BIO_new_mem_buf((const void*)privkey, (int)sz);
 
@@ -2070,7 +2070,7 @@ static duk_ret_t duk_gen_cert(duk_context *ctx)
 
     if(duk_is_string(ctx, 0))
     {
-        subj_str = duk_get_string(ctx, 0);
+        subj_str = duk_rp_utf8_string(ctx, 0);
         if(duk_is_object(ctx, 1))
             obj_idx = 1;
     }
@@ -2183,49 +2183,49 @@ static duk_ret_t duk_gen_cert(duk_context *ctx)
     {
         if(duk_get_prop_string(ctx, obj_idx, "country"))
         {
-            txt = REQUIRE_STRING(ctx, -1, "crypto.gen_cert - 'country' must be a String");
+            txt = REQUIRE_UTF8(ctx, -1, "crypto.gen_cert - 'country' must be a String");
             X509_NAME_add_entry_by_txt(subject, "C", MBSTRING_ASC, (const unsigned char*)txt, -1, -1, 0);
         }
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx, obj_idx, "state"))
         {
-            txt = REQUIRE_STRING(ctx, -1, "crypto.gen_cert - 'state' must be a String");
+            txt = REQUIRE_UTF8(ctx, -1, "crypto.gen_cert - 'state' must be a String");
             X509_NAME_add_entry_by_txt(subject, "ST", MBSTRING_ASC, (const unsigned char*)txt, -1, -1, 0);
         }
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx, obj_idx, "city"))
         {
-            txt = REQUIRE_STRING(ctx, -1, "crypto.gen_cert - 'city' must be a String");
+            txt = REQUIRE_UTF8(ctx, -1, "crypto.gen_cert - 'city' must be a String");
             X509_NAME_add_entry_by_txt(subject, "L", MBSTRING_ASC, (const unsigned char*)txt, -1, -1, 0);
         }
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx, obj_idx, "organization"))
         {
-            txt = REQUIRE_STRING(ctx, -1, "crypto.gen_cert - 'organization' must be a String");
+            txt = REQUIRE_UTF8(ctx, -1, "crypto.gen_cert - 'organization' must be a String");
             X509_NAME_add_entry_by_txt(subject, "O", MBSTRING_ASC, (const unsigned char*)txt, -1, -1, 0);
         }
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx, obj_idx, "organizationUnit"))
         {
-            txt = REQUIRE_STRING(ctx, -1, "crypto.gen_cert - 'organizationUnit' must be a String");
+            txt = REQUIRE_UTF8(ctx, -1, "crypto.gen_cert - 'organizationUnit' must be a String");
             X509_NAME_add_entry_by_txt(subject, "OU", MBSTRING_ASC, (const unsigned char*)txt, -1, -1, 0);
         }
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx, obj_idx, "name"))
         {
-            txt = REQUIRE_STRING(ctx, -1, "crypto.gen_cert - 'name' must be a String");
+            txt = REQUIRE_UTF8(ctx, -1, "crypto.gen_cert - 'name' must be a String");
             X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, (const unsigned char*)txt, -1, -1, 0);
         }
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx, obj_idx, "email"))
         {
-            txt = REQUIRE_STRING(ctx, -1, "crypto.gen_cert - 'email' must be a String");
+            txt = REQUIRE_UTF8(ctx, -1, "crypto.gen_cert - 'email' must be a String");
             X509_NAME_add_entry_by_txt(subject, "emailAddress", MBSTRING_ASC, (const unsigned char*)txt, -1, -1, 0);
         }
         duk_pop(ctx);
@@ -2242,7 +2242,7 @@ static duk_ret_t duk_gen_cert(duk_context *ctx)
     {
         const char *bc = "CA:FALSE";
         if(obj_idx > -1 && duk_get_prop_string(ctx, obj_idx, "basicConstraints"))
-            bc = REQUIRE_STRING(ctx, -1, "crypto.gen_cert - 'basicConstraints' must be a String");
+            bc = REQUIRE_UTF8(ctx, -1, "crypto.gen_cert - 'basicConstraints' must be a String");
         if(obj_idx > -1) duk_pop(ctx);
         ext = X509V3_EXT_nconf_nid(NULL, &v3ctx, NID_basic_constraints, bc);
         if(ext)
@@ -2256,7 +2256,7 @@ static duk_ret_t duk_gen_cert(duk_context *ctx)
     {
         const char *ku = "digitalSignature, keyEncipherment";
         if(obj_idx > -1 && duk_get_prop_string(ctx, obj_idx, "keyUsage"))
-            ku = REQUIRE_STRING(ctx, -1, "crypto.gen_cert - 'keyUsage' must be a String");
+            ku = REQUIRE_UTF8(ctx, -1, "crypto.gen_cert - 'keyUsage' must be a String");
         if(obj_idx > -1) duk_pop(ctx);
         ext = X509V3_EXT_nconf_nid(NULL, &v3ctx, NID_key_usage, ku);
         if(ext)
@@ -2292,7 +2292,7 @@ static duk_ret_t duk_gen_cert(duk_context *ctx)
             for(i = 0; i < l; i++)
             {
                 duk_get_prop_index(ctx, -1, (duk_uarridx_t)i);
-                txt = REQUIRE_STRING(ctx, -1, "crypto.gen_cert - 'subjectAltName' entries must be Strings");
+                txt = REQUIRE_UTF8(ctx, -1, "crypto.gen_cert - 'subjectAltName' entries must be Strings");
                 san_len += strlen(san_prefix) + 1 + strlen(txt) + 1; /* "DNS:name," */
                 duk_pop(ctx);
             }
@@ -2304,13 +2304,13 @@ static duk_ret_t duk_gen_cert(duk_context *ctx)
                 strcat(san_str, san_prefix);
                 strcat(san_str, ":");
                 duk_get_prop_index(ctx, -1, (duk_uarridx_t)i);
-                strcat(san_str, duk_get_string(ctx, -1));
+                strcat(san_str, duk_rp_utf8_string(ctx, -1));
                 duk_pop(ctx);
             }
         }
         else
         {
-            txt = REQUIRE_STRING(ctx, -1, "crypto.gen_cert - 'subjectAltName' must be a String or Array of Strings");
+            txt = REQUIRE_UTF8(ctx, -1, "crypto.gen_cert - 'subjectAltName' must be a String or Array of Strings");
             san_len = strlen(san_prefix) + 1 + strlen(txt) + 1;
             san_str = (char *)malloc(san_len);
             sprintf(san_str, "%s:%s", san_prefix, txt);
@@ -2425,7 +2425,7 @@ duk_ret_t duk_cert_info(duk_context *ctx)
     struct tm timev, *tm=&timev;
 
     if(duk_is_string(ctx, 0) )
-        file = duk_get_lstring(ctx, 0, &psz);
+        file = duk_rp_utf8_lstring(ctx, 0, &psz);
     else if (duk_is_buffer_data(ctx, 0) )
         file = (const char *) duk_get_buffer_data(ctx, 0, &psz);
     else
@@ -2660,7 +2660,7 @@ duk_ret_t duk_rsa_import_priv_key(duk_context *ctx)
     int ret=0;
 
     if(duk_is_string(ctx, 0) )
-        privfile = duk_get_lstring(ctx, 0, &psz);
+        privfile = duk_rp_utf8_lstring(ctx, 0, &psz);
     else if (duk_is_buffer_data(ctx, 0) )
         privfile = (const char *) duk_get_buffer_data(ctx, 0, &psz);
     else
@@ -2670,22 +2670,22 @@ duk_ret_t duk_rsa_import_priv_key(duk_context *ctx)
         RP_THROW(ctx, "crypt.rsa_sign - argument must be a string or buffer (pem file content)");
 
     if (duk_is_string(ctx, 1))
-        inpasswd = REQUIRE_STRING(ctx, 1, "rypt.rsa_sign - decrypt password must be a string");
+        inpasswd = REQUIRE_UTF8(ctx, 1, "rypt.rsa_sign - decrypt password must be a string");
     else if(duk_is_object(ctx, 1) )
     {
         if(duk_get_prop_string(ctx, 1, "decryptPassword"))
-            inpasswd = REQUIRE_STRING(ctx, -1, "rypt.rsa_sign - decryptPassword must be a string");
+            inpasswd = REQUIRE_UTF8(ctx, -1, "rypt.rsa_sign - decryptPassword must be a string");
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx, 1, "encryptPassword"))
-            outpasswd = REQUIRE_STRING(ctx, -1, "rypt.rsa_sign - encryptPassword must be a string");
+            outpasswd = REQUIRE_UTF8(ctx, -1, "rypt.rsa_sign - encryptPassword must be a string");
         duk_pop(ctx);
     }
     else if (!duk_is_undefined(ctx, 1) && !duk_is_null(ctx, 1))
         RP_THROW(ctx, "second argument must be an object (with passwords)");
 
     if (!outpasswd && duk_is_string(ctx, 2))
-        outpasswd = REQUIRE_STRING(ctx, 2, "rypt.rsa_sign - decrypt password must be a string");
+        outpasswd = REQUIRE_UTF8(ctx, 2, "rypt.rsa_sign - decrypt password must be a string");
 
     pfile = BIO_new_mem_buf((const void*)privfile, (int)psz);
 
@@ -2783,7 +2783,7 @@ duk_ret_t duk_rsa_gen_key(duk_context *ctx)
         RP_GEN_THROW(ctx, "crypto.rsa_gen_key - first argument must be a number (bits)");
 
     if (duk_is_string(ctx,1))
-        passwd=duk_get_string(ctx, 1);
+        passwd=duk_rp_utf8_string(ctx, 1);
     else if (!duk_is_undefined(ctx, 1) && !duk_is_null(ctx, 1))
         RP_GEN_THROW(ctx, "crypto.rsa_gen_key - second optional argument must be a string (password)");
 
@@ -2898,14 +2898,14 @@ duk_ret_t duk_rsa_sign(duk_context *ctx)
 
     /* data to be encrypted */
     if(duk_is_string(ctx, 0) )
-        msg = (unsigned char *) duk_get_lstring(ctx, 0, &sz);
+        msg = (unsigned char *) duk_rp_utf8_lstring(ctx, 0, &sz);
     else if (duk_is_buffer_data(ctx, 0) )
         msg = (unsigned char *) duk_get_buffer_data(ctx, 0, &sz);
     else
         RP_MD_THROW(ctx, "crypt.rsa_sign - first argument must be a string or buffer (data to encrypt)");
 
     if(duk_is_string(ctx, 1) )
-        privfile = duk_get_lstring(ctx, 1, &psz);
+        privfile = duk_rp_utf8_lstring(ctx, 1, &psz);
     else if (duk_is_buffer_data(ctx, 1) )
         privfile = (const char *) duk_get_buffer_data(ctx, 1, &psz);
     else
@@ -2918,7 +2918,7 @@ duk_ret_t duk_rsa_sign(duk_context *ctx)
      * + password inside).  Backwards-compatible. */
     if (duk_is_string(ctx, 2))
     {
-        passwd = duk_get_string(ctx, 2);
+        passwd = duk_rp_utf8_string(ctx, 2);
     }
     else if (duk_is_object(ctx, 2) && !duk_is_buffer_data(ctx, 2) &&
              !duk_is_array(ctx, 2) && !duk_is_function(ctx, 2))
@@ -2953,7 +2953,7 @@ duk_ret_t duk_rsa_sign(duk_context *ctx)
         duk_pop(ctx);
 
         if (duk_get_prop_string(ctx, 2, "password"))
-            passwd = REQUIRE_STRING(ctx, -1, "rsa_sign: 'password' must be a string");
+            passwd = REQUIRE_UTF8(ctx, -1, "rsa_sign: 'password' must be a string");
         duk_pop(ctx);
     }
     else if (!duk_is_null(ctx, 2) && !duk_is_undefined(ctx, 2))
@@ -3035,14 +3035,14 @@ duk_ret_t duk_rsa_verify(duk_context *ctx)
     const EVP_MD *mgf_md    = NULL;
 
     if(duk_is_string(ctx, 0) )
-        msg = (unsigned char *) duk_get_lstring(ctx, 0, &sz);
+        msg = (unsigned char *) duk_rp_utf8_lstring(ctx, 0, &sz);
     else if (duk_is_buffer_data(ctx, 0) )
         msg = (unsigned char *) duk_get_buffer_data(ctx, 0, &sz);
     else
         RP_MD_THROW(ctx, "crypt.rsa_verify - first argument must be a string or buffer (data to encrypt)");
 
     if(duk_is_string(ctx, 1) )
-        pubfile = duk_get_lstring(ctx, 1, &psz);
+        pubfile = duk_rp_utf8_lstring(ctx, 1, &psz);
     else if (duk_is_buffer_data(ctx, 1) )
         pubfile = (const char *) duk_get_buffer_data(ctx, 1, &psz);
     else
@@ -3052,7 +3052,7 @@ duk_ret_t duk_rsa_verify(duk_context *ctx)
         RP_THROW(ctx, "crypt.rsa_verify - argument must be a string or buffer (pem file content)");
 
     if(duk_is_string(ctx, 2) )
-        sig = (unsigned char *)duk_get_lstring(ctx, 2, &sigsz);
+        sig = (unsigned char *)duk_rp_utf8_lstring(ctx, 2, &sigsz);
     else if (duk_is_buffer_data(ctx, 2) )
         sig = (unsigned char *) duk_get_buffer_data(ctx, 2, &sigsz);
     else
@@ -3155,7 +3155,7 @@ duk_ret_t duk_rsa_components(duk_context *ctx)
     char *hex=NULL;
 
     if(duk_is_string(ctx, 0) )
-        file = duk_get_lstring(ctx, 0, &psz);
+        file = duk_rp_utf8_lstring(ctx, 0, &psz);
     else if (duk_is_buffer_data(ctx, 0) )
         file = (const char *) duk_get_buffer_data(ctx, 0, &psz);
     else
@@ -3165,7 +3165,7 @@ duk_ret_t duk_rsa_components(duk_context *ctx)
         RP_THROW(ctx, "crypt.rsa_components - argument must be a string or buffer (pem file content)");
 
     if(duk_is_string(ctx, 1))
-        passwd = duk_get_string(ctx, 1);
+        passwd = duk_rp_utf8_string(ctx, 1);
     else if (!duk_is_null(ctx, 1) && !duk_is_undefined(ctx, 1) )
         RP_THROW(ctx, "crypt.rsa_components - second optional argument must be a string (password for encrypted private pem)");
 
@@ -3266,14 +3266,14 @@ duk_ret_t duk_rsa_priv_decrypt(duk_context *ctx)
 
     /* data to be encrypted */
     if(duk_is_string(ctx, 0) )
-        enc = (unsigned char *) duk_get_lstring(ctx, 0, &sz);
+        enc = (unsigned char *) duk_rp_utf8_lstring(ctx, 0, &sz);
     else if (duk_is_buffer_data(ctx, 0) )
         enc = (unsigned char *) duk_get_buffer_data(ctx, 0, &sz);
     else
         RP_EVP_THROW(ctx, "crypt.rsa_priv_decrypt - first argument must be a string or buffer (data to encrypt)");
 
     if(duk_is_string(ctx, 1) )
-        privfile = duk_get_lstring(ctx, 1, &psz);
+        privfile = duk_rp_utf8_lstring(ctx, 1, &psz);
     else if (duk_is_buffer_data(ctx, 1) )
         privfile = (const char *) duk_get_buffer_data(ctx, 1, &psz);
     else
@@ -3288,14 +3288,14 @@ duk_ret_t duk_rsa_priv_decrypt(duk_context *ctx)
      * them after the PEM read.  (We re-parse padding below to keep the
      * legacy string-padding branch unchanged.) */
     if (duk_is_string(ctx, 3))
-        passwd = duk_get_string(ctx, 3);
+        passwd = duk_rp_utf8_string(ctx, 3);
     else if (!duk_is_null(ctx, 3) && !duk_is_undefined(ctx, 3))
         RP_EVP_THROW(ctx, "crypt.rsa_priv_decrypt - fourth optional argument must be a string (password)");
     if (!passwd && duk_is_object(ctx, 2) && !duk_is_buffer_data(ctx, 2) &&
         !duk_is_array(ctx, 2) && !duk_is_function(ctx, 2))
     {
         if (duk_get_prop_string(ctx, 2, "password"))
-            passwd = REQUIRE_STRING(ctx, -1, "rsa_priv_decrypt: 'password' must be a string");
+            passwd = REQUIRE_UTF8(ctx, -1, "rsa_priv_decrypt: 'password' must be a string");
         duk_pop(ctx);
     }
 
@@ -3362,7 +3362,7 @@ duk_ret_t duk_rsa_priv_decrypt(duk_context *ctx)
         if (duk_get_prop_string(ctx, 2, "label"))
         {
             if (duk_is_string(ctx, -1))
-                oaep_label = duk_get_lstring(ctx, -1, &oaep_label_len);
+                oaep_label = duk_rp_utf8_lstring(ctx, -1, &oaep_label_len);
             else if (duk_is_buffer_data(ctx, -1))
                 oaep_label = duk_get_buffer_data(ctx, -1, &oaep_label_len);
             else if (!duk_is_null(ctx, -1) && !duk_is_undefined(ctx, -1))
@@ -3447,14 +3447,14 @@ duk_ret_t duk_rsa_pub_encrypt(duk_context *ctx)
 
     /* data to be encrypted */
     if(duk_is_string(ctx, 0) )
-        plain = (unsigned char *) duk_get_lstring(ctx, 0, &sz);
+        plain = (unsigned char *) duk_rp_utf8_lstring(ctx, 0, &sz);
     else if (duk_is_buffer_data(ctx, 0) )
         plain = (unsigned char *) duk_get_buffer_data(ctx, 0, &sz);
     else
         RP_EVP_THROW(ctx, "crypt.rsa_pub_encrypt - first argument must be a string or buffer (data to encrypt)");
 
     if(duk_is_string(ctx, 1) )
-        pubfile = duk_get_lstring(ctx, 1, &psz);
+        pubfile = duk_rp_utf8_lstring(ctx, 1, &psz);
     else if (duk_is_buffer_data(ctx, 1) )
         pubfile = (const char *) duk_get_buffer_data(ctx, 1, &psz);
     else
@@ -3539,7 +3539,7 @@ duk_ret_t duk_rsa_pub_encrypt(duk_context *ctx)
         if (duk_get_prop_string(ctx, 2, "label"))
         {
             if (duk_is_string(ctx, -1))
-                oaep_label = duk_get_lstring(ctx, -1, &oaep_label_len);
+                oaep_label = duk_rp_utf8_lstring(ctx, -1, &oaep_label_len);
             else if (duk_is_buffer_data(ctx, -1))
                 oaep_label = duk_get_buffer_data(ctx, -1, &oaep_label_len);
             else if (!duk_is_null(ctx, -1) && !duk_is_undefined(ctx, -1))
@@ -3902,7 +3902,7 @@ duk_ret_t _bigint(duk_context *ctx)
     if(duk_is_string(ctx, 0))
     {
         duk_trim(ctx, 0);
-        (void)new_bn(ctx, duk_get_string(ctx, 0),1);
+        (void)new_bn(ctx, duk_rp_utf8_string(ctx, 0),1);
     }
     else
         goto bnerr;
@@ -4116,7 +4116,7 @@ static int bigint_coerce(duk_context *ctx, duk_idx_t idx)
     if(duk_is_string(ctx, idx))
     {
         duk_trim(ctx, idx);
-        new_bn(ctx, duk_get_string(ctx, idx), 1);
+        new_bn(ctx, duk_rp_utf8_string(ctx, idx), 1);
         duk_replace(ctx, idx);
         return 1;
     }
@@ -5058,11 +5058,11 @@ static duk_ret_t duk_timing_safe_equal(duk_context *ctx)
     duk_size_t alen, blen;
     const void *a = NULL, *b = NULL;
 
-    if (duk_is_string(ctx, 0))      a = duk_get_lstring(ctx, 0, &alen);
+    if (duk_is_string(ctx, 0))      a = duk_rp_utf8_lstring(ctx, 0, &alen);
     else if (duk_is_buffer_data(ctx, 0)) a = duk_get_buffer_data(ctx, 0, &alen);
     else RP_THROW(ctx, "crypto.timingSafeEqual - arg 1 must be a string or buffer");
 
-    if (duk_is_string(ctx, 1))      b = duk_get_lstring(ctx, 1, &blen);
+    if (duk_is_string(ctx, 1))      b = duk_rp_utf8_lstring(ctx, 1, &blen);
     else if (duk_is_buffer_data(ctx, 1)) b = duk_get_buffer_data(ctx, 1, &blen);
     else RP_THROW(ctx, "crypto.timingSafeEqual - arg 2 must be a string or buffer");
 
@@ -5096,7 +5096,7 @@ static duk_ret_t duk_pbkdf2(duk_context *ctx)
     if (!duk_get_prop_string(ctx, 0, "pass"))
         RP_THROW(ctx, "crypto.pbkdf2: option 'pass' is required (string or buffer)");
     if (duk_is_string(ctx, -1))
-        pass = duk_get_lstring(ctx, -1, &passlen);
+        pass = duk_rp_utf8_lstring(ctx, -1, &passlen);
     else if (duk_is_buffer_data(ctx, -1))
         pass = (const char *)duk_get_buffer_data(ctx, -1, &passlen);
     else
@@ -5106,7 +5106,7 @@ static duk_ret_t duk_pbkdf2(duk_context *ctx)
     if (!duk_get_prop_string(ctx, 0, "salt"))
         RP_THROW(ctx, "crypto.pbkdf2: option 'salt' is required (string or buffer)");
     if (duk_is_string(ctx, -1))
-        salt = duk_get_lstring(ctx, -1, &saltlen);
+        salt = duk_rp_utf8_lstring(ctx, -1, &saltlen);
     else if (duk_is_buffer_data(ctx, -1))
         salt = duk_get_buffer_data(ctx, -1, &saltlen);
     else
@@ -5166,7 +5166,7 @@ static duk_ret_t duk_hkdf(duk_context *ctx)
     if (!duk_get_prop_string(ctx, 0, "ikm"))
         RP_THROW(ctx, "crypto.hkdf: option 'ikm' is required (input keying material, buffer/string)");
     if (duk_is_string(ctx, -1))
-        ikm = duk_get_lstring(ctx, -1, &ikmlen);
+        ikm = duk_rp_utf8_lstring(ctx, -1, &ikmlen);
     else if (duk_is_buffer_data(ctx, -1))
         ikm = duk_get_buffer_data(ctx, -1, &ikmlen);
     else
@@ -5176,7 +5176,7 @@ static duk_ret_t duk_hkdf(duk_context *ctx)
     if (duk_get_prop_string(ctx, 0, "salt"))
     {
         if (duk_is_string(ctx, -1))
-            salt = duk_get_lstring(ctx, -1, &saltlen);
+            salt = duk_rp_utf8_lstring(ctx, -1, &saltlen);
         else if (duk_is_buffer_data(ctx, -1))
             salt = duk_get_buffer_data(ctx, -1, &saltlen);
         else if (!duk_is_null(ctx, -1) && !duk_is_undefined(ctx, -1))
@@ -5187,7 +5187,7 @@ static duk_ret_t duk_hkdf(duk_context *ctx)
     if (duk_get_prop_string(ctx, 0, "info"))
     {
         if (duk_is_string(ctx, -1))
-            info = duk_get_lstring(ctx, -1, &infolen);
+            info = duk_rp_utf8_lstring(ctx, -1, &infolen);
         else if (duk_is_buffer_data(ctx, -1))
             info = duk_get_buffer_data(ctx, -1, &infolen);
         else if (!duk_is_null(ctx, -1) && !duk_is_undefined(ctx, -1))
@@ -5292,7 +5292,7 @@ static duk_ret_t duk_kmac(duk_context *ctx)
         duk_pop(ctx);
         if (duk_get_prop_string(ctx, opt_idx, "customization"))
         {
-            if (duk_is_string(ctx, -1))      custom = duk_get_lstring(ctx, -1, &customlen);
+            if (duk_is_string(ctx, -1))      custom = duk_rp_utf8_lstring(ctx, -1, &customlen);
             else if (duk_is_buffer_data(ctx, -1)) custom = duk_get_buffer_data(ctx, -1, &customlen);
             else if (!duk_is_null(ctx, -1) && !duk_is_undefined(ctx, -1))
                 RP_THROW(ctx, "kmac: 'customization' must be a string or buffer");
@@ -5383,7 +5383,7 @@ static duk_ret_t rc_cshake(duk_context *ctx, int bits)
         duk_pop(ctx);
         if (duk_get_prop_string(ctx, opt_idx, "customization"))
         {
-            if (duk_is_string(ctx, -1))      custom = duk_get_lstring(ctx, -1, &customlen);
+            if (duk_is_string(ctx, -1))      custom = duk_rp_utf8_lstring(ctx, -1, &customlen);
             else if (duk_is_buffer_data(ctx, -1)) custom = duk_get_buffer_data(ctx, -1, &customlen);
             else if (!duk_is_null(ctx, -1) && !duk_is_undefined(ctx, -1))
                 RP_THROW(ctx, "cshake: 'customization' must be a string or buffer");
@@ -5391,7 +5391,7 @@ static duk_ret_t rc_cshake(duk_context *ctx, int bits)
         duk_pop(ctx);
         if (duk_get_prop_string(ctx, opt_idx, "functionName"))
         {
-            if (duk_is_string(ctx, -1))      fname = duk_get_lstring(ctx, -1, &fnamelen);
+            if (duk_is_string(ctx, -1))      fname = duk_rp_utf8_lstring(ctx, -1, &fnamelen);
             else if (duk_is_buffer_data(ctx, -1)) fname = duk_get_buffer_data(ctx, -1, &fnamelen);
             else if (!duk_is_null(ctx, -1) && !duk_is_undefined(ctx, -1))
                 RP_THROW(ctx, "cshake: 'functionName' must be a string or buffer");
@@ -5489,7 +5489,7 @@ static int rc_get_opt_bytes(duk_context *ctx, duk_idx_t obj_idx,
     int have = 0;
     if (duk_get_prop_string(ctx, obj_idx, propname))
     {
-        if (duk_is_string(ctx, -1))      { *out = duk_get_lstring(ctx, -1, out_len); have = 1; }
+        if (duk_is_string(ctx, -1))      { *out = duk_rp_utf8_lstring(ctx, -1, out_len); have = 1; }
         else if (duk_is_buffer_data(ctx, -1)) { *out = duk_get_buffer_data(ctx, -1, out_len); have = 1; }
         else if (!duk_is_null(ctx, -1) && !duk_is_undefined(ctx, -1))
             RP_THROW(ctx, "option '%s' must be a string or buffer", propname);
@@ -5708,7 +5708,7 @@ static int rc_get_key_any(duk_context *ctx, duk_idx_t pos_idx,
 {
     if (duk_is_string(ctx, pos_idx))
     {
-        *out = duk_get_lstring(ctx, pos_idx, out_len);
+        *out = duk_rp_utf8_lstring(ctx, pos_idx, out_len);
         return 1;
     }
     if (duk_is_buffer_data(ctx, pos_idx))
@@ -5744,7 +5744,7 @@ static duk_ret_t duk_ec_gen_key(duk_context *ctx)
             curve_name = REQUIRE_STRING(ctx, -1, "ec_gen_key: 'curve' must be a string");
         duk_pop(ctx);
         if (duk_get_prop_string(ctx, 0, "password"))
-            password = REQUIRE_STRING(ctx, -1, "ec_gen_key: 'password' must be a string");
+            password = REQUIRE_UTF8(ctx, -1, "ec_gen_key: 'password' must be a string");
         duk_pop(ctx);
     }
     else
@@ -5752,7 +5752,7 @@ static duk_ret_t duk_ec_gen_key(duk_context *ctx)
         if (duk_is_string(ctx, 0)) curve_name = duk_get_string(ctx, 0);
         else if (!duk_is_undefined(ctx, 0) && !duk_is_null(ctx, 0))
             RP_THROW(ctx, "ec_gen_key: first argument must be a curve name string or options object");
-        if (duk_is_string(ctx, 1)) password = duk_get_string(ctx, 1);
+        if (duk_is_string(ctx, 1)) password = duk_rp_utf8_string(ctx, 1);
         else if (!duk_is_undefined(ctx, 1) && !duk_is_null(ctx, 1))
             RP_THROW(ctx, "ec_gen_key: second argument must be a password string");
     }
@@ -5867,20 +5867,20 @@ static duk_ret_t duk_ec_import_priv_key(duk_context *ctx)
             curve = REQUIRE_STRING(ctx, -1, "ec_import_priv_key: 'curve' must be a string");
         duk_pop(ctx);
         if (duk_get_prop_string(ctx, 0, "decryptPassword"))
-            inpasswd = REQUIRE_STRING(ctx, -1, "ec_import_priv_key: 'decryptPassword' must be a string");
+            inpasswd = REQUIRE_UTF8(ctx, -1, "ec_import_priv_key: 'decryptPassword' must be a string");
         duk_pop(ctx);
         if (duk_get_prop_string(ctx, 0, "encryptPassword"))
-            outpasswd = REQUIRE_STRING(ctx, -1, "ec_import_priv_key: 'encryptPassword' must be a string");
+            outpasswd = REQUIRE_UTF8(ctx, -1, "ec_import_priv_key: 'encryptPassword' must be a string");
         duk_pop(ctx);
     }
     else
     {
         if (!rc_get_key_any(ctx, 0, &key, &key_len))
             RP_THROW(ctx, "ec_import_priv_key: first argument must be string or buffer");
-        if (duk_is_string(ctx, 1))      inpasswd  = duk_get_string(ctx, 1);
+        if (duk_is_string(ctx, 1))      inpasswd  = duk_rp_utf8_string(ctx, 1);
         else if (duk_is_object(ctx, 1) && !duk_is_null(ctx, 1) && !duk_is_undefined(ctx, 1))
             RP_THROW(ctx, "ec_import_priv_key: second argument must be a password string or null");
-        if (duk_is_string(ctx, 2))      outpasswd = duk_get_string(ctx, 2);
+        if (duk_is_string(ctx, 2))      outpasswd = duk_rp_utf8_string(ctx, 2);
     }
 
     if (format && !strcmp(format, "raw"))
@@ -5972,7 +5972,7 @@ static duk_ret_t duk_ecdsa_sign(duk_context *ctx)
         RP_THROW(ctx, "ecdsa_sign: second argument (private_key) must be string or buffer");
 
     if (duk_is_string(ctx, 2))
-        password = duk_get_string(ctx, 2);
+        password = duk_rp_utf8_string(ctx, 2);
     else if (duk_is_object(ctx, 2) && !duk_is_buffer_data(ctx, 2) &&
              !duk_is_array(ctx, 2) && !duk_is_function(ctx, 2))
     {
@@ -5983,7 +5983,7 @@ static duk_ret_t duk_ecdsa_sign(duk_context *ctx)
             format = REQUIRE_STRING(ctx, -1, "ecdsa_sign: 'format' must be a string");
         duk_pop(ctx);
         if (duk_get_prop_string(ctx, 2, "password"))
-            password = REQUIRE_STRING(ctx, -1, "ecdsa_sign: 'password' must be a string");
+            password = REQUIRE_UTF8(ctx, -1, "ecdsa_sign: 'password' must be a string");
         duk_pop(ctx);
     }
     else if (!duk_is_undefined(ctx, 2) && !duk_is_null(ctx, 2))
@@ -6124,18 +6124,18 @@ static duk_ret_t duk_ecdh(duk_context *ctx)
         opt_idx = 0;
         if (duk_get_prop_string(ctx, 0, "private"))
         {
-            if (duk_is_string(ctx, -1))      priv_bytes = duk_get_lstring(ctx, -1, &priv_len);
+            if (duk_is_string(ctx, -1))      priv_bytes = duk_rp_utf8_lstring(ctx, -1, &priv_len);
             else if (duk_is_buffer_data(ctx, -1)) priv_bytes = duk_get_buffer_data(ctx, -1, &priv_len);
         }
         if (!priv_bytes) RP_THROW(ctx, "ecdh: 'private' is required (string/buffer)");
         if (duk_get_prop_string(ctx, 0, "public"))
         {
-            if (duk_is_string(ctx, -1))      pub_bytes = duk_get_lstring(ctx, -1, &pub_len);
+            if (duk_is_string(ctx, -1))      pub_bytes = duk_rp_utf8_lstring(ctx, -1, &pub_len);
             else if (duk_is_buffer_data(ctx, -1)) pub_bytes = duk_get_buffer_data(ctx, -1, &pub_len);
         }
         if (!pub_bytes) RP_THROW(ctx, "ecdh: 'public' is required (string/buffer)");
         if (duk_get_prop_string(ctx, 0, "password"))
-            password = REQUIRE_STRING(ctx, -1, "ecdh: 'password' must be a string");
+            password = REQUIRE_UTF8(ctx, -1, "ecdh: 'password' must be a string");
         duk_pop(ctx);
     }
     else
@@ -6144,7 +6144,7 @@ static duk_ret_t duk_ecdh(duk_context *ctx)
             RP_THROW(ctx, "ecdh: first argument (private_key) must be string or buffer");
         if (!rc_get_key_any(ctx, 1, &pub_bytes, &pub_len))
             RP_THROW(ctx, "ecdh: second argument (public_key) must be string or buffer");
-        if (duk_is_string(ctx, 2)) password = duk_get_string(ctx, 2);
+        if (duk_is_string(ctx, 2)) password = duk_rp_utf8_string(ctx, 2);
     }
 
     priv = rc_load_priv_pkey_any(priv_bytes, priv_len, password);
@@ -6241,7 +6241,7 @@ static duk_ret_t duk_ec_components(duk_context *ctx)
 static duk_ret_t duk_pem_to_der(duk_context *ctx)
 {
     const char *pem = NULL; duk_size_t pem_len = 0;
-    if (duk_is_string(ctx, 0))           pem = duk_get_lstring(ctx, 0, &pem_len);
+    if (duk_is_string(ctx, 0))           pem = duk_rp_utf8_lstring(ctx, 0, &pem_len);
     else if (duk_is_buffer_data(ctx, 0)) pem = (const char *)duk_get_buffer_data(ctx, 0, &pem_len);
     else RP_THROW(ctx, "pemToDer: argument must be a string or buffer");
 
@@ -6314,11 +6314,11 @@ static duk_ret_t rc_25519_gen_key(duk_context *ctx, int pkey_type, const char *f
         !duk_is_string(ctx, 0))
     {
         if (duk_get_prop_string(ctx, 0, "password"))
-            password = REQUIRE_STRING(ctx, -1, "password must be a string");
+            password = REQUIRE_UTF8(ctx, -1, "password must be a string");
         duk_pop(ctx);
     }
     else if (duk_is_string(ctx, 0))
-        password = duk_get_string(ctx, 0);
+        password = duk_rp_utf8_string(ctx, 0);
     else if (!duk_is_undefined(ctx, 0) && !duk_is_null(ctx, 0))
         RP_THROW(ctx, "crypto.%s: first argument must be a password string or options object", fname);
 
@@ -6385,18 +6385,18 @@ static duk_ret_t rc_25519_import_priv_key(duk_context *ctx, int pkey_type, const
             format = REQUIRE_STRING(ctx, -1, "format must be a string");
         duk_pop(ctx);
         if (duk_get_prop_string(ctx, 0, "decryptPassword"))
-            inpasswd = REQUIRE_STRING(ctx, -1, "decryptPassword must be a string");
+            inpasswd = REQUIRE_UTF8(ctx, -1, "decryptPassword must be a string");
         duk_pop(ctx);
         if (duk_get_prop_string(ctx, 0, "encryptPassword"))
-            outpasswd = REQUIRE_STRING(ctx, -1, "encryptPassword must be a string");
+            outpasswd = REQUIRE_UTF8(ctx, -1, "encryptPassword must be a string");
         duk_pop(ctx);
     }
     else
     {
         if (!rc_get_key_any(ctx, 0, &key, &key_len))
             RP_THROW(ctx, "crypto.%s: first argument must be string or buffer", fname);
-        if (duk_is_string(ctx, 1)) inpasswd  = duk_get_string(ctx, 1);
-        if (duk_is_string(ctx, 2)) outpasswd = duk_get_string(ctx, 2);
+        if (duk_is_string(ctx, 1)) inpasswd  = duk_rp_utf8_string(ctx, 1);
+        if (duk_is_string(ctx, 2)) outpasswd = duk_rp_utf8_string(ctx, 2);
     }
 
     if (format && !strcmp(format, "raw"))
@@ -6522,18 +6522,18 @@ static duk_ret_t duk_x25519_derive(duk_context *ctx)
         opt_idx = 0;
         if (duk_get_prop_string(ctx, 0, "private"))
         {
-            if (duk_is_string(ctx, -1))      priv_bytes = duk_get_lstring(ctx, -1, &priv_len);
+            if (duk_is_string(ctx, -1))      priv_bytes = duk_rp_utf8_lstring(ctx, -1, &priv_len);
             else if (duk_is_buffer_data(ctx, -1)) priv_bytes = duk_get_buffer_data(ctx, -1, &priv_len);
         }
         if (!priv_bytes) RP_THROW(ctx, "x_derive: 'private' is required");
         if (duk_get_prop_string(ctx, 0, "public"))
         {
-            if (duk_is_string(ctx, -1))      pub_bytes = duk_get_lstring(ctx, -1, &pub_len);
+            if (duk_is_string(ctx, -1))      pub_bytes = duk_rp_utf8_lstring(ctx, -1, &pub_len);
             else if (duk_is_buffer_data(ctx, -1)) pub_bytes = duk_get_buffer_data(ctx, -1, &pub_len);
         }
         if (!pub_bytes) RP_THROW(ctx, "x_derive: 'public' is required");
         if (duk_get_prop_string(ctx, 0, "password"))
-            password = REQUIRE_STRING(ctx, -1, "password must be a string");
+            password = REQUIRE_UTF8(ctx, -1, "password must be a string");
         duk_pop(ctx);
     }
     else
@@ -6542,7 +6542,7 @@ static duk_ret_t duk_x25519_derive(duk_context *ctx)
             RP_THROW(ctx, "x_derive: first argument (private_key) must be string or buffer");
         if (!rc_get_key_any(ctx, 1, &pub_bytes, &pub_len))
             RP_THROW(ctx, "x_derive: second argument (public_key) must be string or buffer");
-        if (duk_is_string(ctx, 2)) password = duk_get_string(ctx, 2);
+        if (duk_is_string(ctx, 2)) password = duk_rp_utf8_string(ctx, 2);
     }
 
     priv = rc_load_priv_pkey_any(priv_bytes, priv_len, password);
@@ -6600,12 +6600,12 @@ static duk_ret_t duk_ed25519_sign(duk_context *ctx)
         RP_THROW(ctx, "ed_sign: second argument (private_key) must be string or buffer");
 
     if (duk_is_string(ctx, 2))
-        password = duk_get_string(ctx, 2);
+        password = duk_rp_utf8_string(ctx, 2);
     else if (duk_is_object(ctx, 2) && !duk_is_buffer_data(ctx, 2) &&
              !duk_is_array(ctx, 2) && !duk_is_function(ctx, 2))
     {
         if (duk_get_prop_string(ctx, 2, "password"))
-            password = REQUIRE_STRING(ctx, -1, "ed_sign: 'password' must be a string");
+            password = REQUIRE_UTF8(ctx, -1, "ed_sign: 'password' must be a string");
         duk_pop(ctx);
     }
     else if (!duk_is_undefined(ctx, 2) && !duk_is_null(ctx, 2))
@@ -6740,13 +6740,13 @@ static duk_ret_t duk_mldsa_gen_key(duk_context *ctx)
             variant = REQUIRE_STRING(ctx, -1, "mldsa_gen_key: 'variant' must be a string");
         duk_pop(ctx);
         if (duk_get_prop_string(ctx, 0, "password"))
-            password = REQUIRE_STRING(ctx, -1, "mldsa_gen_key: 'password' must be a string");
+            password = REQUIRE_UTF8(ctx, -1, "mldsa_gen_key: 'password' must be a string");
         duk_pop(ctx);
     }
     else
     {
         if (duk_is_string(ctx, 0)) variant = duk_get_string(ctx, 0);
-        if (duk_is_string(ctx, 1)) password = duk_get_string(ctx, 1);
+        if (duk_is_string(ctx, 1)) password = duk_rp_utf8_string(ctx, 1);
     }
     if (!variant)
         RP_THROW(ctx, "mldsa_gen_key: variant is required ('ml-dsa-44', 'ml-dsa-65', or 'ml-dsa-87')");
@@ -6792,18 +6792,18 @@ static duk_ret_t duk_mldsa_import_priv_key(duk_context *ctx)
         if (!rc_get_opt_bytes(ctx, 0, "key", &key, &key_len))
             RP_THROW(ctx, "mldsa_import_priv_key: 'key' is required");
         if (duk_get_prop_string(ctx, 0, "decryptPassword"))
-            inpasswd = REQUIRE_STRING(ctx, -1, "decryptPassword must be a string");
+            inpasswd = REQUIRE_UTF8(ctx, -1, "decryptPassword must be a string");
         duk_pop(ctx);
         if (duk_get_prop_string(ctx, 0, "encryptPassword"))
-            outpasswd = REQUIRE_STRING(ctx, -1, "encryptPassword must be a string");
+            outpasswd = REQUIRE_UTF8(ctx, -1, "encryptPassword must be a string");
         duk_pop(ctx);
     }
     else
     {
         if (!rc_get_key_any(ctx, 0, &key, &key_len))
             RP_THROW(ctx, "mldsa_import_priv_key: first argument must be string or buffer");
-        if (duk_is_string(ctx, 1)) inpasswd  = duk_get_string(ctx, 1);
-        if (duk_is_string(ctx, 2)) outpasswd = duk_get_string(ctx, 2);
+        if (duk_is_string(ctx, 1)) inpasswd  = duk_rp_utf8_string(ctx, 1);
+        if (duk_is_string(ctx, 2)) outpasswd = duk_rp_utf8_string(ctx, 2);
     }
 
     pkey = rc_load_priv_pkey_any(key, key_len, inpasswd);
@@ -6933,13 +6933,13 @@ static duk_ret_t duk_mlkem_gen_key(duk_context *ctx)
             variant = REQUIRE_STRING(ctx, -1, "mlkem_gen_key: 'variant' must be a string");
         duk_pop(ctx);
         if (duk_get_prop_string(ctx, 0, "password"))
-            password = REQUIRE_STRING(ctx, -1, "mlkem_gen_key: 'password' must be a string");
+            password = REQUIRE_UTF8(ctx, -1, "mlkem_gen_key: 'password' must be a string");
         duk_pop(ctx);
     }
     else
     {
         if (duk_is_string(ctx, 0)) variant = duk_get_string(ctx, 0);
-        if (duk_is_string(ctx, 1)) password = duk_get_string(ctx, 1);
+        if (duk_is_string(ctx, 1)) password = duk_rp_utf8_string(ctx, 1);
     }
     if (!variant)
         RP_THROW(ctx, "mlkem_gen_key: variant is required ('ml-kem-512', 'ml-kem-768', or 'ml-kem-1024')");
@@ -6983,18 +6983,18 @@ static duk_ret_t duk_mlkem_import_priv_key(duk_context *ctx)
         if (!rc_get_opt_bytes(ctx, 0, "key", &key, &key_len))
             RP_THROW(ctx, "mlkem_import_priv_key: 'key' is required");
         if (duk_get_prop_string(ctx, 0, "decryptPassword"))
-            inpasswd = REQUIRE_STRING(ctx, -1, "decryptPassword must be a string");
+            inpasswd = REQUIRE_UTF8(ctx, -1, "decryptPassword must be a string");
         duk_pop(ctx);
         if (duk_get_prop_string(ctx, 0, "encryptPassword"))
-            outpasswd = REQUIRE_STRING(ctx, -1, "encryptPassword must be a string");
+            outpasswd = REQUIRE_UTF8(ctx, -1, "encryptPassword must be a string");
         duk_pop(ctx);
     }
     else
     {
         if (!rc_get_key_any(ctx, 0, &key, &key_len))
             RP_THROW(ctx, "mlkem_import_priv_key: first argument must be string or buffer");
-        if (duk_is_string(ctx, 1)) inpasswd  = duk_get_string(ctx, 1);
-        if (duk_is_string(ctx, 2)) outpasswd = duk_get_string(ctx, 2);
+        if (duk_is_string(ctx, 1)) inpasswd  = duk_rp_utf8_string(ctx, 1);
+        if (duk_is_string(ctx, 2)) outpasswd = duk_rp_utf8_string(ctx, 2);
     }
 
     pkey = rc_load_priv_pkey_any(key, key_len, inpasswd);
@@ -7066,7 +7066,7 @@ static duk_ret_t duk_mlkem_decapsulate(duk_context *ctx)
         RP_THROW(ctx, "mlkem_decapsulate: first argument (ciphertext) must be string or buffer");
     if (!rc_get_key_any(ctx, 1, &priv_bytes, &priv_len))
         RP_THROW(ctx, "mlkem_decapsulate: second argument (private_key) must be string or buffer");
-    if (duk_is_string(ctx, 2)) password = duk_get_string(ctx, 2);
+    if (duk_is_string(ctx, 2)) password = duk_rp_utf8_string(ctx, 2);
 
     priv = rc_load_priv_pkey_any(priv_bytes, priv_len, password);
     if (!priv) RP_THROW(ctx, "mlkem_decapsulate: failed to parse private key%s",

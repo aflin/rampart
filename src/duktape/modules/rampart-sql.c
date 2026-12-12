@@ -1342,11 +1342,11 @@ static const char *get_exp(duk_context *ctx, duk_idx_t idx)
     {
         // its a /pattern/, raw text is in property "source"
         duk_get_prop_string(ctx,idx,"source");
-        ret=duk_get_string(ctx,-1);
+        ret=duk_rp_utf8_string(ctx,-1);
         duk_pop(ctx);
     }
     else if ( duk_is_string(ctx,idx) )
-        ret=duk_get_string(ctx,idx);
+        ret=duk_rp_utf8_string(ctx,idx);
 
     return ret;
 }
@@ -5147,7 +5147,7 @@ static QUERY_STRUCT rp_get_query(duk_context *ctx)
                     //q->err = QS_ERROR_PARAM;
                     //return (q_st);
                 }
-                q->sql = duk_get_string(ctx, i);
+                q->sql = duk_rp_utf8_string(ctx, i);
                 q->str_idx=i;
                 /*  Done in parse_sql_params now -- ajf 2025-07-27
                 l = strlen(q->sql) - 1;
@@ -5159,7 +5159,7 @@ static QUERY_STRUCT rp_get_query(duk_context *ctx)
                     duk_push_string(ctx, ";");
                     duk_concat(ctx, 2);
                     duk_replace(ctx, i);
-                    q->sql = (char *)duk_get_string(ctx, i);
+                    q->sql = (char *)duk_rp_utf8_string(ctx, i);
                 }
                 */
                 /* it hasn't been set yet. we don't want to overwrite returnRows or returnType */
@@ -5456,7 +5456,7 @@ static void *build_strlst_from_jsarray(duk_context *ctx, duk_idx_t arr_idx, size
         duk_size_t slen;
         const char *s;
         duk_get_prop_index(ctx, arr_idx, i);
-        s = duk_get_lstring(ctx, -1, &slen);
+        s = duk_rp_utf8_lstring(ctx, -1, &slen);
         if (slen > 0)
         {
             memcpy(q, s, slen);
@@ -7548,7 +7548,7 @@ static duk_ret_t rp_sql_import_jsonl(duk_context *ctx, int isfile)
     /* the input */
     if (isfile)
     {
-        const char *fname = duk_get_string(ctx, src_idx);
+        const char *fname = duk_rp_utf8_string(ctx, src_idx);
         struct stat stbuf;
 
         ls.fd = open(fname, O_RDONLY | O_CLOEXEC);
@@ -7565,7 +7565,7 @@ static duk_ret_t rp_sql_import_jsonl(duk_context *ctx, int isfile)
     else
     {
         if (duk_is_string(ctx, src_idx))
-            src = duk_get_lstring(ctx, src_idx, &srclen);
+            src = duk_rp_utf8_lstring(ctx, src_idx, &srclen);
         else
             src = (const char *)duk_get_buffer_data(ctx, src_idx, &srclen);
         ls.mem = src;
@@ -8619,7 +8619,7 @@ static duk_ret_t rp_sql_exec_query(duk_context *ctx, int isquery)
     {
         duk_push_string(ctx, newSql);
         duk_replace(ctx, q->str_idx);
-        q->sql = duk_get_string(ctx, q->str_idx);
+        q->sql = duk_rp_utf8_string(ctx, q->str_idx);
         free(newSql);
     }
 #ifdef LIKEP_PARAM_SUBSTITUTIONS
@@ -8783,7 +8783,7 @@ static duk_ret_t rp_sql_exec_query(duk_context *ctx, int isquery)
             duk_push_string(ctx, csql);
             free(csql);
             duk_replace(ctx, q->str_idx);
-            q->sql = duk_get_string(ctx, q->str_idx);
+            q->sql = duk_rp_utf8_string(ctx, q->str_idx);
         } else if (cerr[0]) {
             /* an earlier image in the same statement may already have been
              * substituted -- take those keys back off before throwing */
@@ -8936,7 +8936,7 @@ static duk_ret_t rp_sql_eval(duk_context *ctx)
     {
         if ( duk_is_string(ctx, i) )
         {
-            stmt = (char *)duk_get_string(ctx, i);
+            stmt = (char *)duk_rp_utf8_string(ctx, i);
             str_idx = i;
         }
         else if( duk_is_object(ctx, i) && !duk_is_array(ctx, i) )
@@ -10878,7 +10878,7 @@ static int sql_set(duk_context *ctx, TEXIS *tx, char *errbuf)
                         snprintf(errbuf, msgbufsz, "sql.set: %s must be an array of strings", rlsts[setlisttype] );
                         goto return_neg_one;
                     }
-                    nl[i]=strdup(duk_get_string(ctx, -1));
+                    nl[i]=strdup(duk_rp_utf8_string(ctx, -1));
                     duk_pop(ctx);
                     i++;
                 }
@@ -10996,7 +10996,7 @@ static int sql_set(duk_context *ctx, TEXIS *tx, char *errbuf)
                 const char *e;
 
                 duk_get_prop_index(ctx, vidx, n);
-                e = isExp ? get_exp(ctx, -1) : duk_get_string(ctx, -1);
+                e = isExp ? get_exp(ctx, -1) : duk_rp_utf8_string(ctx, -1);
                 logandclearmsgbuf(ctx);
                 if(setprop(ddic, isExp?"addexp":"addindextmp", (char*)e)==-1)
                 {
@@ -11229,7 +11229,7 @@ static int sql_set(duk_context *ctx, TEXIS *tx, char *errbuf)
                     snprintf(errbuf, msgbufsz, "invalid value '%s'", duk_safe_to_string(ctx, -1));
                     goto return_neg_one;
                 }
-                val=duk_get_string(ctx, -1);
+                val=duk_rp_utf8_string(ctx, -1);
             }
 
             /*
@@ -12075,7 +12075,7 @@ static void addtbl(duk_context *ctx, char *func, const char *db, char *tbl)
 
 static duk_ret_t rp_sql_addtable(duk_context *ctx)
 {
-    const char *db, *tbl = REQUIRE_STRING(ctx, 0, "argument must be a string (/path/to/importTable.tbl)");
+    const char *db, *tbl = REQUIRE_UTF8(ctx, 0, "argument must be a string (/path/to/importTable.tbl)");
 
     duk_push_this(ctx);
 
@@ -12125,7 +12125,7 @@ static duk_ret_t rp_sql_constructor(duk_context *ctx)
 
     if(duk_is_string(ctx, 0))
     {
-        db = duk_get_string(ctx, 0);
+        db = duk_rp_utf8_string(ctx, 0);
     }
 
     if(duk_is_boolean(ctx, 1))
@@ -12137,7 +12137,7 @@ static duk_ret_t rp_sql_constructor(duk_context *ctx)
     {
         if(duk_get_prop_string(ctx, 0, "path"))
         {
-            db = REQUIRE_STRING(ctx, -1, "new Sql.connection(params) - params.path must be a string");
+            db = REQUIRE_UTF8(ctx, -1, "new Sql.connection(params) - params.path must be a string");
         }
         duk_pop(ctx);
 

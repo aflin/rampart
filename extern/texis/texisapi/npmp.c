@@ -656,6 +656,19 @@ double *xp;
  /* turns a char string into a string of valid tokens terminated w/
  UNK . it returns the number of matched tokens */
 
+/* diglexy() on a byte pointer.  (Passing `(char **)&t` for a `byte *t`
+   stores through an lvalue of another pointer type, which an optimizer may
+   assume cannot change t: at gcc -O3 every number token came out with
+   length 0.) */
+static int
+npm_diglexy_bytes(byte **sp, byte *e, double *xp)
+{
+ char *p = (char *)*sp;
+ int r = diglexy(&p, (char *)e, xp);
+ *sp = (byte *)p;
+ return r;
+}
+
 int
 npmlex(s, e, tl, n)
 byte *s;	      /* MAW 05-21-92 - byte not char for nct[] index */
@@ -689,7 +702,7 @@ int n;
 	  ++i;
 	 }
      else
-       if (diglexy((char **)&t, (char *)e, &tl[i].x))
+       if (npm_diglexy_bytes(&t, e, &tl[i].x))
 	 {
 	  tl[i].len=t-s+spaces;
 	  s=t;

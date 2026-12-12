@@ -985,9 +985,15 @@ void duk_rp_exit(duk_context *ctx, int ec)
         rp_thread_terminate_children();
 
         do {
+            extern volatile int rp_nthreads_open;
             THRLOCK;
             nchildren = mainthr->nchildren;
             THRUNLOCK;
+            /* and the threads that are not main's own children: one
+               created inside another thread can still be destroying its
+               heap (running finalizers that live in the modules closed
+               below) after its parent has gone */
+            if (!nchildren) nchildren = rp_nthreads_open;
             if (!nchildren) break;
             usleep(20000);
         } while (++spins < 100);  /* 2s sanity cap */
@@ -2723,6 +2729,14 @@ static void rp_el_doevent(evutil_socket_t fd, short events, void* arg)
     int cbret=1, do_js_cb=0;
     const char *fname = "setTimeout/setInterval";
 
+#ifdef _WIN32
+    /* a repeating timer shorter than 50 ms still needs the
+       1 ms tick; any other timer running is the time to drop it */
+    if (evargs->repeat)
+        rpc_timer_need((double)evargs->timeout.tv_sec + (double)evargs->timeout.tv_usec / 1000000.0);
+    rpc_timer_check();
+#endif
+
     /* Mark as dispatching: clearTimeout called from within the C or JS
        callback will set clear_pending instead of freeing.  We perform
        the deferred cleanup at to_doevent_end. */
@@ -3037,6 +3051,9 @@ duk_ret_t duk_rp_insert_timeout(duk_context *ctx, int repeat, const char *fname,
     /* create a new event for js callback and specify the c callback to handle it*/
     evargs->e = event_new(thr->base, -1, EV_PERSIST, rp_el_doevent, evargs);
 
+#ifdef _WIN32
+    rpc_timer_need(to);    /* setTimeout(fn, 1) is 1 ms, not one 15.6 ms tick */
+#endif
     /* add event; return object { hidden(eventargs): evargs_pointer, eventId: evargs->key} */
     event_add(evargs->e, &evargs->timeout);
     duk_push_object(ctx);
@@ -4272,6 +4289,13 @@ char **rampart_argv;
 int   rampart_argc;
 char argv0[PATH_MAX];
 char rampart_exec[PATH_MAX];
+#ifdef _WIN32
+/* the directory rampart was started in: a daemon server is the script run
+   again (there is no fork), and its relative paths -- the script named on
+   the command line among them -- are relative to this, not to wherever the
+   script has chdir()ed since */
+char rampart_start_dir[PATH_MAX] = "";
+#endif
 char rampart_dir[PATH_MAX];
 char rampart_bin[PATH_MAX];
 int base_loop_exited=0;
@@ -4579,6 +4603,10 @@ int main(int argc, char *argv[])
 
     /* for later use */
     rampart_argv=argv;
+#ifdef _WIN32
+    if (!getcwd(rampart_start_dir, sizeof(rampart_start_dir)))
+        rampart_start_dir[0] = 0;
+#endif
     rampart_argc=argc;
     access_fh=stdout;
     error_fh=stderr;
@@ -4627,6 +4655,14 @@ int main(int argc, char *argv[])
       )
         ptr-=4;
     *ptr='\0';
+
+#ifdef _WIN32
+    /* local time from the bundled tz database (see rp_tz.c); needs rampart_dir */
+    {
+        extern int rp_tz_win_local(time_t t, long *gmtoff, int *isdst, const char **abbr);
+        rpc_set_localtime_provider(rp_tz_win_local);
+    }
+#endif
 
     strcpy(rampart_bin, rampart_exec);
     ptr=strrchr(rampart_bin, '/');
@@ -5174,7 +5210,7 @@ int main(int argc, char *argv[])
             rp_mt_install_drain(ctx, mainthr->base);
 #endif
 
-            dnsbase = evdns_base_new(mainthr->base,
+            dnsbase = rp_evdns_base_new(mainthr->base,
                 EVDNS_BASE_DISABLE_WHEN_INACTIVE);
             if(!dnsbase)
                 RP_THROW(ctx, "rampart - error creating dnsbase");
@@ -5338,7 +5374,7 @@ int main(int argc, char *argv[])
             /*  add dns base for rampart-net
              *  if added before event loop starts, it won't block exit
              */
-            dnsbase = evdns_base_new(mainthr->base,
+            dnsbase = rp_evdns_base_new(mainthr->base,
                 EVDNS_BASE_DISABLE_WHEN_INACTIVE);
             if(!dnsbase)
                 RP_THROW(ctx, "rampart - error creating dnsbase");

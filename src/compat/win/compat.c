@@ -77,6 +77,60 @@
  * 1. helpers
  * ====================================================================== */
 
+/* Lenient UTF-8 -> UTF-16, for text that strict UTF-8 conversion rejects.
+   Duktape keeps a string from JavaScript source or JSON that has a
+   character above U+FFFF ("😀", an emoji) as its two UTF-16
+   surrogates, each encoded as three bytes (CESU-8).  Those become the
+   surrogate pair they stand for, so a file named from such a string gets
+   the real character.  Any other invalid byte becomes U+FFFD. */
+static wchar_t *wtf8_to_w(const char *s)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    size_t len = strlen(s), o = 0;
+    wchar_t *w = (wchar_t *)malloc((len + 1) * sizeof(wchar_t));   /* never more units than bytes */
+
+    if (!w) { errno = ENOMEM; return NULL; }
+    while (*p)
+    {
+        unsigned long cp;
+        int need;
+
+        if (p[0] < 0x80) { w[o++] = (wchar_t)*p++; continue; }
+        else if ((p[0] & 0xe0) == 0xc0 && p[0] >= 0xc2) { cp = p[0] & 0x1f; need = 1; }
+        else if ((p[0] & 0xf0) == 0xe0) { cp = p[0] & 0x0f; need = 2; }
+        else if ((p[0] & 0xf8) == 0xf0 && p[0] <= 0xf4) { cp = p[0] & 0x07; need = 3; }
+        else { w[o++] = 0xfffd; p++; continue; }
+
+        if ((p[1] & 0xc0) != 0x80 || (need > 1 && (p[2] & 0xc0) != 0x80) ||
+            (need > 2 && (p[3] & 0xc0) != 0x80))
+        {
+            w[o++] = 0xfffd;
+            p++;
+            continue;
+        }
+        cp = (cp << 6) | (p[1] & 0x3f);
+        if (need > 1) cp = (cp << 6) | (p[2] & 0x3f);
+        if (need > 2) cp = (cp << 6) | (p[3] & 0x3f);
+        if ((need == 2 && cp < 0x800) || (need == 3 && (cp < 0x10000 || cp > 0x10ffff)))
+        {
+            w[o++] = 0xfffd;                    /* overlong or out of range */
+            p++;
+            continue;
+        }
+        p += need + 1;
+        if (cp >= 0x10000)
+        {
+            cp -= 0x10000;
+            w[o++] = (wchar_t)(0xd800 | (cp >> 10));
+            w[o++] = (wchar_t)(0xdc00 | (cp & 0x3ff));
+        }
+        else
+            w[o++] = (wchar_t)cp;               /* including a lone or paired surrogate */
+    }
+    w[o] = 0;
+    return w;
+}
+
 /* UTF-8 -> newly allocated UTF-16.  NULL with errno set on failure. */
 static wchar_t *u8_to_w(const char *s)
 {
@@ -84,20 +138,63 @@ static wchar_t *u8_to_w(const char *s)
     wchar_t *w;
 
     if (!s) { errno = EINVAL; return NULL; }
-    n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
-    if (n <= 0) { errno = EINVAL; return NULL; }
+    n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
+    if (n <= 0) return wtf8_to_w(s);            /* not strict UTF-8 */
     w = (wchar_t *)malloc((size_t)n * sizeof(wchar_t));
     if (!w) { errno = ENOMEM; return NULL; }
     MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n);
     return w;
 }
 
+/* "/c" and "/c/dir/file", the form Git Bash, MSYS2 and Cygwin shells write
+   for C:\ and C:\dir\file.  Returns the drive letter when s is of that
+   form and should be read that way, else 0.
+
+   The form is ambiguous: "/c/dir" is also a correct name for \c\dir on the
+   current drive.  That reading wins whenever it can be meant: when \c
+   exists on the current drive.  It also stays when there is no drive of
+   that letter, so that the error names the path as it was given. */
+static int path_drive_form(const char *s)
+{
+    wchar_t top[3];
+    DWORD attr;
+    int c;
+
+    if (!s || (s[0] != '/' && s[0] != '\\')) return 0;
+    c = (unsigned char)s[1];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) return 0;
+    if (s[2] != 0 && s[2] != '/' && s[2] != '\\') return 0;
+    if (!(GetLogicalDrives() & (1u << ((c | 0x20) - 'a')))) return 0;
+    top[0] = L'\\'; top[1] = (wchar_t)c; top[2] = 0;
+    attr = GetFileAttributesW(top);
+    if (attr != INVALID_FILE_ATTRIBUTES) return 0;      /* \c exists here */
+    return c;
+}
+
 /* A path argument -> newly allocated UTF-16, with the POSIX locations that
    have a Windows equivalent translated: "/tmp" and "/tmp/..." are the
-   temporary directory (%TEMP%).  Used for paths only, never for argv or
-   environment strings handed to other programs. */
-static wchar_t *path_to_w(const char *s)
+   temporary directory (%TEMP%), and "/c/..." is drive C: (see
+   path_drive_form).  Used for paths only, never for argv or environment
+   strings handed to other programs. */
+static wchar_t *path_to_w_short(const char *s)
 {
+    int drv = path_drive_form(s);
+
+    if (drv)
+    {
+        /* "/c" -> "C:\", "/c/x" -> "C:/x" */
+        wchar_t *rest = u8_to_w(s[2] ? s + 2 : "\\"), *w;
+        size_t rl;
+
+        if (!rest) return NULL;
+        rl = wcslen(rest);
+        if (!(w = (wchar_t *)malloc((2 + rl + 1) * sizeof(wchar_t)))) { free(rest); errno = ENOMEM; return NULL; }
+        w[0] = (wchar_t)(drv & ~0x20);
+        w[1] = L':';
+        wmemcpy(w + 2, rest, rl + 1);
+        free(rest);
+        return w;
+    }
     if (s && !strncmp(s, "/tmp", 4) && (s[4] == 0 || s[4] == '/' || s[4] == '\\'))
     {
         wchar_t tmp[MAX_PATH + 1], *rest, *w;
@@ -118,13 +215,65 @@ static wchar_t *path_to_w(const char *s)
     return u8_to_w(s);
 }
 
+/* Windows refuses a path of MAX_PATH (260) characters or more -- 248 for a
+   directory to be created -- unless it is in the extended-length form
+   \\?\C:\dir\file (or \\?\UNC\server\share\...), which must be absolute,
+   use backslashes and have no "." or ".." parts.  (The longPathAware
+   manifest entry lifts the limit only where the machine's LongPathsEnabled
+   policy is also set.)  So a path whose full form is that long is rewritten
+   to it here; GetFullPathNameW does the normalizing and has no length limit
+   itself.  Device paths (\\.\NUL) and paths already in a verbatim form are
+   left alone.  Takes ownership of w. */
+#define RPC_LONG_PATH_MIN 248
+static wchar_t *path_long_form(wchar_t *w)
+{
+    DWORD n, m;
+    wchar_t *full, *out;
+    size_t pre;
+
+    if (!w) return NULL;
+    if (w[0] == L'\\' && w[1] == L'\\' && (w[2] == L'?' || w[2] == L'.') && w[3] == L'\\') return w;
+    if (!w[0]) return w;
+    n = GetFullPathNameW(w, 0, NULL, NULL);          /* includes the NUL */
+    if (n < RPC_LONG_PATH_MIN) return w;
+    if (!(full = (wchar_t *)malloc(((size_t)n + 1) * sizeof(wchar_t)))) return w;
+    m = GetFullPathNameW(w, n + 1, full, NULL);
+    if (!m || m > n || (full[0] == L'\\' && full[1] == L'\\' && (full[2] == L'?' || full[2] == L'.') && full[3] == L'\\'))
+    {
+        free(full);
+        return w;
+    }
+    if (full[0] == L'\\' && full[1] == L'\\')        /* \\server\share\x -> \\?\UNC\server\share\x */
+    {
+        pre = 8;
+        if (!(out = (wchar_t *)malloc((pre + m) * sizeof(wchar_t)))) { free(full); return w; }
+        wmemcpy(out, L"\\\\?\\UNC\\", pre);
+        wmemcpy(out + pre, full + 2, m - 2 + 1);
+    }
+    else
+    {
+        pre = 4;
+        if (!(out = (wchar_t *)malloc((pre + m + 1) * sizeof(wchar_t)))) { free(full); return w; }
+        wmemcpy(out, L"\\\\?\\", pre);
+        wmemcpy(out + pre, full, m + 1);
+    }
+    free(full);
+    free(w);
+    return out;
+}
+
+static wchar_t *path_to_w(const char *s)
+{
+    return path_long_form(path_to_w_short(s));
+}
+
 /* A path for a library that opens files with the narrow CRT functions in
    the ANSI code page (e.g. an MSVC-built DLL): "/tmp" mapped as above,
    UTF-8 converted to the ANSI code page.  Characters that page lacks
    cannot be named this way.  Newly allocated; NULL with errno on error. */
 char *rpc_ansi_path(const char *path)
 {
-    wchar_t *w = path_to_w(path);
+    wchar_t *w = path_to_w_short(path);
     char *s;
     int n;
 
@@ -146,7 +295,7 @@ char *rpc_ansi_path(const char *path)
    errno on error. */
 wchar_t *rpc_wide_path(const char *path)
 {
-    return path_to_w(path);
+    return path_to_w_short(path);
 }
 
 /* UTF-16 -> newly allocated UTF-8. */
@@ -225,6 +374,106 @@ static int errno_from_win(DWORD e)
 }
 
 static int fail_win(void) { errno = errno_from_win(GetLastError()); return -1; }
+
+/* "path not found" covers two POSIX errors: a missing directory (ENOENT)
+   and a path that runs through something that is not a directory, e.g.
+   "file.txt/x" (ENOTDIR).  Find which by looking at the nearest existing
+   ancestor of w. */
+static int enoent_or_enotdir(const wchar_t *w)
+{
+    size_t n = wcslen(w);
+    wchar_t *p = (wchar_t *)malloc((n + 1) * sizeof(wchar_t));
+    int r = ENOENT;
+
+    if (!p) return ENOENT;
+    wmemcpy(p, w, n + 1);
+    while (n > 0)
+    {
+        DWORD attr;
+        /* drop the last component */
+        while (n > 0 && (p[n - 1] == L'/' || p[n - 1] == L'\\')) n--;
+        while (n > 0 && p[n - 1] != L'/' && p[n - 1] != L'\\') n--;
+        while (n > 1 && (p[n - 1] == L'/' || p[n - 1] == L'\\') && p[n - 2] != L':') n--;
+        if (n == 0) break;
+        p[n] = 0;
+        attr = GetFileAttributesW(p);
+        if (attr != INVALID_FILE_ATTRIBUTES)
+        {
+            if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) r = ENOTDIR;
+            break;
+        }
+        if (n <= 3) break;                           /* "C:\" or shorter */
+    }
+    free(p);
+    return r;
+}
+
+/* 1 if both names are the same file (volume serial and file index) */
+static int rpc_same_file_w(const wchar_t *a, const wchar_t *b)
+{
+    BY_HANDLE_FILE_INFORMATION ia, ib;
+    HANDLE ha, hb;
+    int same = 0;
+
+    ha = CreateFileW(a, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                     NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (ha == INVALID_HANDLE_VALUE) return 0;
+    hb = CreateFileW(b, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                     NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (hb != INVALID_HANDLE_VALUE)
+    {
+        same = GetFileInformationByHandle(ha, &ia) && GetFileInformationByHandle(hb, &ib) &&
+               ia.dwVolumeSerialNumber == ib.dwVolumeSerialNumber &&
+               ia.nFileIndexHigh == ib.nFileIndexHigh && ia.nFileIndexLow == ib.nFileIndexLow;
+        CloseHandle(hb);
+    }
+    CloseHandle(ha);
+    return same;
+}
+
+/* rename() with POSIX semantics (FileRenameInfoEx; Windows 10 1809+, NTFS):
+   the target is replaced even if it is open elsewhere or read-only, and the
+   switch is atomic.  0 if the system or file system does not do it (the
+   caller then falls back to MoveFileEx). */
+#ifndef FILE_RENAME_FLAG_REPLACE_IF_EXISTS
+#define FILE_RENAME_FLAG_REPLACE_IF_EXISTS              0x00000001
+#define FILE_RENAME_FLAG_POSIX_SEMANTICS                0x00000002
+#endif
+#ifndef FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE
+#define FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE      0x00000040
+#endif
+static int posix_rename(const wchar_t *from, const wchar_t *to)
+{
+    /* FILE_RENAME_INFO with its union's Flags member (the Ex form) */
+    struct rp_rename_info { DWORD Flags; HANDLE RootDirectory; DWORD FileNameLength; WCHAR FileName[1]; } *ri;
+    wchar_t *full;
+    DWORD n, m;
+    size_t bytes, sz;
+    HANDLE h;
+    BOOL ok;
+
+    /* the target must be a full path; the \\?\ form is accepted as is */
+    n = GetFullPathNameW(to, 0, NULL, NULL);
+    if (!n || !(full = (wchar_t *)malloc(((size_t)n + 1) * sizeof(wchar_t)))) return 0;
+    m = GetFullPathNameW(to, n + 1, full, NULL);
+    if (!m || m > n) { free(full); return 0; }
+    bytes = (size_t)m * sizeof(wchar_t);
+    sz = offsetof(struct rp_rename_info, FileName) + bytes + sizeof(wchar_t);
+    if (!(ri = (struct rp_rename_info *)calloc(1, sz))) { free(full); return 0; }
+    ri->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS |
+                FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE;
+    ri->FileNameLength = (DWORD)bytes;
+    memcpy(ri->FileName, full, bytes);
+    free(full);
+
+    h = CreateFileW(from, DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) { free(ri); return 0; }
+    ok = SetFileInformationByHandle(h, (FILE_INFO_BY_HANDLE_CLASS)22 /* FileRenameInfoEx */, ri, (DWORD)sz);
+    CloseHandle(h);
+    free(ri);
+    return ok != 0;
+}
 
 static int errno_from_wsa(int e)
 {
@@ -547,6 +796,15 @@ int rpc_open(const char *path, int flags, ...)
     return fd;
 }
 
+/* 1 if the descriptor is open on a directory */
+static int fd_is_directory(int fd)
+{
+    HANDLE h = crt_handle(fd);
+    BY_HANDLE_FILE_INFORMATION bi;
+    return h != INVALID_HANDLE_VALUE && GetFileType(h) == FILE_TYPE_DISK &&
+           GetFileInformationByHandle(h, &bi) && (bi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 ssize_t rpc_read(int fd, void *buf, size_t n)
 {
     unsigned cap = n > INT_MAX ? INT_MAX : (unsigned)n;
@@ -592,7 +850,15 @@ ssize_t rpc_read(int fd, void *buf, size_t n)
             if (!console_key_pending(h)) { errno = EAGAIN; return -1; }
         }
     }
-    return _read(fd, buf, cap);
+    {
+        int r = _read(fd, buf, cap);
+        if (r <= 0 && cap > 0 && fd_is_directory(fd))
+        {
+            errno = EISDIR;         /* open() of a directory works; reading it does not */
+            return -1;
+        }
+        return r;
+    }
 }
 
 ssize_t rpc_write(int fd, const void *buf, size_t n)
@@ -945,7 +1211,15 @@ int rpc_isatty(int fd)
 int rpc_fsync(int fd)
 {
     if (rpc_is_socket(fd)) { errno = EINVAL; return -1; }
-    return _commit(fd);
+    if (_commit(fd) != 0)
+    {
+        /* FlushFileBuffers needs write access; a descriptor opened read-only
+           (or on a directory) has nothing of its own to flush, and fsync()
+           succeeds on it on POSIX */
+        if (GetLastError() == ERROR_ACCESS_DENIED && crt_handle(fd) != INVALID_HANDLE_VALUE) return 0;
+        return -1;
+    }
+    return 0;
 }
 
 static ssize_t prw(int fd, void *buf, size_t n, long long off, int writing)
@@ -1308,10 +1582,22 @@ int     rpc_cfsetispeed(struct termios *t, speed_t s)  { t->c_ispeed = s; return
 int rpc_mkdir(const char *path, mode_t mode)
 {
     wchar_t *w = path_to_w(path);
-    int r;
+    int r = 0;
     (void)mode;
     if (!w) return -1;
-    r = CreateDirectoryW(w, NULL) ? 0 : fail_win();
+    if (!CreateDirectoryW(w, NULL))
+    {
+        DWORD e = GetLastError();
+        /* a drive or share root ("C:/", "D:") is refused with "access
+           denied" rather than "already exists": mkdir -p relies on EEXIST */
+        if (e != ERROR_ALREADY_EXISTS && GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES)
+            errno = EEXIST;
+        else if (e == ERROR_PATH_NOT_FOUND)
+            errno = enoent_or_enotdir(w);
+        else
+            errno = errno_from_win(e);
+        r = -1;
+    }
     free(w);
     return r;
 }
@@ -1326,6 +1612,10 @@ char *rpc_getcwd(char *buf, size_t size)
     free(w);
     if (!u) return NULL;
     slashify(u);
+    /* the drive letter comes back in the case the directory was entered
+       with ("cd c:\\src"); every other path this layer returns has it in
+       upper case, and scripts compare the two */
+    if (u[0] >= 'a' && u[0] <= 'z' && u[1] == ':') u[0] = (char)(u[0] - 32);
     if (!buf)
     {
         if (size && strlen(u) + 1 > size) { free(u); errno = ERANGE; return NULL; }
@@ -1494,6 +1784,8 @@ int rpc_link(const char *oldpath, const char *newpath)
     return r;
 }
 
+static HANDLE reopen_for_attributes(HANDLE h);
+
 int rpc_fchmod(int fd, mode_t mode)
 {
     HANDLE h = crt_handle(fd);
@@ -1504,7 +1796,17 @@ int rpc_fchmod(int fd, mode_t mode)
     if (mode & 0200) bi.FileAttributes &= ~FILE_ATTRIBUTE_READONLY;
     else bi.FileAttributes |= FILE_ATTRIBUTE_READONLY;
     if (!bi.FileAttributes) bi.FileAttributes = FILE_ATTRIBUTE_NORMAL;
-    if (!SetFileInformationByHandle(h, FileBasicInfo, &bi, sizeof(bi))) return fail_win();
+    if (!SetFileInformationByHandle(h, FileBasicInfo, &bi, sizeof(bi)))
+    {
+        DWORD e = GetLastError();
+        HANDLE h2 = e == ERROR_ACCESS_DENIED ? reopen_for_attributes(h) : INVALID_HANDLE_VALUE;
+        BOOL ok;
+        if (h2 == INVALID_HANDLE_VALUE) { errno = errno_from_win(e); return -1; }
+        ok = SetFileInformationByHandle(h2, FileBasicInfo, &bi, sizeof(bi));
+        e = GetLastError();
+        CloseHandle(h2);
+        if (!ok) { errno = errno_from_win(e); return -1; }
+    }
     return 0;
 }
 
@@ -1538,6 +1840,28 @@ static FILETIME tv_to_filetime(const struct timeval *tv)
     return ft;
 }
 
+/* SetFileTime(), also for a handle opened without FILE_WRITE_ATTRIBUTES
+   (see reopen_for_attributes) */
+static int set_file_time(HANDLE h, const FILETIME *at, const FILETIME *mt)
+{
+    DWORD e;
+    HANDLE h2;
+    BOOL ok;
+
+    if (SetFileTime(h, NULL, at, mt)) return 0;
+    e = GetLastError();
+    if (e != ERROR_ACCESS_DENIED || (h2 = reopen_for_attributes(h)) == INVALID_HANDLE_VALUE)
+    {
+        errno = errno_from_win(e);
+        return -1;
+    }
+    ok = SetFileTime(h2, NULL, at, mt);
+    e = GetLastError();
+    CloseHandle(h2);
+    if (!ok) { errno = errno_from_win(e); return -1; }
+    return 0;
+}
+
 static int set_times(HANDLE h, const struct timeval tv[2])
 {
     FILETIME at, mt;
@@ -1547,7 +1871,7 @@ static int set_times(HANDLE h, const struct timeval tv[2])
         GetSystemTimeAsFileTime(&at);
         mt = at;
     }
-    return SetFileTime(h, NULL, &at, &mt) ? 0 : fail_win();
+    return set_file_time(h, &at, &mt);
 }
 
 int rpc_utimes(const char *path, const struct timeval tv[2])
@@ -1567,12 +1891,14 @@ int rpc_utimes(const char *path, const struct timeval tv[2])
 
 int rpc_utime(const char *path, const struct utimbuf *times)
 {
-    struct timeval tv[2];
+    struct timespec ts[2];
     if (!times)
         return rpc_utimes(path, NULL);
-    tv[0].tv_sec = (long)times->actime;  tv[0].tv_usec = 0;
-    tv[1].tv_sec = (long)times->modtime; tv[1].tv_usec = 0;
-    return rpc_utimes(path, tv);
+    /* through timespec: its tv_sec is a 64-bit time_t, timeval's a 32-bit
+       long that wraps in 2038 */
+    ts[0].tv_sec = times->actime;  ts[0].tv_nsec = 0;
+    ts[1].tv_sec = times->modtime; ts[1].tv_nsec = 0;
+    return rpc_utimensat(AT_FDCWD, path, ts, 0);
 }
 
 int rpc_lutimes(const char *path, const struct timeval tv[2])
@@ -1596,6 +1922,54 @@ int rpc_futimes(int fd, const struct timeval tv[2])
     HANDLE h = crt_handle(fd);
     if (h == INVALID_HANDLE_VALUE) { errno = EBADF; return -1; }
     return set_times(h, tv);
+}
+
+/* 1 for the POSIX device names rpc_open() maps (see there) */
+static int posix_device_name(const char *path)
+{
+    return !strcmp(path, "/dev/null") || !strcmp(path, "/dev/urandom") ||
+           !strcmp(path, "/dev/random") || !strcmp(path, "/dev/tty");
+}
+
+/* The *at() functions with a real directory fd: the directory's path joined
+   with the relative path.  Newly allocated UTF-8; NULL with errno set. */
+static char *at_path(int dirfd, const char *path)
+{
+    HANDLE h = crt_handle(dirfd);
+    wchar_t *wd;
+    char *d, *out;
+    DWORD n, m;
+    size_t dl, pl;
+
+    if (h == INVALID_HANDLE_VALUE) { errno = EBADF; return NULL; }
+    n = GetFinalPathNameByHandleW(h, NULL, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (!n) { fail_win(); return NULL; }
+    if (!(wd = (wchar_t *)malloc(((size_t)n + 1) * sizeof(wchar_t)))) { errno = ENOMEM; return NULL; }
+    m = GetFinalPathNameByHandleW(h, wd, n + 1, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (!m || m > n) { free(wd); errno = EIO; return NULL; }
+    d = w_to_u8(wd);            /* keeps the \\?\ form, which path_to_w() passes through */
+    free(wd);
+    if (!d) return NULL;
+    dl = strlen(d);
+    pl = strlen(path);
+    if (!(out = (char *)malloc(dl + pl + 2))) { free(d); errno = ENOMEM; return NULL; }
+    memcpy(out, d, dl);
+    out[dl] = '\\';
+    memcpy(out + dl + 1, path, pl + 1);
+    /* a verbatim path takes no forward slashes */
+    { char *q; for (q = out + dl + 1; *q; q++) if (*q == '/') *q = '\\'; }
+    free(d);
+    return out;
+}
+
+/* A handle that may change the attributes and times of the file behind h
+   (FILE_WRITE_ATTRIBUTES).  fchmod() and futimens() work on a descriptor
+   opened read-only on POSIX; here such a handle lacks the right, so the
+   file is reopened through it.  INVALID_HANDLE_VALUE if that fails. */
+static HANDLE reopen_for_attributes(HANDLE h)
+{
+    return ReOpenFile(h, FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES,
+                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_BACKUP_SEMANTICS);
 }
 
 static int path_is_absolute(const char *p)
@@ -1623,7 +1997,7 @@ static int set_times_ts(HANDLE h, const struct timespec ts[2])
         if (!ts || ts[i].tv_nsec == UTIME_NOW) { ft[i] = now; p[i] = &ft[i]; }
         else if (ts[i].tv_nsec != UTIME_OMIT) { ft[i] = ts_to_filetime(&ts[i]); p[i] = &ft[i]; }
     }
-    return SetFileTime(h, NULL, p[0], p[1]) ? 0 : fail_win();
+    return set_file_time(h, p[0], p[1]);
 }
 
 int rpc_utimensat(int dirfd, const char *path, const struct timespec ts[2], int flags)
@@ -1633,8 +2007,16 @@ int rpc_utimensat(int dirfd, const char *path, const struct timespec ts[2], int 
     int r;
 
     if (!path) { errno = EFAULT; return -1; }
-    if (dirfd != AT_FDCWD && !path_is_absolute(path)) { errno = ENOSYS; return -1; }
-    if (!(w = path_to_w(path))) return -1;
+    if (dirfd != AT_FDCWD && !path_is_absolute(path))
+    {
+        char *full = at_path(dirfd, path);
+        if (!full) return -1;
+        w = path_to_w(full);
+        free(full);
+    }
+    else
+        w = path_to_w(path);
+    if (!w) return -1;
     h = CreateFileW(w, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                     OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS |
                     ((flags & AT_SYMLINK_NOFOLLOW) ? FILE_FLAG_OPEN_REPARSE_POINT : 0), NULL);
@@ -1654,10 +2036,15 @@ int rpc_futimens(int fd, const struct timespec ts[2])
 
 int rpc_faccessat(int dirfd, const char *path, int mode, int flags)
 {
+    char *full;
+    int r;
     (void)flags;
     if (!path) { errno = EFAULT; return -1; }
-    if (dirfd != AT_FDCWD && !path_is_absolute(path)) { errno = ENOSYS; return -1; }
-    return rpc_access(path, mode);
+    if (dirfd == AT_FDCWD || path_is_absolute(path)) return rpc_access(path, mode);
+    if (!(full = at_path(dirfd, path))) return -1;
+    r = rpc_access(full, mode);
+    free(full);
+    return r;
 }
 
 int rpc_flock(int fd, int op)
@@ -1684,12 +2071,21 @@ int rpc_flock(int fd, int op)
 
     if (!LockFileEx(h, flags, 0, 1, 0, &ov))
     {
-        if (GetLastError() == ERROR_LOCK_VIOLATION || GetLastError() == ERROR_IO_PENDING)
+        DWORD e = GetLastError();
+        BY_HANDLE_FILE_INFORMATION bi;
+        if (e == ERROR_LOCK_VIOLATION || e == ERROR_IO_PENDING)
         {
             errno = EWOULDBLOCK;
             return -1;
         }
-        return fail_win();
+        /* Only disk files take byte-range locks.  flock() succeeds on a pipe,
+           a device or a directory on POSIX, and nothing else can be locking
+           those here, so report the lock as held. */
+        if (GetFileType(h) != FILE_TYPE_DISK ||
+            (GetFileInformationByHandle(h, &bi) && (bi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)))
+            return 0;
+        errno = errno_from_win(e);
+        return -1;
     }
     crt_flags[fd] |= CF_LOCKED;
     return 0;
@@ -1702,6 +2098,56 @@ int rpc_mkfifo(const char *path, mode_t mode)
     return -1;
 }
 
+/* fopen("/dev/urandom"): rpc_open()'s descriptor only yields random bytes
+   through rpc_read(), and a stdio stream reads with the C runtime's own
+   _read().  So the stream is the read end of a pipe that a thread keeps
+   full of random bytes; the thread ends when the stream is closed. */
+static DWORD WINAPI random_feeder(LPVOID arg)
+{
+    HANDLE w = (HANDLE)arg;
+    unsigned char buf[4096];
+    DWORD n;
+
+    for (;;)
+    {
+        if (!BCRYPT_SUCCESS(BCryptGenRandom(NULL, buf, sizeof(buf), BCRYPT_USE_SYSTEM_PREFERRED_RNG))) break;
+        if (!WriteFile(w, buf, sizeof(buf), &n, NULL)) break;      /* reader closed */
+    }
+    CloseHandle(w);
+    return 0;
+}
+
+static FILE *random_stream(void)
+{
+    HANDLE r, w, t;
+    int fd;
+    FILE *fp;
+
+    if (!CreatePipe(&r, &w, NULL, 4096)) { fail_win(); return NULL; }
+    if (!(t = CreateThread(NULL, 64 * 1024, random_feeder, w, 0, NULL)))
+    {
+        fail_win();
+        CloseHandle(r);
+        CloseHandle(w);
+        return NULL;
+    }
+    CloseHandle(t);
+    if ((fd = _open_osfhandle((intptr_t)r, _O_RDONLY | _O_BINARY)) < 0)
+    {
+        CloseHandle(r);                 /* the feeder's next write fails and it exits */
+        errno = EMFILE;
+        return NULL;
+    }
+    if (!(fp = _fdopen(fd, "rb")))
+    {
+        int e = errno;
+        _close(fd);
+        errno = e;
+        return NULL;
+    }
+    return fp;
+}
+
 FILE *rpc_fopen(const char *path, const char *mode)
 {
     int flags, fd;
@@ -1711,6 +2157,9 @@ FILE *rpc_fopen(const char *path, const char *mode)
     FILE *fp;
 
     if (!path || !mode) { errno = EINVAL; return NULL; }
+    if (mode[0] == 'r' && !strchr(mode, '+') &&
+        (!strcmp(path, "/dev/urandom") || !strcmp(path, "/dev/random")))
+        return random_stream();
     switch (mode[0])
     {
         case 'r': flags = O_RDONLY; break;
@@ -1734,6 +2183,14 @@ FILE *rpc_fopen(const char *path, const char *mode)
     m[n] = 0;
 
     if ((fd = rpc_open(path, flags, 0666)) < 0) return NULL;
+    if (fd_is_directory(fd))
+    {
+        /* a stream reads with the C runtime's _read(), which reports end of
+           file for a directory; POSIX reports EISDIR on the first read */
+        _close(fd);
+        errno = EISDIR;
+        return NULL;
+    }
     if (!(fp = _fdopen(fd, m)))
     {
         int e = errno;
@@ -1902,9 +2359,36 @@ int rpc_unlink(const char *path)
 int rpc_rmdir(const char *path)
 {
     wchar_t *w = path_to_w(path);
-    int r;
+    int r = 0;
     if (!w) return -1;
-    r = RemoveDirectoryW(w) ? 0 : fail_win();
+    if (!RemoveDirectoryW(w))
+    {
+        DWORD e = GetLastError(), attr = GetFileAttributesW(w);
+        if (e == ERROR_ACCESS_DENIED && attr != INVALID_FILE_ATTRIBUTES &&
+            (attr & FILE_ATTRIBUTE_DIRECTORY) && (attr & FILE_ATTRIBUTE_READONLY))
+        {
+            /* a read-only directory (chmod 0555, or one Explorer customized)
+               is removable on POSIX; here the attribute blocks it */
+            SetFileAttributesW(w, attr & ~FILE_ATTRIBUTE_READONLY);
+            if (!RemoveDirectoryW(w))
+            {
+                e = GetLastError();
+                SetFileAttributesW(w, attr);
+                errno = errno_from_win(e);
+                r = -1;
+            }
+        }
+        else if (e == ERROR_PATH_NOT_FOUND)
+        {
+            errno = enoent_or_enotdir(w);
+            r = -1;
+        }
+        else
+        {
+            errno = errno_from_win(e);
+            r = -1;
+        }
+    }
     free(w);
     return r;
 }
@@ -1992,10 +2476,26 @@ int rpc_stat(const char *path, struct stat *st)
     BY_HANDLE_FILE_INFORMATION bi;
 
     if (!path || !st) { errno = EFAULT; return -1; }
+    if (posix_device_name(path))
+    {
+        /* the names rpc_open() accepts: a character device, as on POSIX */
+        memset(st, 0, sizeof(*st));
+        st->st_mode = S_IFCHR | 0666;
+        st->st_nlink = 1;
+        return 0;
+    }
     if (!(w = crt_path(path))) return -1;
     r = _wstat64(w, (struct _stat64 *)st);
     if (r == 0 && file_identity(w, &bi))
         stat_from_info(st, &bi);
+    if (r == 0 && !S_ISDIR(st->st_mode))
+    {
+        /* "file/" names a directory: POSIX refuses it for anything else */
+        size_t n = strlen(path);
+        if (n > 1 && (path[n - 1] == '/' || path[n - 1] == '\\')) { errno = ENOTDIR; r = -1; }
+    }
+    else if (r != 0 && errno == ENOENT)
+        errno = enoent_or_enotdir(w);
     free(w);
     return r;
 }
@@ -2050,8 +2550,19 @@ int rpc_chdir(const char *path)
 {
     wchar_t *w;
     int r;
-    if (!(w = path_to_w(path))) return -1;
+    /* not the extended-length form: the process current directory is limited
+       to MAX_PATH - 2 characters (unless the machine sets LongPathsEnabled),
+       and a \\?\ current directory breaks relative paths under it */
+    if (!(w = path_to_w_short(path))) return -1;
     r = _wchdir(w);
+    if (r != 0)
+    {
+        /* the C runtime reports EINVAL for a file, ENOENT under a file */
+        DWORD attr = GetFileAttributesW(w);
+        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) errno = ENOTDIR;
+        else if (GetFullPathNameW(w, 0, NULL, NULL) >= MAX_PATH - 1) errno = ENAMETOOLONG;
+        else if (attr == INVALID_FILE_ATTRIBUTES && errno == ENOENT) errno = enoent_or_enotdir(w);
+    }
     free(w);
     return r;
 }
@@ -2099,9 +2610,66 @@ int rpc_lstat(const char *path, struct stat *st)
 int rpc_rename(const char *from, const char *to)
 {
     wchar_t *wf = path_to_w(from), *wt = path_to_w(to);
-    int r;
+    DWORD af, at, e;
+    int r = 0, fdir, tdir;
+
     if (!wf || !wt) { free(wf); free(wt); return -1; }
-    r = MoveFileExW(wf, wt, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED) ? 0 : fail_win();
+    af = GetFileAttributesW(wf);
+    at = GetFileAttributesW(wt);
+    if (af == INVALID_FILE_ATTRIBUTES)
+    {
+        e = GetLastError();
+        errno = e == ERROR_PATH_NOT_FOUND ? enoent_or_enotdir(wf) : errno_from_win(e);
+        r = -1;
+        goto done;
+    }
+    /* a symlink to a directory counts as the link (a non-directory), as on POSIX */
+    fdir = (af & FILE_ATTRIBUTE_DIRECTORY) && !(af & FILE_ATTRIBUTE_REPARSE_POINT);
+    if (at != INVALID_FILE_ATTRIBUTES)
+    {
+        tdir = (at & FILE_ATTRIBUTE_DIRECTORY) && !(at & FILE_ATTRIBUTE_REPARSE_POINT);
+        /* POSIX: a directory replaces only an empty directory, a file only a
+           non-directory.  MoveFileEx would let a directory replace a file. */
+        if (fdir && !tdir) { errno = ENOTDIR; r = -1; goto done; }
+        if (!fdir && tdir) { errno = EISDIR; r = -1; goto done; }
+        if (rpc_same_file_w(wf, wt))
+        {
+            /* the same entry (perhaps a change of letter case only) or two
+               links to one file: a plain move, and nothing gets removed */
+            if (!MoveFileExW(wf, wt, MOVEFILE_REPLACE_EXISTING)) r = fail_win();
+            goto done;
+        }
+    }
+
+    /* First choice: rename with POSIX semantics (Windows 10 1809+, NTFS),
+       which replaces a target that is open or read-only, as rename() does. */
+    if (posix_rename(wf, wt)) goto done;
+
+    if (at != INVALID_FILE_ATTRIBUTES)
+    {
+        if (fdir)
+        {
+            /* directory over a directory: allowed when the target is empty */
+            if (at & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(wt, at & ~FILE_ATTRIBUTE_READONLY);
+            if (!RemoveDirectoryW(wt))
+            {
+                e = GetLastError();
+                if (at & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(wt, at);
+                errno = e == ERROR_DIR_NOT_EMPTY ? ENOTEMPTY : errno_from_win(e);
+                r = -1;
+                goto done;
+            }
+        }
+        else if (at & FILE_ATTRIBUTE_READONLY)
+            SetFileAttributesW(wt, at & ~FILE_ATTRIBUTE_READONLY);  /* else "access denied" */
+    }
+    if (!MoveFileExW(wf, wt, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED))
+    {
+        e = GetLastError();
+        errno = e == ERROR_PATH_NOT_FOUND ? enoent_or_enotdir(wt) : errno_from_win(e);
+        r = -1;
+    }
+done:
     free(wf);
     free(wt);
     return r;
@@ -2109,10 +2677,12 @@ int rpc_rename(const char *from, const char *to)
 
 int rpc_access(const char *path, int mode)
 {
-    wchar_t *w = path_to_w(path);
+    wchar_t *w;
     int r;
-    if (!w) return -1;
+    if (path && posix_device_name(path)) return 0;
+    if (!(w = path_to_w(path))) return -1;
     r = _waccess(w, mode & (R_OK | W_OK));
+    if (r != 0 && errno == ENOENT) errno = enoent_or_enotdir(w);
     free(w);
     return r;
 }
@@ -2475,6 +3045,20 @@ void *rpc_dlopen(const char *file, int mode)
     if (!file) return GetModuleHandleW(NULL);
     if (!(w = path_to_w(file))) { SetLastError(ERROR_INVALID_NAME); dl_fail("dlopen", file); return NULL; }
     backslashify(w);
+    {
+        /* A file name with no extension gets ".dll" appended by the loader
+           (so a module extracted to a temporary name was never found); a
+           trailing dot tells it the name is complete. */
+        wchar_t *base = wcsrchr(w, L'\\');
+        base = base ? base + 1 : w;
+        /* (a full path only: a bare library name still means name.dll) */
+        if (*base && !wcschr(base, L'.') && (w[0] == L'\\' || (w[0] && w[1] == L':')))
+        {
+            size_t n = wcslen(w);
+            wchar_t *w2 = (wchar_t *)realloc(w, (n + 2) * sizeof(wchar_t));
+            if (w2) { w = w2; w[n] = L'.'; w[n + 1] = 0; }
+        }
+    }
     if (mode & RTLD_NOLOAD)
         h = GetModuleHandleW(w);
     else if (w[0] == L'\\' || (w[0] && w[1] == L':'))
@@ -2605,6 +3189,132 @@ static void sig_trampoline(int sig)
         a.sa_handler(sig);
 }
 
+/* --- signals from another process ---------------------------------------
+   Windows has no way to deliver a signal to a process, so kill() can only
+   terminate.  Between programs using this layer it can do what POSIX does:
+   a process that installs a handler for a signal (or ignores it) owns a
+   named event for it, and kill() sets that event when it exists.  A thread
+   in the receiver waits on its events and runs the handler -- on that
+   thread, as the C runtime runs a Ctrl-C handler.  With no handler there is
+   no event, and kill() terminates the process, which is the default action
+   of these signals anyway.
+
+   So `kill(pid, SIGUSR1)` reaches a server's log-reopening handler, and
+   SIGTERM runs the receiver's own shutdown code instead of ending it
+   mid-write.  The event is named for the process and signal; its default
+   security lets the same user (and administrators) signal it, as kill()
+   permits on POSIX.  It is tried in the Global namespace first, so that a
+   service can be signaled from a logon session, then in the session's own. */
+static HANDLE sig_event[RPC_NSIG];
+static HANDLE sig_wake = NULL, sig_thread = NULL;
+
+static void sig_event_name(wchar_t *buf, size_t n, int global, DWORD pid, int sig)
+{
+    _snwprintf(buf, n, L"%lsrampart-signal-%lu-%d", global ? L"Global\\" : L"Local\\", (unsigned long)pid, sig);
+    buf[n - 1] = 0;
+}
+
+static void sig_dispatch(int sig)
+{
+    struct sigaction a;
+
+    AcquireSRWLockShared(&sig_lock);
+    a = sig_act[sig];
+    ReleaseSRWLockShared(&sig_lock);
+    if (a.sa_flags & SA_RESETHAND)
+    {
+        AcquireSRWLockExclusive(&sig_lock);
+        sig_act[sig].sa_handler = SIG_DFL;
+        ReleaseSRWLockExclusive(&sig_lock);
+    }
+    if (a.sa_flags & SA_SIGINFO)
+    {
+        siginfo_t si;
+        memset(&si, 0, sizeof(si));
+        si.si_signo = sig;
+        if (a.sa_sigaction) a.sa_sigaction(sig, &si, NULL);
+    }
+    else if (a.sa_handler == SIG_DFL)
+    {
+        /* the handler went away after the event was set: the default action */
+        if (sig != SIGCHLD && sig != SIGCONT && sig != SIGWINCH && sig != SIGURG)
+            ExitProcess(128 + (UINT)sig);
+    }
+    else if (a.sa_handler && a.sa_handler != SIG_IGN)
+        a.sa_handler(sig);
+}
+
+static DWORD WINAPI sig_watcher(LPVOID arg)
+{
+    (void)arg;
+    for (;;)
+    {
+        HANDLE list[RPC_NSIG + 1];
+        int sigs[RPC_NSIG + 1], n = 1, i;
+        DWORD r;
+
+        list[0] = sig_wake;
+        AcquireSRWLockShared(&sig_lock);
+        for (i = 1; i < RPC_NSIG && n < MAXIMUM_WAIT_OBJECTS; i++)
+            if (sig_event[i]) { list[n] = sig_event[i]; sigs[n] = i; n++; }
+        ReleaseSRWLockShared(&sig_lock);
+
+        r = WaitForMultipleObjects((DWORD)n, list, FALSE, INFINITE);
+        if (r == WAIT_FAILED) { Sleep(50); continue; }      /* a handle was closed under us: rebuild */
+        if (r > WAIT_OBJECT_0 && r < WAIT_OBJECT_0 + (DWORD)n)
+            sig_dispatch(sigs[r - WAIT_OBJECT_0]);
+        /* r == WAIT_OBJECT_0: the set of events changed */
+    }
+    return 0;
+}
+
+/* called with sig_lock held exclusively: have (or drop) the event for sig */
+static void sig_listen(int sig, int on)
+{
+    wchar_t name[96];
+
+    if (sig <= 0 || sig >= RPC_NSIG || sig == SIGKILL || sig == SIGSTOP) return;
+    if (on && !sig_event[sig])
+    {
+        sig_event_name(name, 96, 1, GetCurrentProcessId(), sig);
+        sig_event[sig] = CreateEventW(NULL, FALSE, FALSE, name);
+        if (!sig_event[sig])
+        {
+            sig_event_name(name, 96, 0, GetCurrentProcessId(), sig);
+            sig_event[sig] = CreateEventW(NULL, FALSE, FALSE, name);
+        }
+        if (!sig_event[sig]) return;
+        if (!sig_wake) sig_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+        if (sig_wake && !sig_thread) sig_thread = CreateThread(NULL, 0, sig_watcher, NULL, 0, NULL);
+        if (sig_wake) SetEvent(sig_wake);
+    }
+    /* Once made, the event stays for the life of the process: the watcher
+       may be waiting on it, and a signal that arrives after the handler is
+       reset gets the default action from sig_dispatch(). */
+    (void)on;
+}
+
+/* kill(): 1 if pid has a handler for sig and it was signaled */
+static int sig_send(DWORD pid, int sig)
+{
+    wchar_t name[96];
+    HANDLE h;
+    int g;
+
+    if (sig <= 0 || sig >= RPC_NSIG || sig == SIGKILL || sig == SIGSTOP) return 0;
+    for (g = 1; g >= 0; g--)
+    {
+        sig_event_name(name, 96, g, pid, sig);
+        if ((h = OpenEventW(EVENT_MODIFY_STATE, FALSE, name)) != NULL)
+        {
+            BOOL ok = SetEvent(h);
+            CloseHandle(h);
+            if (ok) return 1;
+        }
+    }
+    return 0;
+}
+
 int rpc_sigaction(int sig, const struct sigaction *act, struct sigaction *old)
 {
     if (sig <= 0 || sig >= RPC_NSIG || ((sig == SIGKILL || sig == SIGSTOP) && act))
@@ -2614,7 +3324,12 @@ int rpc_sigaction(int sig, const struct sigaction *act, struct sigaction *old)
     }
     AcquireSRWLockExclusive(&sig_lock);
     if (old) *old = sig_act[sig];
-    if (act) sig_act[sig] = *act;
+    if (act)
+    {
+        sig_act[sig] = *act;
+        /* reachable from other processes while handled or ignored (see above) */
+        sig_listen(sig, (act->sa_flags & SA_SIGINFO) ? act->sa_sigaction != NULL : act->sa_handler != SIG_DFL);
+    }
     ReleaseSRWLockExclusive(&sig_lock);
 
     if (act && crt_signal(sig))
@@ -2708,7 +3423,9 @@ unsigned int rpc_alarm(unsigned int seconds)
  * 9. processes: spawn, wait, kill
  * ====================================================================== */
 
-typedef struct proc { pid_t pid; HANDLE h; int killsig; struct proc *next; } proc;
+/* job: the job object the child was started in (NULL if that failed), so
+   that everything it started can be found again: see rpc_kill_tree() */
+typedef struct proc { pid_t pid; HANDLE h; HANDLE job; int killsig; struct proc *next; } proc;
 static proc *procs;
 static SRWLOCK proc_lock = SRWLOCK_INIT;
 static SRWLOCK spawn_lock = SRWLOCK_INIT;
@@ -2736,6 +3453,7 @@ static void proc_sweep(void)
         {
             *pp = e->next;
             CloseHandle(e->h);
+            if (e->job) CloseHandle(e->job);
             free(e);
         }
         else pp = &e->next;
@@ -2743,14 +3461,15 @@ static void proc_sweep(void)
     ReleaseSRWLockExclusive(&proc_lock);
 }
 
-static void proc_add(pid_t pid, HANDLE h)
+static void proc_add(pid_t pid, HANDLE h, HANDLE job)
 {
     proc *e = (proc *)calloc(1, sizeof(*e));
     InitOnceExecuteOnce(&proc_once, proc_init, NULL, NULL);
     proc_sweep();
-    if (!e) { CloseHandle(h); return; }
+    if (!e) { CloseHandle(h); if (job) CloseHandle(job); return; }
     e->pid = pid;
     e->h = h;
+    e->job = job;
     AcquireSRWLockExclusive(&proc_lock);
     e->next = procs;
     procs = e;
@@ -2770,7 +3489,13 @@ static int status_from_exit(DWORD code, int killsig)
         case 0xC000001D: /* STATUS_ILLEGAL_INSTRUCTION */ return SIGILL;
         case 0xC0000409: /* STATUS_STACK_BUFFER_OVERRUN (fail-fast, abort) */ return SIGABRT;
         case 0xC000013A: /* STATUS_CONTROL_C_EXIT */      return SIGINT;
-        default:         return (int)((code & 0xff) << 8);
+        default:
+            /* exit(n) keeps the low byte, as on POSIX.  A Windows program's
+               status that is not one (an HRESULT or NTSTATUS such as
+               0x80131500) but happens to end in a zero byte would read as
+               success: report those as failure. */
+            if (code > 0xffff && (code & 0xff) == 0) return 255 << 8;
+            return (int)((code & 0xff) << 8);
     }
 }
 
@@ -2827,6 +3552,7 @@ pid_t rpc_waitpid(pid_t pid, int *status, int options)
         if (!GetExitCodeProcess(e->h, &code)) code = 1;
         if (status) *status = status_from_exit(code, e->killsig);
         CloseHandle(e->h);
+        if (e->job) CloseHandle(e->job);
         free(e);
         return pids[i];
     }
@@ -2843,7 +3569,7 @@ int rpc_kill(pid_t pid, int sig)
 {
     HANDLE h = NULL;
     proc *e;
-    int own = 0;
+    int own = 0, closeh = 0;
 
     if (sig < 0 || sig >= RPC_NSIG) { errno = EINVAL; return -1; }
     if (pid <= 0) { errno = ENOSYS; return -1; }      /* no process groups */
@@ -2861,8 +3587,18 @@ int rpc_kill(pid_t pid, int sig)
 
     AcquireSRWLockShared(&proc_lock);
     for (e = procs; e; e = e->next)
-        if (e->pid == pid) { h = e->h; own = 1; break; }
+        if (e->pid == pid)
+        {
+            /* a copy made under the lock: waitpid() on another thread may
+               close the table's handle at any moment */
+            own = 1;
+            if (!DuplicateHandle(GetCurrentProcess(), e->h, GetCurrentProcess(), &h, 0, FALSE, DUPLICATE_SAME_ACCESS))
+                h = NULL;
+            break;
+        }
     ReleaseSRWLockShared(&proc_lock);
+    if (own && !h) { errno = ESRCH; return -1; }
+    closeh = 1;                 /* ours either way: duplicated here or opened below */
 
     if (!own)
     {
@@ -2887,7 +3623,7 @@ int rpc_kill(pid_t pid, int sig)
     {
         DWORD code;
         int alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
-        if (!own) CloseHandle(h);
+        if (closeh) CloseHandle(h);
         if (alive) return 0;
         if (own)
         {
@@ -2903,8 +3639,12 @@ int rpc_kill(pid_t pid, int sig)
         return -1;
     }
 
-    if (default_ignored(sig)) { if (!own) CloseHandle(h); return 0; }
-    if (sig == SIGSTOP || sig == SIGTSTP) { if (!own) CloseHandle(h); errno = ENOSYS; return -1; }
+    /* a program using this layer that handles (or ignores) the signal gets
+       it delivered (see "signals from another process") */
+    if (sig_send((DWORD)pid, sig)) { if (closeh) CloseHandle(h); return 0; }
+
+    if (default_ignored(sig)) { if (closeh) CloseHandle(h); return 0; }
+    if (sig == SIGSTOP || sig == SIGTSTP) { if (closeh) CloseHandle(h); errno = ENOSYS; return -1; }
 
     /* Windows has no way to deliver a signal: every other signal ends the
        process at once, as SIGKILL would. */
@@ -2912,7 +3652,7 @@ int rpc_kill(pid_t pid, int sig)
     {
         DWORD code;
         int gone = GetExitCodeProcess(h, &code) && code != STILL_ACTIVE;
-        if (!own) CloseHandle(h);
+        if (closeh) CloseHandle(h);
         if (gone) return 0;
         return fail_win();
     }
@@ -2923,8 +3663,135 @@ int rpc_kill(pid_t pid, int sig)
             if (e->pid == pid) { e->killsig = sig; break; }
         ReleaseSRWLockExclusive(&proc_lock);
     }
-    else CloseHandle(h);
+    CloseHandle(h);
     return 0;
+}
+
+/* The processes whose chain of parents leads to `root', terminated.  A
+   parent id outlives its process and can be reused, so a process counts
+   only if it was started after the one it names as its parent. */
+static void kill_descendants(DWORD root, const FILETIME *root_start, UINT code)
+{
+    struct pe { DWORD pid, ppid; FILETIME start; int in; } *all = NULL;
+    PROCESSENTRY32W pe;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    size_t n = 0, cap = 0, i, j;
+    int grew = 1;
+    DWORD self = GetCurrentProcessId();
+
+    if (snap == INVALID_HANDLE_VALUE) return;
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe))
+        do
+        {
+            if (n == cap)
+            {
+                struct pe *t = (struct pe *)realloc(all, (cap = cap ? cap * 2 : 256) * sizeof(*all));
+                if (!t) break;
+                all = t;
+            }
+            all[n].pid = pe.th32ProcessID;
+            all[n].ppid = pe.th32ParentProcessID;
+            all[n].in = 0;
+            memset(&all[n].start, 0, sizeof(FILETIME));
+            n++;
+        } while (Process32NextW(snap, &pe));
+    CloseHandle(snap);
+
+    while (grew)
+    {
+        grew = 0;
+        for (i = 0; i < n; i++)
+        {
+            const FILETIME *pstart = NULL;
+            FILETIME c, x, k, u;
+            HANDLE h;
+
+            if (all[i].in || all[i].pid == root || all[i].pid == self || !all[i].pid) continue;
+            if (all[i].ppid == root) pstart = root_start;
+            else
+                for (j = 0; j < n; j++)
+                    if (all[j].in && all[j].pid == all[i].ppid) { pstart = &all[j].start; break; }
+            if (!pstart) continue;
+            if (!(h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, all[i].pid))) continue;
+            if (GetProcessTimes(h, &c, &x, &k, &u) && CompareFileTime(&c, pstart) >= 0)
+            {
+                all[i].start = c;
+                all[i].in = 1;
+                grew = 1;
+            }
+            else all[i].ppid = 0;       /* not its child: do not ask again */
+            CloseHandle(h);
+        }
+    }
+    for (i = 0; i < n; i++)
+    {
+        HANDLE h;
+        if (!all[i].in || !(h = OpenProcess(PROCESS_TERMINATE, FALSE, all[i].pid))) continue;
+        TerminateProcess(h, code);
+        CloseHandle(h);
+    }
+    free(all);
+}
+
+/* kill() for a child of ours, and the end of everything that child started.
+   What exec()'s timeout needs: the child is often only a wrapper (the shell
+   of shell(), cmd.exe for a batch file) that starts the real command and
+   waits for it, and a wrapper that is terminated here takes nothing with
+   it -- on POSIX the shell usually exec()s the command, so the signal
+   reaches the command itself.  The child gets `sig' as rpc_kill() sends it
+   (a program using this layer can still handle it); its descendants are
+   terminated: the ones still in the job the child was started in, and the
+   ones reached through their parents (Git's bash starts its commands
+   outside the job). */
+int rpc_kill_tree(pid_t pid, int sig)
+{
+    HANDLE job = NULL;
+    proc *e;
+    int r, pass, have_start = 0;
+    FILETIME start, x, k, u;
+
+    AcquireSRWLockShared(&proc_lock);
+    for (e = procs; e; e = e->next)
+        if (e->pid == pid)
+        {
+            have_start = GetProcessTimes(e->h, &start, &x, &k, &u) != 0;
+            if (e->job && !DuplicateHandle(GetCurrentProcess(), e->job, GetCurrentProcess(), &job, 0, FALSE, DUPLICATE_SAME_ACCESS))
+                job = NULL;
+            break;
+        }
+    ReleaseSRWLockShared(&proc_lock);
+
+    r = rpc_kill(pid, sig);
+    if (sig == 0 || default_ignored(sig) || sig == SIGSTOP || sig == SIGTSTP) { if (job) CloseHandle(job); return r; }
+    if (have_start) kill_descendants((DWORD)pid, &start, 128 + (UINT)sig);
+    if (!job) return r;
+
+    /* a descendant can start another while this runs: look again, a few times */
+    for (pass = 0; pass < 4; pass++)
+    {
+        struct { JOBOBJECT_BASIC_PROCESS_ID_LIST l; ULONG_PTR more[1023]; } ids;
+        DWORD i, n, killed = 0;
+
+        memset(&ids, 0, sizeof(ids));
+        if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, &ids, sizeof(ids), NULL) &&
+            GetLastError() != ERROR_MORE_DATA)
+            break;
+        n = ids.l.NumberOfProcessIdsInList;
+        if (n > 1024) n = 1024;
+        for (i = 0; i < n; i++)
+        {
+            DWORD id = (DWORD)ids.l.ProcessIdList[i];
+            HANDLE h;
+            if (id == (DWORD)pid || id == GetCurrentProcessId()) continue;
+            if (!(h = OpenProcess(PROCESS_TERMINATE, FALSE, id))) continue;
+            if (TerminateProcess(h, 128 + (UINT)sig)) killed++;
+            CloseHandle(h);
+        }
+        if (!killed) break;
+    }
+    CloseHandle(job);
+    return r;
 }
 
 /* --- rpc_spawn --- */
@@ -3269,7 +4136,9 @@ static DWORD WINAPI relay_thread(LPVOID arg)
     {
         /* child's stdout/stderr -> socket; the pipe breaks when every
            writer (the child and anything it passed the handle to) is gone */
-        while (ReadFile(r->h, buf, bufsz, &done, NULL) && done)
+        /* (a read of 0 bytes is a writer's zero-length write, not the end:
+           that comes as ERROR_BROKEN_PIPE) */
+        while (ReadFile(r->h, buf, bufsz, &done, NULL))
         {
             for (q = buf, n = (int)done; n > 0; )
             {
@@ -3298,6 +4167,7 @@ pid_t rpc_spawn(const char *file, char *const argv[], const rpc_spawn_opts *o)
     relay *rel[3] = { NULL, NULL, NULL };
     HANDLE list[64];
     DWORD oldflags[64], cflags, err = 0;
+    HANDLE job = NULL;
     int nlist = 0, i, j, batch, detach;
     STARTUPINFOEXW si;
     PROCESS_INFORMATION pi;
@@ -3311,7 +4181,43 @@ pid_t rpc_spawn(const char *file, char *const argv[], const rpc_spawn_opts *o)
     if (!file || !*file) { errno = ENOENT; return -1; }
     if (o->nkeep < 0 || o->nkeep > 60) { errno = EINVAL; return -1; }
 
-    if (!(app = resolve_program(file))) return -1;
+    /* A relative program path with a directory part ("./tool", "bin/x") is
+       looked up from the child's directory when one is given: POSIX does
+       chdir(cwd) and then exec, so that is where it resolves there. */
+    if (o->cwd && *o->cwd && (strchr(file, '/') || strchr(file, '\\')) &&
+        !(file[0] == '/' || file[0] == '\\' || (file[0] && file[1] == ':')))
+    {
+        size_t a = strlen(o->cwd), b = strlen(file);
+        char *joined = (char *)malloc(a + b + 2);
+        if (!joined) { errno = ENOMEM; return -1; }
+        memcpy(joined, o->cwd, a);
+        joined[a] = '/';
+        memcpy(joined + a + 1, file, b + 1);
+        app = resolve_program(joined);
+        free(joined);
+        if (app)
+        {
+            /* absolute, since the child starts in another directory */
+            DWORD fn = GetFullPathNameW(app, 0, NULL, NULL);
+            wchar_t *full = fn ? (wchar_t *)malloc(((size_t)fn + 1) * sizeof(wchar_t)) : NULL;
+            if (full && GetFullPathNameW(app, fn + 1, full, NULL)) { free(app); app = full; }
+            else free(full);
+        }
+    }
+    else
+        app = resolve_program(file);
+    if (!app)
+    {
+        /* a directory is "permission denied" to exec(), not "not found" */
+        wchar_t *wf = errno == ENOENT ? path_to_w(file) : NULL;
+        if (wf)
+        {
+            DWORD attr = GetFileAttributesW(wf);
+            free(wf);
+            errno = (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) ? EACCES : ENOENT;
+        }
+        return -1;
+    }
     batch = is_batch(app) && !(o->flags & RPC_SPAWN_VERBATIM);
     if (!(cmd = build_cmdline(app, argv, batch, (o->flags & RPC_SPAWN_VERBATIM) != 0))) goto fail_errno;
     if (o->envp && !(env = build_env(o->envp))) goto fail_errno;
@@ -3325,10 +4231,14 @@ pid_t rpc_spawn(const char *file, char *const argv[], const rpc_spawn_opts *o)
         for (i = 0; i < o->nkeep; i++)
             if (rpc_is_socket(o->keep_fds[i]) && sock_get((SOCKET)o->keep_fds[i], &pflags) &&
                 (pflags & SF_PIPE))
-                pl += (size_t)snprintf(pv + pl, sizeof(pv) - pl, "%s%d", pl ? "," : "", o->keep_fds[i]);
+            {
+                int w = snprintf(pv + pl, sizeof(pv) - pl, "%s%d", pl ? "," : "", o->keep_fds[i]);
+                if (w < 0 || (size_t)w >= sizeof(pv) - pl) { pv[pl] = 0; break; }   /* full: never past the end */
+                pl += (size_t)w;
+            }
         if (pl && !(env = env_with(env, L"RPC_PIPE_FDS", pv))) goto fail_errno;
     }
-    if (o->cwd && !(wcwd = path_to_w(o->cwd))) goto fail_errno;
+    if (o->cwd && !(wcwd = path_to_w_short(o->cwd))) goto fail_errno;
     if (wcwd) backslashify(wcwd);
     if (batch)
     {
@@ -3442,7 +4352,13 @@ pid_t rpc_spawn(const char *file, char *const argv[], const rpc_spawn_opts *o)
     }
 
     cflags = CREATE_UNICODE_ENVIRONMENT;
-    if (detach) cflags |= DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    /* A detached child gets a console of its own with no window
+       (CREATE_NO_WINDOW), not none at all (DETACHED_PROCESS): with none,
+       every console program it starts in turn opens a visible window.  The
+       same when this process has no console window (a daemon, a GUI host)
+       and the child would otherwise be given a new visible one. */
+    if (detach) cflags |= CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+    else if (!o->pseudo_console && !GetConsoleWindow()) cflags |= CREATE_NO_WINDOW;
     if (o->flags & RPC_SPAWN_NEW_GROUP) cflags |= CREATE_NEW_PROCESS_GROUP;
 
     /* Only the listed handles reach the child.  They must be inheritable
@@ -3480,9 +4396,27 @@ pid_t rpc_spawn(const char *file, char *const argv[], const rpc_spawn_opts *o)
         si.lpAttributeList = attrs;
         cflags |= EXTENDED_STARTUPINFO_PRESENT;
     }
+    /* a child we keep is started suspended, so that it is in its job (see
+       rpc_kill_tree) before it can start anything itself */
+    if (!detach) cflags |= CREATE_SUSPENDED;
     ok = CreateProcessW(batch ? comspec : app, cmd, NULL, NULL, nlist > 0, cflags,
                         env, wcwd, &si.StartupInfo, &pi);
     if (!ok) err = GetLastError();
+    else if (!detach)
+    {
+        if ((job = CreateJobObjectW(NULL, NULL)))
+        {
+            /* no limits, and none of ours inherited as a surprise: a
+               program that asks to leave the job (browsers, launchers)
+               may; closing the job ends nothing */
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION li;
+            memset(&li, 0, sizeof(li));
+            li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li));
+            if (!AssignProcessToJobObject(job, pi.hProcess)) { CloseHandle(job); job = NULL; }
+        }
+        ResumeThread(pi.hThread);
+    }
 restore:
     for (i = 0; i < nlist; i++)
         if (!(oldflags[i] & HANDLE_FLAG_INHERIT))
@@ -3523,7 +4457,7 @@ restore:
 
     CloseHandle(pi.hThread);
     if (detach) CloseHandle(pi.hProcess);   /* not our child to wait for */
-    else proc_add((pid_t)pi.dwProcessId, pi.hProcess);
+    else proc_add((pid_t)pi.dwProcessId, pi.hProcess, job);
     return (pid_t)pi.dwProcessId;
 
 fail_relays:
@@ -3552,12 +4486,13 @@ fail_errno:
 
 /* --- Windows certificate store -> PEM bundle --- */
 
-/* append every certificate in one system store; returns how many */
+/* append every certificate in one system store; returns how many, or -1
+   when a write failed (disk full): the bundle would be cut short */
 static int write_store_certs(HANDLE h, const wchar_t *storename)
 {
     HCERTSTORE store = CertOpenSystemStoreW(0, storename);
     PCCERT_CONTEXT cert = NULL;
-    int n = 0;
+    int n = 0, failed = 0;
 
     if (!store) return 0;
     while ((cert = CertEnumCertificatesInStore(store, cert)))
@@ -3571,20 +4506,20 @@ static int write_store_certs(HANDLE h, const wchar_t *storename)
         if (CryptBinaryToStringA(cert->pbCertEncoded, cert->cbCertEncoded,
                                  CRYPT_STRING_BASE64HEADER | CRYPT_STRING_NOCR, pem, &len))
         {
-            WriteFile(h, pem, len, &done, NULL);
+            if (!WriteFile(h, pem, len, &done, NULL) || done != len) failed = 1;
             n++;
         }
         free(pem);
     }
     CertCloseStore(store, 0);
-    return n;
+    return failed ? -1 : n;
 }
 
 static int write_ca_bundle(const wchar_t *path)
 {
     wchar_t tmp[MAX_PATH + 16];
     HANDLE h;
-    int n;
+    int n, n2;
 
     swprintf(tmp, MAX_PATH + 16, L"%ls.%lu", path, (unsigned long)GetCurrentProcessId());
     h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -3594,7 +4529,8 @@ static int write_ca_bundle(const wchar_t *path)
        first use, so a root no program on this machine has needed yet may
        be missing; <rampart>/etc/ca-bundle.crt overrides all of this). */
     n = write_store_certs(h, L"ROOT");
-    n += write_store_certs(h, L"AuthRoot");
+    n2 = write_store_certs(h, L"AuthRoot");
+    n = (n < 0 || n2 < 0) ? 0 : n + n2;     /* an incomplete bundle is not installed */
     CloseHandle(h);
     /* replace the old bundle in one step, so readers never see half a file */
     if (!n || !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING))
@@ -3630,8 +4566,10 @@ const char *rpc_windows_ca_bundle(void)
                 GetSystemTimeAsFileTime(&now);
                 a.LowPart = now.dwLowDateTime;  a.HighPart = now.dwHighDateTime;
                 b.LowPart = fa.ftLastWriteTime.dwLowDateTime;  b.HighPart = fa.ftLastWriteTime.dwHighDateTime;
-                /* fresh enough: under a day old */
-                ok = a.QuadPart - b.QuadPart < 864000000000ULL || write_ca_bundle(path) == 0;
+                /* fresh enough: under a day old.  Otherwise write it again;
+                   if that fails the old bundle is still the one to use */
+                if (a.QuadPart - b.QuadPart >= 864000000000ULL) (void)write_ca_bundle(path);
+                ok = 1;
             }
             else
                 ok = write_ca_bundle(path) == 0;
@@ -4008,22 +4946,28 @@ ssize_t rpc_getdelim(char **line, size_t *cap, int delim, FILE *fp)
     if (!line || !cap || !fp) { errno = EINVAL; return -1; }
     if (!*line || !*cap)
     {
+        /* realloc: a buffer handed in with a zero capacity is still the caller's */
+        char *n = (char *)realloc(*line, 128);
+        if (!n) { errno = ENOMEM; return -1; }
+        *line = n;
         *cap = 128;
-        if (!(*line = (char *)malloc(*cap))) { errno = ENOMEM; return -1; }
     }
-    while ((c = getc(fp)) != EOF)
+    /* one lock for the line, not one for each character */
+    _lock_file(fp);
+    while ((c = _getc_nolock(fp)) != EOF)
     {
         if (len + 2 > *cap)
         {
             size_t ncap = *cap * 2;
             char *n = (char *)realloc(*line, ncap);
-            if (!n) { errno = ENOMEM; return -1; }
+            if (!n) { ungetc(c, fp); (*line)[len] = 0; _unlock_file(fp); errno = ENOMEM; return -1; }
             *line = n;
             *cap = ncap;
         }
         (*line)[len++] = (char)c;
         if (c == delim) break;
     }
+    _unlock_file(fp);
     (*line)[len] = 0;
     return (len == 0 && c == EOF) ? -1 : (ssize_t)len;
 }
@@ -4115,32 +5059,68 @@ static const char *zone_abbrev(int dst)
     return names[i];
 }
 
+/* rampart supplies local time from the tz database it ships (rp_tz.c):
+   offset, daylight flag and abbreviation at a UTC time, 0 on success. */
+static rpc_localtime_provider local_provider = NULL;
+
+void rpc_set_localtime_provider(rpc_localtime_provider fn)
+{
+    local_provider = fn;
+}
+
+/* What Windows itself knows about local time at t: SystemTimeToTz-
+   SpecificLocalTimeEx() applies the rule in force in t's year (the C
+   runtime applies today's rule to every year).  0 on success. */
+static int windows_local(time_t t, long *gmtoff, int *isdst)
+{
+    unsigned long long ft64;
+    FILETIME ft;
+    SYSTEMTIME utc, loc;
+    TIME_ZONE_INFORMATION tzi;
+    long long lsecs;
+
+    if (t < -11644473600LL || t > 910692730085LL) return -1;       /* FILETIME/SYSTEMTIME range */
+    ft64 = ((unsigned long long)(t + 11644473600LL)) * 10000000ULL;
+    ft.dwLowDateTime = (DWORD)(ft64 & 0xffffffff);
+    ft.dwHighDateTime = (DWORD)(ft64 >> 32);
+    if (!FileTimeToSystemTime(&ft, &utc)) return -1;
+    if (!SystemTimeToTzSpecificLocalTimeEx(NULL, &utc, &loc)) return -1;
+    lsecs = days_from_civil(loc.wYear, loc.wMonth, loc.wDay) * 86400LL +
+            loc.wHour * 3600LL + loc.wMinute * 60LL + loc.wSecond;
+    *gmtoff = (long)(lsecs - (long long)t);
+    *isdst = 0;
+    if (GetTimeZoneInformationForYear(loc.wYear, NULL, &tzi))
+        *isdst = *gmtoff != -(long)(tzi.Bias + tzi.StandardBias) * 60;
+    return 0;
+}
+
 struct tm *rpc_localtime_r(const time_t *tp, struct tm *out)
 {
-    rpc_crt_tm c;
-    __time64_t t = (__time64_t)*tp;
+    long off = 0;
+    int dst = 0;
+    const char *abbr = NULL;
+    time_t shifted;
 
-    if (*tp >= 0 && _localtime64_s(&c, &t) == 0)
-    {
-        memcpy(out, &c, sizeof(c));
-        out->tm_gmtoff = (long)(tm_fields_to_secs(out) - (long long)*tp);
-        out->tm_zone = zone_abbrev(out->tm_isdst > 0);
-        return out;
-    }
+    if (local_provider && local_provider(*tp, &off, &dst, &abbr) == 0)
+        ;                               /* from the tz database */
+    else if (windows_local(*tp, &off, &dst) == 0)
+        abbr = zone_abbrev(dst);
     else
     {
-        /* Outside the CRT's range (before 1970 or after 3000): no DST
-           rules are known there, so use the zone's standard offset. */
+        /* outside what Windows converts: the zone's standard offset */
         long west = 0;
-        time_t shifted;
         _tzset();
         _get_timezone(&west);
-        shifted = *tp - west;
-        if (!rpc_gmtime_r(&shifted, out)) return NULL;
-        out->tm_gmtoff = -west;
-        out->tm_zone = zone_abbrev(0);
-        return out;
+        off = -west;
+        dst = 0;
+        abbr = zone_abbrev(0);
     }
+    shifted = *tp + off;
+    if (!rpc_gmtime_r(&shifted, out)) return NULL;
+    out->tm_isdst = dst;
+    out->tm_gmtoff = off;
+    out->tm_zone = abbr;
+    return out;
 }
 
 struct tm *rpc_gmtime(const time_t *t)
@@ -4166,21 +5146,38 @@ time_t rpc_timegm(struct tm *tm)
 
 time_t rpc_mktime(struct tm *tm)
 {
-    rpc_crt_tm c;
-    __time64_t r;
-    time_t t;
+    /* The inverse of rpc_localtime_r(): find t whose local fields are the
+       given ones.  Start from the fields read as UTC, correct by the zone
+       offset found there, and repeat (two rounds settle it except inside a
+       daylight-saving gap, where the result is the time just past it, as
+       with glibc). */
+    long long want = tm_fields_to_secs(tm);
+    int hint = tm->tm_isdst, i;
+    struct tm x;
+    time_t t = (time_t)want;
 
-    memcpy(&c, tm, sizeof(c));
-    r = _mktime64(&c);
-    if (r == -1)
+    for (i = 0; i < 3; i++)
     {
-        /* outside the CRT's range: standard time, as rpc_localtime_r() */
-        long west = 0;
-        _tzset();
-        _get_timezone(&west);
-        r = (__time64_t)(tm_fields_to_secs(tm) + west);
+        if (!rpc_localtime_r(&t, &x)) return (time_t)-1;
+        if (tm_fields_to_secs(&x) == want) break;
+        t += (time_t)(want - tm_fields_to_secs(&x));
     }
-    t = (time_t)r;
+    /* a local time that occurs twice (clocks set back): tm_isdst chooses */
+    if (hint >= 0 && rpc_localtime_r(&t, &x) && (x.tm_isdst > 0) != (hint > 0))
+    {
+        time_t alt[2];
+        alt[0] = t - 3600;
+        alt[1] = t + 3600;
+        for (i = 0; i < 2; i++)
+        {
+            struct tm y;
+            if (rpc_localtime_r(&alt[i], &y) && tm_fields_to_secs(&y) == want && (y.tm_isdst > 0) == (hint > 0))
+            {
+                t = alt[i];
+                break;
+            }
+        }
+    }
     if (!rpc_localtime_r(&t, tm)) return (time_t)-1;
     return t;
 }
@@ -4192,18 +5189,44 @@ char *rpc_asctime(const struct tm *tm)
     return asctime(&c);
 }
 
-/* strftime() with glibc's behaviour where UCRT's differs: %z and %Z come
-   from the struct (UCRT uses the current zone), the GNU conversions
-   %k %l %P %s work, the - _ 0 ^ # flags and a field width are honoured,
-   %E and %O are accepted, and an unknown conversion is copied as is
-   (UCRT rejects the whole format). */
+static const char *const sf_wday[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+static const char *const sf_mon[] = { "January", "February", "March", "April", "May", "June", "July",
+                                      "August", "September", "October", "November", "December" };
+
+/* ISO 8601 week number (1-53) and the year it belongs to */
+static int iso_weeks_in(long long y)
+{
+    long long p = (y + y / 4 - y / 100 + y / 400) % 7, q;
+    y--;
+    q = (y + y / 4 - y / 100 + y / 400) % 7;
+    return (p == 4 || q == 3) ? 53 : 52;
+}
+
+static int iso_week(const struct tm *tm, long long *isoyear)
+{
+    long long y = (long long)tm->tm_year + 1900;
+    int wd = (tm->tm_wday + 6) % 7;                 /* Monday = 0 */
+    int w = (tm->tm_yday - wd + 10) / 7;
+
+    if (w < 1) { y--; w = iso_weeks_in(y); }
+    else if (w == 53 && iso_weeks_in(y) < 53) { y++; w = 1; }
+    *isoyear = y;
+    return w;
+}
+
+/* strftime() as glibc does it in the "C" locale, written out here rather
+   than passed to UCRT's: that one takes %c %x %X and the names from the
+   Windows user locale ("1/1/1970 4:00:00 PM"), which rpc_strptime() and
+   nl_langinfo() do not read back; rejects a year past 9999 or an unknown
+   conversion by failing the whole call; and takes %z %Z from the current
+   zone, not the struct.  The GNU conversions %k %l %P %s, the - _ 0 ^ #
+   flags and a field width work; %E and %O are accepted and ignored; an
+   unknown conversion is copied as is. */
 size_t rpc_strftime(char *buf, size_t max, const char *fmt, const struct tm *tm)
 {
-    rpc_crt_tm c;
     size_t len = 0;
     const char *f = fmt;
 
-    memcpy(&c, tm, sizeof(c));
     while (*f)
     {
         char tmp[256], flag = 0, conv;
@@ -4220,7 +5243,15 @@ size_t rpc_strftime(char *buf, size_t max, const char *fmt, const struct tm *tm)
         if (*f == '-' || *f == '_' || *f == '0' || *f == '^' || *f == '#') flag = *f++;
         while (isdigit((unsigned char)*f)) width = width * 10 + (*f++ - '0');
         if (*f == 'E' || *f == 'O') f++;
-        if (!(conv = *f)) { f = start; n = 0; break; }
+        if (!(conv = *f))
+        {
+            /* an unfinished conversion at the end is copied as written */
+            size_t rest = strlen(start);
+            if (len + rest >= max) return 0;
+            memcpy(buf + len, start, rest);
+            len += rest;
+            break;
+        }
         f++;
 
         switch (conv)
@@ -4238,25 +5269,69 @@ size_t rpc_strftime(char *buf, size_t max, const char *fmt, const struct tm *tm)
             case 'e': n = snprintf(tmp, sizeof(tmp), "%2d", tm->tm_mday); numeric = 1; break;
             case 'P': n = snprintf(tmp, sizeof(tmp), "%s", tm->tm_hour < 12 ? "am" : "pm"); break;
             case '%': tmp[0] = '%'; n = 1; break;
-            default:
+            case 'a': n = snprintf(tmp, sizeof(tmp), "%.3s", sf_wday[((tm->tm_wday % 7) + 7) % 7]); break;
+            case 'A': n = snprintf(tmp, sizeof(tmp), "%s", sf_wday[((tm->tm_wday % 7) + 7) % 7]); break;
+            case 'b':
+            case 'h': n = snprintf(tmp, sizeof(tmp), "%.3s", sf_mon[((tm->tm_mon % 12) + 12) % 12]); break;
+            case 'B': n = snprintf(tmp, sizeof(tmp), "%s", sf_mon[((tm->tm_mon % 12) + 12) % 12]); break;
+            case 'p': n = snprintf(tmp, sizeof(tmp), "%s", tm->tm_hour < 12 ? "AM" : "PM"); break;
+            case 'c': n = (int)rpc_strftime(tmp, sizeof(tmp), "%a %b %e %H:%M:%S %Y", tm); break;
+            case 'D':
+            case 'x': n = (int)rpc_strftime(tmp, sizeof(tmp), "%m/%d/%y", tm); break;
+            case 'F': n = (int)rpc_strftime(tmp, sizeof(tmp), "%Y-%m-%d", tm); break;
+            case 'r': n = (int)rpc_strftime(tmp, sizeof(tmp), "%I:%M:%S %p", tm); break;
+            case 'R': n = (int)rpc_strftime(tmp, sizeof(tmp), "%H:%M", tm); break;
+            case 'T':
+            case 'X': n = (int)rpc_strftime(tmp, sizeof(tmp), "%H:%M:%S", tm); break;
+            case 'n': tmp[0] = '\n'; n = 1; break;
+            case 't': tmp[0] = '\t'; n = 1; break;
+            case 'Y': n = snprintf(tmp, sizeof(tmp), "%lld", (long long)tm->tm_year + 1900); numeric = 1; break;
+            case 'C':
             {
-                char spec[3] = { '%', conv, 0 };
-                size_t r = strftime(tmp, sizeof(tmp), spec, &c);
-                if (r == 0 && conv != 'p')
-                {
-                    /* not something UCRT knows: copy the conversion */
-                    n = (int)(f - start);
-                    if (n >= (int)sizeof(tmp)) n = (int)sizeof(tmp) - 1;
-                    memcpy(tmp, start, (size_t)n);
-                    flag = 0;
-                    width = 0;
-                }
-                else
-                {
-                    n = (int)r;
-                    numeric = strchr("CdgGHIjmMSuUVwWyY", conv) != NULL;
-                }
+                long long y = (long long)tm->tm_year + 1900, c = y / 100;
+                if (y < 0 && y % 100) c--;                      /* floor */
+                n = snprintf(tmp, sizeof(tmp), "%02lld", c);
+                numeric = 1;
+                break;
             }
+            case 'y':
+            {
+                long long y = ((long long)tm->tm_year + 1900) % 100;
+                if (y < 0) y += 100;
+                n = snprintf(tmp, sizeof(tmp), "%02lld", y);
+                numeric = 1;
+                break;
+            }
+            case 'd': n = snprintf(tmp, sizeof(tmp), "%02d", tm->tm_mday); numeric = 1; break;
+            case 'H': n = snprintf(tmp, sizeof(tmp), "%02d", tm->tm_hour); numeric = 1; break;
+            case 'I': n = snprintf(tmp, sizeof(tmp), "%02d", tm->tm_hour % 12 ? tm->tm_hour % 12 : 12); numeric = 1; break;
+            case 'j': n = snprintf(tmp, sizeof(tmp), "%03d", tm->tm_yday + 1); numeric = 1; break;
+            case 'm': n = snprintf(tmp, sizeof(tmp), "%02d", tm->tm_mon + 1); numeric = 1; break;
+            case 'M': n = snprintf(tmp, sizeof(tmp), "%02d", tm->tm_min); numeric = 1; break;
+            case 'S': n = snprintf(tmp, sizeof(tmp), "%02d", tm->tm_sec); numeric = 1; break;
+            case 'u': n = snprintf(tmp, sizeof(tmp), "%d", tm->tm_wday == 0 ? 7 : tm->tm_wday); numeric = 1; break;
+            case 'w': n = snprintf(tmp, sizeof(tmp), "%d", tm->tm_wday); numeric = 1; break;
+            case 'U': n = snprintf(tmp, sizeof(tmp), "%02d", (tm->tm_yday + 7 - tm->tm_wday) / 7); numeric = 1; break;
+            case 'W': n = snprintf(tmp, sizeof(tmp), "%02d", (tm->tm_yday + 7 - (tm->tm_wday + 6) % 7) / 7); numeric = 1; break;
+            case 'V':
+            case 'G':
+            case 'g':
+            {
+                long long iy;
+                int w = iso_week(tm, &iy);
+                if (conv == 'V') n = snprintf(tmp, sizeof(tmp), "%02d", w);
+                else if (conv == 'G') n = snprintf(tmp, sizeof(tmp), "%lld", iy);
+                else n = snprintf(tmp, sizeof(tmp), "%02lld", ((iy % 100) + 100) % 100);
+                numeric = 1;
+                break;
+            }
+            default:
+                /* not a conversion: copy it as written */
+                n = (int)(f - start);
+                if (n >= (int)sizeof(tmp)) n = (int)sizeof(tmp) - 1;
+                memcpy(tmp, start, (size_t)n);
+                flag = 0;
+                width = 0;
         }
         if (n < 0) n = 0;
         if (n >= (int)sizeof(tmp)) n = (int)sizeof(tmp) - 1;
@@ -4327,9 +5402,12 @@ static int read_num(const char **sp, int maxdigits, int lo, int hi, int *out)
     return 1;
 }
 
-/* strptime() for the C locale, covering the conversions glibc documents.
-   %z stores the offset in tm_gmtoff, as glibc does. */
-char *rpc_strptime(const char *s, const char *fmt, struct tm *tm)
+/* the conversions; rpc_strptime() below completes the struct */
+#define SP_MON  1
+#define SP_MDAY 2
+#define SP_YDAY 4
+#define SP_YEAR 8
+static char *strptime_inner(const char *s, const char *fmt, struct tm *tm, unsigned *have)
 {
     int v, century = -1, yy = -1, pm = -1;
 
@@ -4365,24 +5443,25 @@ char *rpc_strptime(const char *s, const char *fmt, struct tm *tm)
                 while (isspace((unsigned char)*s)) s++;
                 if ((v = match_name(&s, mon_names, 12)) < 0) return NULL;
                 tm->tm_mon = v;
+                *have |= SP_MON;
                 break;
-            case 'c': if (!(s = rpc_strptime(s, "%a %b %e %H:%M:%S %Y", tm))) return NULL; break;
-            case 'D': if (!(s = rpc_strptime(s, "%m/%d/%y", tm))) return NULL; break;
-            case 'F': if (!(s = rpc_strptime(s, "%Y-%m-%d", tm))) return NULL; break;
-            case 'r': if (!(s = rpc_strptime(s, "%I:%M:%S %p", tm))) return NULL; break;
-            case 'R': if (!(s = rpc_strptime(s, "%H:%M", tm))) return NULL; break;
-            case 'T': if (!(s = rpc_strptime(s, "%H:%M:%S", tm))) return NULL; break;
-            case 'x': if (!(s = rpc_strptime(s, "%m/%d/%y", tm))) return NULL; break;
-            case 'X': if (!(s = rpc_strptime(s, "%H:%M:%S", tm))) return NULL; break;
+            case 'c': if (!(s = strptime_inner(s, "%a %b %e %H:%M:%S %Y", tm, have))) return NULL; break;
+            case 'D': if (!(s = strptime_inner(s, "%m/%d/%y", tm, have))) return NULL; break;
+            case 'F': if (!(s = strptime_inner(s, "%Y-%m-%d", tm, have))) return NULL; break;
+            case 'r': if (!(s = strptime_inner(s, "%I:%M:%S %p", tm, have))) return NULL; break;
+            case 'R': if (!(s = strptime_inner(s, "%H:%M", tm, have))) return NULL; break;
+            case 'T': if (!(s = strptime_inner(s, "%H:%M:%S", tm, have))) return NULL; break;
+            case 'x': if (!(s = strptime_inner(s, "%m/%d/%y", tm, have))) return NULL; break;
+            case 'X': if (!(s = strptime_inner(s, "%H:%M:%S", tm, have))) return NULL; break;
             case 'C': if (!read_num(&s, 2, 0, 99, &century)) return NULL; break;
             case 'd':
-            case 'e': if (!read_num(&s, 2, 1, 31, &tm->tm_mday)) return NULL; break;
+            case 'e': if (!read_num(&s, 2, 1, 31, &tm->tm_mday)) return NULL; *have |= SP_MDAY; break;
             case 'H':
             case 'k': if (!read_num(&s, 2, 0, 23, &tm->tm_hour)) return NULL; break;
             case 'I':
             case 'l': if (!read_num(&s, 2, 1, 12, &tm->tm_hour)) return NULL; if (tm->tm_hour == 12) tm->tm_hour = 0; if (pm == 1) tm->tm_hour += 12; break;
-            case 'j': if (!read_num(&s, 3, 1, 366, &v)) return NULL; tm->tm_yday = v - 1; break;
-            case 'm': if (!read_num(&s, 2, 1, 12, &v)) return NULL; tm->tm_mon = v - 1; break;
+            case 'j': if (!read_num(&s, 3, 1, 366, &v)) return NULL; tm->tm_yday = v - 1; *have |= SP_YDAY; break;
+            case 'm': if (!read_num(&s, 2, 1, 12, &v)) return NULL; tm->tm_mon = v - 1; *have |= SP_MON; break;
             case 'M': if (!read_num(&s, 2, 0, 59, &tm->tm_min)) return NULL; break;
             case 'S': if (!read_num(&s, 2, 0, 61, &tm->tm_sec)) return NULL; break;
             case 'p':
@@ -4415,7 +5494,7 @@ char *rpc_strptime(const char *s, const char *fmt, struct tm *tm)
             case 'g': if (!read_num(&s, 2, 0, 99, &v)) return NULL; break;
             case 'G': if (!read_num(&s, 4, 0, 9999, &v)) return NULL; break;
             case 'y': if (!read_num(&s, 2, 0, 99, &yy)) return NULL; break;
-            case 'Y': if (!read_num(&s, 4, -9999, 9999, &v)) return NULL; tm->tm_year = v - 1900; yy = -1; century = -1; break;
+            case 'Y': if (!read_num(&s, 4, -9999, 9999, &v)) return NULL; tm->tm_year = v - 1900; yy = -1; century = -1; *have |= SP_YEAR; break;
             case 'z':
             {
                 int sign, hh, mm = 0;
@@ -4439,11 +5518,49 @@ char *rpc_strptime(const char *s, const char *fmt, struct tm *tm)
             default: return NULL;
         }
     }
+    if (yy >= 0 || century >= 0) *have |= SP_YEAR;
     if (yy >= 0)
         tm->tm_year = century >= 0 ? century * 100 + yy - 1900 : (yy < 69 ? yy + 100 : yy);
     else if (century >= 0)
         tm->tm_year = century * 100 - 1900;
     return (char *)s;
+}
+
+/* strptime() for the C locale, covering the conversions glibc documents.
+   %z stores the offset in tm_gmtoff, as glibc does.  As glibc also does,
+   the fields the input implies are filled in: month and day of month from
+   a day of the year (%j), and the weekday and day of the year from a date. */
+char *rpc_strptime(const char *s, const char *fmt, struct tm *tm)
+{
+    static const int cum[2][13] = { { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365 },
+                                    { 0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366 } };
+    unsigned have = 0;
+    char *end = strptime_inner(s, fmt, tm, &have);
+    long long y;
+    int leap;
+
+    if (!end) return NULL;
+    y = (long long)tm->tm_year + 1900;
+    leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    if ((have & SP_YDAY) && !(have & (SP_MON | SP_MDAY)))
+    {
+        int m = 0;
+        if (tm->tm_yday >= 0 && tm->tm_yday < cum[leap][12])
+        {
+            while (m < 11 && tm->tm_yday >= cum[leap][m + 1]) m++;
+            tm->tm_mon = m;
+            tm->tm_mday = tm->tm_yday - cum[leap][m] + 1;
+            have |= SP_MON | SP_MDAY;
+        }
+    }
+    if ((have & (SP_MON | SP_MDAY)) == (SP_MON | SP_MDAY) && tm->tm_mon >= 0 && tm->tm_mon < 12)
+    {
+        long long days = days_from_civil(y, (unsigned)tm->tm_mon + 1, (unsigned)tm->tm_mday);
+        tm->tm_wday = (int)(((days % 7) + 11) % 7);         /* 1970-01-01 was a Thursday */
+        if (!(have & SP_YDAY))
+            tm->tm_yday = cum[leap][tm->tm_mon] + tm->tm_mday - 1;
+    }
+    return end;
 }
 
 void rpc_setproctitle(const char *fmt, ...)
@@ -4457,6 +5574,13 @@ int rpc_usleep(useconds_t usec)
     struct timespec ts;
     ts.tv_sec = (time_t)(usec / 1000000);
     ts.tv_nsec = (long)(usec % 1000000) * 1000L;
+    if (usec < 50000)
+    {
+        rpc_timer_short_begin();
+        pthread_delay_np(&ts);
+        rpc_timer_short_end();
+        return 0;
+    }
     pthread_delay_np(&ts);
     return 0;
 }
@@ -4470,16 +5594,123 @@ unsigned int rpc_sleep(unsigned int seconds)
     return 0;
 }
 
+/* strerror() in glibc's words.  The C runtime here says the same thing
+   differently ("Filename too long", "connection refused", "Not enough
+   space"), and a script that tests an error message -- or a test that
+   compares one -- should not have to know the platform. */
+char *rpc_strerror(int err)
+{
+    switch (err)
+    {
+        case EPERM:           return "Operation not permitted";
+        case ENOENT:          return "No such file or directory";
+        case ESRCH:           return "No such process";
+        case EINTR:           return "Interrupted system call";
+        case EIO:             return "Input/output error";
+        case ENXIO:           return "No such device or address";
+        case E2BIG:           return "Argument list too long";
+        case ENOEXEC:         return "Exec format error";
+        case EBADF:           return "Bad file descriptor";
+        case ECHILD:          return "No child processes";
+        case EAGAIN:          return "Resource temporarily unavailable";
+        case ENOMEM:          return "Cannot allocate memory";
+        case EACCES:          return "Permission denied";
+        case EFAULT:          return "Bad address";
+        case EBUSY:           return "Device or resource busy";
+        case EEXIST:          return "File exists";
+        case EXDEV:           return "Invalid cross-device link";
+        case ENODEV:          return "No such device";
+        case ENOTDIR:         return "Not a directory";
+        case EISDIR:          return "Is a directory";
+        case EINVAL:          return "Invalid argument";
+        case ENFILE:          return "Too many open files in system";
+        case EMFILE:          return "Too many open files";
+        case ENOTTY:          return "Inappropriate ioctl for device";
+        case EFBIG:           return "File too large";
+        case ENOSPC:          return "No space left on device";
+        case ESPIPE:          return "Illegal seek";
+        case EROFS:           return "Read-only file system";
+        case EMLINK:          return "Too many links";
+        case EPIPE:           return "Broken pipe";
+        case EDOM:            return "Numerical argument out of domain";
+        case ERANGE:          return "Numerical result out of range";
+        case EDEADLK:         return "Resource deadlock avoided";
+        case ENAMETOOLONG:    return "File name too long";
+        case ENOLCK:          return "No locks available";
+        case ENOSYS:          return "Function not implemented";
+        case ENOTEMPTY:       return "Directory not empty";
+        case EILSEQ:          return "Invalid or incomplete multibyte or wide character";
+        case EADDRINUSE:      return "Address already in use";
+        case EADDRNOTAVAIL:   return "Cannot assign requested address";
+        case EAFNOSUPPORT:    return "Address family not supported by protocol";
+        case EALREADY:        return "Operation already in progress";
+        case EBADMSG:         return "Bad message";
+        case ECANCELED:       return "Operation canceled";
+        case ECONNABORTED:    return "Software caused connection abort";
+        case ECONNREFUSED:    return "Connection refused";
+        case ECONNRESET:      return "Connection reset by peer";
+        case EDESTADDRREQ:    return "Destination address required";
+        case EHOSTUNREACH:    return "No route to host";
+        case EINPROGRESS:     return "Operation now in progress";
+        case EISCONN:         return "Transport endpoint is already connected";
+        case ELOOP:           return "Too many levels of symbolic links";
+        case EMSGSIZE:        return "Message too long";
+        case ENETDOWN:        return "Network is down";
+        case ENETRESET:       return "Network dropped connection on reset";
+        case ENETUNREACH:     return "Network is unreachable";
+        case ENOBUFS:         return "No buffer space available";
+        case ENOPROTOOPT:     return "Protocol not available";
+        case ENOTCONN:        return "Transport endpoint is not connected";
+        case ENOTSOCK:        return "Socket operation on non-socket";
+        case ENOTSUP:         return "Operation not supported";
+#if defined(EOPNOTSUPP) && EOPNOTSUPP != ENOTSUP
+        case EOPNOTSUPP:      return "Operation not supported";
+#endif
+        case EOVERFLOW:       return "Value too large for defined data type";
+        case EPROTO:          return "Protocol error";
+        case EPROTONOSUPPORT: return "Protocol not supported";
+        case EPROTOTYPE:      return "Protocol wrong type for socket";
+        case ETIMEDOUT:       return "Connection timed out";
+#if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
+        case EWOULDBLOCK:     return "Resource temporarily unavailable";
+#endif
+        default:              return (strerror)(err);
+    }
+}
+
 int rpc_strerror_r(int err, char *buf, size_t len)
 {
-    return strerror_s(buf, len, err);
+    const char *s = rpc_strerror(err);
+    size_t n = strlen(s);
+    if (!buf || !len) return ERANGE;
+    if (n >= len) { memcpy(buf, s, len - 1); buf[len - 1] = 0; return ERANGE; }
+    memcpy(buf, s, n + 1);
+    return 0;
 }
 
 int rpc_setenv(const char *name, const char *value, int overwrite)
 {
     if (!name || !*name || strchr(name, '=')) { errno = EINVAL; return -1; }
     if (!overwrite && getenv(name)) return 0;
-    if (_putenv_s(name, value ? value : "") != 0) { errno = EINVAL; return -1; }
+    if (!value || !*value)
+    {
+        /* The C runtime (and SetEnvironmentVariable through it) treats an
+           empty value as "remove", but POSIX keeps NAME= as a variable
+           that is set and empty.  Set a one-character value, then cut it
+           short in the runtime's table, and give the process environment
+           block (what child processes inherit) the empty value itself. */
+        char *v;
+        wchar_t *wn;
+        if (_putenv_s(name, " ") != 0) { errno = EINVAL; return -1; }
+        if ((v = getenv(name)) != NULL) *v = 0;
+        if ((wn = u8_to_w(name)) != NULL)
+        {
+            SetEnvironmentVariableW(wn, L"");
+            free(wn);
+        }
+        return 0;
+    }
+    if (_putenv_s(name, value) != 0) { errno = EINVAL; return -1; }
     return 0;
 }
 
@@ -5144,7 +6375,17 @@ int rpc_setrlimit(int resource, const struct rlimit *rl)
     {
         rlim_t want = rl->rlim_cur > CRT_FD_MAX ? CRT_FD_MAX : rl->rlim_cur;
         if (want < 512) want = 512;
+#if defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+#    define RPC_ASAN_BUILD 1
+#  endif
+#endif
+#ifndef RPC_ASAN_BUILD
+        /* (not under AddressSanitizer: the C runtime grows a table it
+           allocated before ASan took over the heap, which ASan reports as
+           a free of memory it does not own) */
         if (_setmaxstdio((int)want) == -1) { errno = EINVAL; return -1; }
+#endif
         return 0;
     }
     if (resource < 0 || resource > RLIMIT_AS) { errno = EINVAL; return -1; }
@@ -5381,3 +6622,233 @@ void rpc_freeifaddrs(struct ifaddrs *ifa)
 }
 
 #endif /* _WIN32 */
+
+/* --- exact file name spelling ------------------------------------------
+   1 if every component of `path` from byte offset `from` on is spelled as
+   the directory lists it -- same letter case, and the long name rather than
+   an 8.3 short name ("LONGNA~1.HTM").  The file system itself would accept
+   the other spellings; a web server must not (see rampart-server.c).  A
+   component that does not exist ends the check with 1: there is nothing to
+   alias, and the caller's own lookup reports it missing. */
+int rpc_path_spelled_exactly(const char *path, size_t from)
+{
+    size_t len, i, start;
+    char *copy;
+    int ok = 1;
+
+    if (!path) return 0;
+    len = strlen(path);
+    if (from > len) return 0;
+    if (!(copy = (char *)malloc(len + 1))) return 0;
+    memcpy(copy, path, len + 1);
+
+    i = from;
+    while (ok && i < len)
+    {
+        char save;
+        wchar_t *wpre, *wname;
+        WIN32_FIND_DATAW fd;
+        HANDLE h;
+
+        while (i < len && (copy[i] == '/' || copy[i] == '\\')) i++;
+        if (i >= len) break;
+        start = i;
+        while (i < len && copy[i] != '/' && copy[i] != '\\') i++;
+        save = copy[i];
+        copy[i] = 0;
+        /* "." and ".." are not names in the directory */
+        if (!strcmp(copy + start, ".") || !strcmp(copy + start, "..")) { copy[i] = save; continue; }
+        /* a wildcard would make FindFirstFile match something else */
+        if (strpbrk(copy + start, "*?<>\"")) { ok = 0; break; }
+        wpre = path_to_w(copy);                 /* the path up to and including this component */
+        wname = u8_to_w(copy + start);
+        if (!wpre || !wname) { free(wpre); free(wname); ok = 0; break; }
+        h = FindFirstFileW(wpre, &fd);
+        if (h == INVALID_HANDLE_VALUE)
+        {
+            free(wpre);
+            free(wname);
+            break;                              /* not there: nothing to alias */
+        }
+        FindClose(h);
+        if (wcscmp(fd.cFileName, wname) != 0) ok = 0;
+        free(wpre);
+        free(wname);
+        copy[i] = save;
+    }
+    free(copy);
+    return ok;
+}
+
+/* The same for a module named without its extension ("dir/hello" for
+   dir/hello.js or the directory dir/hello): the directories on the way are
+   checked as above, and the last name must be spelled as some entry
+   "name" or "name.<ext>" is. */
+int rpc_module_spelled_exactly(const char *path, size_t from)
+{
+    size_t len, stem;
+    char *pat;
+    wchar_t *wpat, *wstem;
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    int found = 0, exact = 0;
+    size_t slen;
+
+    if (!path) return 0;
+    len = strlen(path);
+    if (from > len) return 0;
+    while (len > from && (path[len - 1] == '/' || path[len - 1] == '\\')) len--;
+    for (stem = len; stem > from && path[stem - 1] != '/' && path[stem - 1] != '\\'; stem--) ;
+    if (stem >= len) return 1;                              /* nothing named */
+
+    /* the directories leading to it */
+    if (stem > from)
+    {
+        char *dir = (char *)malloc(stem + 1);
+        int ok;
+        if (!dir) return 0;
+        memcpy(dir, path, stem);
+        dir[stem] = 0;
+        ok = rpc_path_spelled_exactly(dir, from);
+        free(dir);
+        if (!ok) return 0;
+    }
+    if (memchr(path + stem, '*', len - stem) || memchr(path + stem, '?', len - stem)) return 0;
+
+    /* entries "name" and "name.*" */
+    if (!(pat = (char *)malloc(len + 3))) return 0;
+    memcpy(pat, path, len);
+    memcpy(pat + len, "*", 2);
+    wpat = path_to_w(pat);
+    pat[len] = 0;
+    wstem = u8_to_w(pat + stem);
+    free(pat);
+    if (!wpat || !wstem) { free(wpat); free(wstem); return 0; }
+    slen = wcslen(wstem);
+    h = FindFirstFileW(wpat, &fd);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            size_t n = wcslen(fd.cFileName);
+            if (n < slen || _wcsnicmp(fd.cFileName, wstem, slen) != 0) continue;
+            if (n > slen && fd.cFileName[slen] != L'.') continue;      /* "hello2.js" */
+            found = 1;
+            if (wcsncmp(fd.cFileName, wstem, slen) == 0) { exact = 1; break; }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    free(wpat);
+    free(wstem);
+    return !found || exact;
+}
+
+/* errno for the last Winsock error (WSAGetLastError()), for code that
+   reports a failed socket call made outside this layer -- by libevent, say
+   -- with strerror(errno).  The current errno if there is no Winsock error. */
+int rpc_wsa_errno(void)
+{
+    int e = WSAGetLastError();
+    return e ? errno_from_wsa(e) : errno;
+}
+
+/* ------------------------------------------------------------------ *
+ * timer resolution
+ * ------------------------------------------------------------------ *
+ * Waits on Windows end on the system timer tick, which is 15.6 ms by
+ * default: setTimeout(fn, 1) ran after about 17 ms and setTimeout(fn, 20)
+ * after 33.  While a timer shorter than 50 ms is pending, the tick is set to 1 ms
+ * (timeBeginPeriod), and it is put back when the last one is due.
+ *
+ * rpc_timer_need(seconds)  a timer of that length was just scheduled
+ * rpc_timer_check()        called when any timer runs
+ *
+ * rpc_timer_check() also runs every 100 ms from a system timer while the
+ * 1 ms tick is on, so a timer that is cleared before it runs does not
+ * leave the tick at 1 ms.  winmm is loaded on first use, so nothing
+ * links against it.
+ */
+static volatile LONG     rpc_tick_on = 0;
+static volatile LONGLONG rpc_tick_until = 0;      /* GetTickCount64() value */
+static UINT (WINAPI *rpc_time_begin)(UINT) = NULL;
+static UINT (WINAPI *rpc_time_end)(UINT) = NULL;
+static volatile LONG     rpc_tick_loaded = 0;
+static SRWLOCK           rpc_tick_lock = SRWLOCK_INIT;
+static HANDLE            rpc_tick_watch = NULL;   /* ends the 1 ms tick when it is no longer needed */
+
+static int rpc_tick_load(void)
+{
+    if (!rpc_tick_loaded)
+    {
+        HMODULE h = LoadLibraryA("winmm.dll");
+        if (h)
+        {
+            rpc_time_begin = (UINT (WINAPI *)(UINT))(void *)GetProcAddress(h, "timeBeginPeriod");
+            rpc_time_end   = (UINT (WINAPI *)(UINT))(void *)GetProcAddress(h, "timeEndPeriod");
+        }
+        InterlockedExchange(&rpc_tick_loaded, 1);
+    }
+    return rpc_time_begin && rpc_time_end;
+}
+
+/* runs on a system timer thread every 100 ms while the 1 ms tick is on */
+static VOID CALLBACK rpc_tick_watch_cb(PVOID arg, BOOLEAN fired)
+{
+    (void)arg; (void)fired;
+    rpc_timer_check();
+}
+
+void rpc_timer_need(double seconds)
+{
+    LONGLONG until;
+
+    if (!(seconds < 0.05) || !rpc_tick_load())
+        return;
+    if (seconds < 0) seconds = 0;
+    until = (LONGLONG)GetTickCount64() + (LONGLONG)(seconds * 1000.0) + 1;
+    AcquireSRWLockExclusive(&rpc_tick_lock);
+    if (until > rpc_tick_until)
+        rpc_tick_until = until;          /* the latest time a pending short timer is due */
+    if (!rpc_tick_on)
+    {
+        rpc_tick_on = 1;
+        rpc_time_begin(1);
+        /* a timer that is cleared never runs, so its running cannot be
+           what ends the 1 ms tick: this watch does, within 100 ms */
+        if (!rpc_tick_watch)
+            CreateTimerQueueTimer(&rpc_tick_watch, NULL, rpc_tick_watch_cb, NULL, 100, 100, WT_EXECUTEDEFAULT);
+    }
+    ReleaseSRWLockExclusive(&rpc_tick_lock);
+}
+
+void rpc_timer_check(void)
+{
+    HANDLE watch = NULL;
+
+    if (!rpc_tick_on)
+        return;
+    AcquireSRWLockExclusive(&rpc_tick_lock);
+    if (rpc_tick_on && (LONGLONG)GetTickCount64() >= rpc_tick_until)
+    {
+        rpc_tick_on = 0;
+        rpc_time_end(1);
+        watch = rpc_tick_watch;
+        rpc_tick_watch = NULL;
+    }
+    ReleaseSRWLockExclusive(&rpc_tick_lock);
+    if (watch)
+        DeleteTimerQueueTimer(NULL, watch, NULL);    /* does not wait: may be called from the watch itself */
+}
+
+/* A sleep shorter than 50 ms: 1 ms tick for its duration, so sleep(0.001)
+ * is about 1 ms and not one 15.6 ms tick.  The calls nest (the system
+ * counts them), so they are independent of the pending-timer state above. */
+void rpc_timer_short_begin(void)
+{
+    if (rpc_tick_load()) rpc_time_begin(1);
+}
+
+void rpc_timer_short_end(void)
+{
+    if (rpc_tick_load()) rpc_time_end(1);
+}

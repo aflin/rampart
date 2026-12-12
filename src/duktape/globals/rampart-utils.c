@@ -1351,7 +1351,7 @@ static int rp_path_has_dotdot(const char *p)
    with "/" (zip-slip protection). */
 static duk_ret_t duk_rp_payload_extract(duk_context *ctx)
 {
-    const char *destpath = REQUIRE_STRING(ctx, 0,
+    const char *destpath = REQUIRE_UTF8(ctx, 0,
         "payloadExtract: first arg must be a string (destination path)");
     if (!rp_has_zip_payload)
         RP_THROW(ctx, "payloadExtract: this rampart has no zip payload");
@@ -1564,7 +1564,7 @@ static duk_ret_t duk_rp_payload_extract(duk_context *ctx)
    Throws if no zip payload, entry missing, or read fails. */
 static duk_ret_t duk_rp_payload_get(duk_context *ctx)
 {
-    const char *path = REQUIRE_STRING(ctx, 0, "payloadGet: argument must be a string");
+    const char *path = REQUIRE_UTF8(ctx, 0, "payloadGet: argument must be a string");
     if (!rp_has_zip_payload)
         RP_THROW(ctx, "payloadGet: this rampart has no zip payload");
     if (rp_zip_init() != 0)
@@ -1607,7 +1607,7 @@ static duk_ret_t duk_rp_payload_offset(duk_context *ctx)
    Throws if the file can't be opened or isn't a valid zip. */
 static duk_ret_t duk_rp_zip_list(duk_context *ctx)
 {
-    const char *path = REQUIRE_STRING(ctx, 0,
+    const char *path = REQUIRE_UTF8(ctx, 0,
         "zipList: argument must be a string (zip path)");
     rp_zip_t *z = rp_zip_open(path);
     if (!z)
@@ -1634,9 +1634,9 @@ static duk_ret_t duk_rp_zip_list(duk_context *ctx)
    Throws on bad zip / missing entry / unsupported method. */
 static duk_ret_t duk_rp_zip_get(duk_context *ctx)
 {
-    const char *path = REQUIRE_STRING(ctx, 0,
+    const char *path = REQUIRE_UTF8(ctx, 0,
         "zipGet: first arg must be a string (zip path)");
-    const char *fn = REQUIRE_STRING(ctx, 1,
+    const char *fn = REQUIRE_UTF8(ctx, 1,
         "zipGet: second arg must be a string (entry name)");
 
     rp_zip_t *z = rp_zip_open(path);
@@ -1670,9 +1670,9 @@ static duk_ret_t duk_rp_zip_get(duk_context *ctx)
    of files written. */
 static duk_ret_t duk_rp_zip_extract(duk_context *ctx)
 {
-    const char *path = REQUIRE_STRING(ctx, 0,
+    const char *path = REQUIRE_UTF8(ctx, 0,
         "zipExtract: first arg must be a string (zip path)");
-    const char *destpath = REQUIRE_STRING(ctx, 1,
+    const char *destpath = REQUIRE_UTF8(ctx, 1,
         "zipExtract: second arg must be a string (destination path)");
 
     rp_zip_t *z = rp_zip_open(path);
@@ -1859,15 +1859,34 @@ static duk_ret_t duk_rp_zip_extract(duk_context *ctx)
 int rp_mkdir_parent(const char *path, mode_t mode)
 {
     char _path[PATH_MAX], *p;
-    mode_t old_umask=umask(0);
+    mode_t old_umask;
+    struct stat sb;
+
+    if (!path || !*path)
+    {
+        errno = ENOENT;
+        return -1;
+    }
+    if (strlen(path) >= sizeof(_path))
+    {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    old_umask=umask(0);
     errno=0;
     strcpy(_path, path);
 
     /* Move through the path string to recurisvely create directories */
     for (p = _path + 1; *p; p++)
     {
+#ifdef _WIN32
+        /* either separator; "C:" alone (the drive, at "C:/...") is not a directory to make */
+        if ((*p == '/' || *p == '\\') && !(p == _path + 2 && _path[1] == ':'))
+#else
         if (*p == '/')
+#endif
         {
+            char sep = *p;
             *p = '\0';
 
             if (mkdir(_path, mode) != 0)
@@ -1879,15 +1898,22 @@ int rp_mkdir_parent(const char *path, mode_t mode)
                 }
             }
 
-            *p = '/';
+            *p = sep;
         }
     }
 
     if (mkdir(path, mode) != 0)
     {
-        if (errno != EEXIST)
+        /* EEXIST is fine only if what exists is a directory (as mkdir -p) */
+        int e = errno;
+        if (e == EEXIST && (stat(path, &sb) != 0 || !S_ISDIR(sb.st_mode)))
+            e = EEXIST;
+        else if (e == EEXIST)
+            e = 0;
+        if (e)
         {
             (void)umask(old_umask);
+            errno = e;
             return -1;
         }
     }
@@ -2371,6 +2397,9 @@ duk_ret_t duk_rp_strToBuf(duk_context *ctx)
         return 1;
     }
 
+    /* a string becomes its UTF-8 bytes, not duktape's internal form */
+    (void)duk_rp_utf8_lstring(ctx, 0, NULL);
+
     if (!strcmp(opt, "dynamic"))
         duk_to_dynamic_buffer(ctx, 0, &sz);
     else if (!strcmp(opt, "fixed"))
@@ -2521,7 +2550,15 @@ static int rp_utf8_seq_len(const unsigned char *buf, size_t remaining)
     else if(b < 0xF5) { len = 4; cp = b & 0x07; }
     else return 0;
 
-    if(remaining < (size_t)len) return -len;   /* incomplete, not invalid */
+    if(remaining < (size_t)len)
+    {
+        /* incomplete, not invalid -- but only if the bytes that are
+         * there can belong to it ("caf\xE9." is Latin-1, not UTF-8 cut
+         * short, and used to lose its last character) */
+        for(k = 1; k < (int)remaining; k++)
+            if((buf[k] & 0xC0) != 0x80) return 0;
+        return -len;
+    }
 
     for(k = 1; k < len; k++)
     {
@@ -2532,6 +2569,58 @@ static int rp_utf8_seq_len(const unsigned char *buf, size_t remaining)
     if(len == 4 && (cp < 0x10000 || cp > 0x10FFFF)) return 0;
     if(cp >= 0xD800 && cp <= 0xDFFF) return 0;              /* surrogate */
     return len;
+}
+
+/* A surrogate pair written as two 3-byte sequences (CESU-8), which is
+ * what rampart wrote for a character above U+FFFF made in JS until every
+ * output path produced UTF-8.  Such bytes are still text: they are
+ * accepted here and rewritten as the 4-byte form by rp_charset_to_utf8,
+ * instead of sending the whole input down the windows-1252 path.
+ * Returns 6 for a pair, -1 for a pair cut off by the end of the input
+ * (a chunk boundary: the high half and at least one byte of the low
+ * half are there), 0 for anything else.  A lone surrogate is 0, and so
+ * is a high half that ends the input exactly: that stays invalid, as
+ * test/charset-test.js requires. */
+static int rp_cesu8_pair_len(const unsigned char *b, size_t remaining)
+{
+    if(remaining < 3 || b[0] != 0xED || (b[1] & 0xF0) != 0xA0 || (b[2] & 0xC0) != 0x80)
+        return 0;
+    if(remaining > 3 && b[3] != 0xED) return 0;
+    if(remaining > 4 && (b[4] & 0xF0) != 0xB0) return 0;
+    if(remaining > 5 && (b[5] & 0xC0) != 0x80) return 0;
+    if(remaining >= 6) return 6;
+    return remaining > 3 ? -1 : 0;
+}
+
+/* Rewrite the pairs in text[0..len) in place; returns the new length. */
+static size_t rp_cesu8_pairs_to_utf8(unsigned char *t, size_t len)
+{
+    unsigned char *in = t, *end = t + len, *out;
+
+    while(1)
+    {
+        in = (size_t)(end - in) >= 6 ? memchr(in, 0xED, (size_t)(end - in) - 5) : NULL;
+        if(!in) return len;
+        if(rp_cesu8_pair_len(in, (size_t)(end - in)) == 6) break;
+        in++;
+    }
+    out = in;
+    while(in < end)
+    {
+        if(*in == 0xED && rp_cesu8_pair_len(in, (size_t)(end - in)) == 6)
+        {
+            unsigned char b1 = in[1], b2 = in[2], b4 = in[4], b5 = in[5];
+            /* b1 + 1 adds back the 0x10000 that UTF-16 subtracts */
+            out[0] = 0xF0 | ((b1 + 1) & 0x1C) >> 2;
+            out[1] = 0x80 | ((b1 + 1) & 0x03) << 4 | (b2 & 0x3C) >> 2;
+            out[2] = 0x80 | (b2 & 0x03) << 4 | (b4 & 0x0F);
+            out[3] = b5;
+            in += 6; out += 4;
+        }
+        else
+            *out++ = *in++;
+    }
+    return (size_t)(out - t);
 }
 
 void rp_charset_detect(const unsigned char *buf, size_t len,
@@ -2564,6 +2653,12 @@ void rp_charset_detect(const unsigned char *buf, size_t len,
         if(buf[i] < 0x80) { i++; continue; }
         ascii = 0;
         n = rp_utf8_seq_len(buf + i, len - i);
+        if(n == 0)
+        {
+            int c = rp_cesu8_pair_len(buf + i, len - i);
+            if(c > 0) { i += (size_t)c; continue; }
+            if(c < 0) { out->tail_at = i; break; }   /* cut off: a chunk boundary */
+        }
         if(n <= 0)
         {
             /* A truncated sequence at the very end is not evidence of a
@@ -2660,6 +2755,7 @@ int rp_charset_to_utf8(const unsigned char *buf, size_t len,
         out->text = malloc(keep + extra + 1);
         if(!out->text) { if(err) *err = "out of memory"; return -1; }
         memcpy(out->text, buf + skip, keep);
+        keep = rp_cesu8_pairs_to_utf8((unsigned char *)out->text, keep);
         if(extra)
         {
             out->text[keep]     = (char)0xEF;
@@ -2795,7 +2891,7 @@ static const unsigned char *rp_charset_arg(duk_context *ctx, duk_idx_t idx,
     if(duk_is_buffer_data(ctx, idx))
         return (const unsigned char *)duk_get_buffer_data(ctx, idx, len);
     if(duk_is_string(ctx, idx))
-        return (const unsigned char *)duk_get_lstring(ctx, idx, len);
+        return (const unsigned char *)duk_rp_utf8_lstring(ctx, idx, len);
     return NULL;
 }
 
@@ -2887,7 +2983,9 @@ static duk_ret_t duk_rp_to_utf8(duk_context *ctx)
  * With no second argument the bytes are checked and, if they are not
  * valid UTF-8, decoded as windows-1252 (see rp_charset_detect).  Valid
  * UTF-8 and pure ASCII are passed through untouched, which is the
- * common case and stays a single scan. */
+ * common case and stays a single scan.  A surrogate pair written as two
+ * 3-byte sequences (CESU-8, from rampart before its output was UTF-8)
+ * counts as valid and comes back as the one 4-byte character. */
 duk_ret_t duk_rp_bufToStr(duk_context *ctx)
 {
     size_t len = 0;
@@ -3433,7 +3531,7 @@ duk_ret_t duk_process_getppid(duk_context *ctx)
 
 duk_ret_t duk_process_setproctitle(duk_context *ctx)
 {
-    const char *proctitle = REQUIRE_STRING(ctx, 0, "setProcTitle: argument must be a String");
+    const char *proctitle = REQUIRE_UTF8(ctx, 0, "setProcTitle: argument must be a String");
 
     if(strlen(proctitle) > 255)
         RP_THROW(ctx, "setProcTitle: String length must be less than 255 characters");
@@ -3444,7 +3542,7 @@ duk_ret_t duk_process_setproctitle(duk_context *ctx)
 
 duk_ret_t duk_rp_realpath(duk_context *ctx)
 {
-    const char *path = REQUIRE_STRING(ctx, 0, "realPath requires a String as its sole parameter");
+    const char *path = REQUIRE_UTF8(ctx, 0, "realPath requires a String as its sole parameter");
     char respath[PATH_MAX];
 
     errno=0;
@@ -3595,7 +3693,10 @@ void duk_rp_toHex(duk_context *ctx, duk_idx_t idx, int ucase)
        0xff).  Take the bytes directly whenever the value already has buffer
        data; only genuine strings/numbers need coercing. */
     if(!duk_is_buffer_data(ctx, idx))
+    {
+        (void)duk_rp_utf8_lstring(ctx, idx, NULL); /* a string: its UTF-8 bytes */
         duk_to_buffer(ctx,idx,&sz);
+    }
 
     buf=(unsigned char *)duk_get_buffer_data(ctx,idx,&sz);
 
@@ -4043,12 +4144,12 @@ const char *duk_curl_to_strOrJSON(duk_context *ctx, duk_idx_t idx)
     {
         const char *s;
         duk_dup(ctx, idx);
-        s = duk_json_encode(ctx, -1);
+        s = duk_rp_json_encode_utf8(ctx, -1);
         return s;
     }
     /* expecting a translation (as above) or a copy on the stack */
     duk_dup(ctx, idx);
-    return duk_to_string(ctx, -1);
+    return duk_rp_to_utf8_string(ctx, -1);
 }
 
 
@@ -4069,7 +4170,7 @@ char *duk_rp_object2querystring(duk_context *ctx, duk_idx_t qsidx, int atype)
         while (duk_next(ctx, -1, 1))
         {
             const char *stv; /* value from stack */
-            stv = duk_to_string(ctx, -2);
+            stv = duk_rp_to_utf8_string(ctx, -2);
             //s=curl_easy_escape(curl,stv,0);
             s = duk_rp_url_encode((char *)stv,-1);
             if (i)
@@ -4490,7 +4591,7 @@ duk_ret_t duk_rp_read_file(duk_context *ctx)
         {
 
             if (duk_is_string(ctx,i) )
-                filename = duk_get_string(ctx, i);
+                filename = duk_rp_utf8_string(ctx, i);
             else if (duk_is_number(ctx,i) )
             {
                 if (gotoffset)
@@ -4534,7 +4635,7 @@ duk_ret_t duk_rp_read_file(duk_context *ctx)
                 }
                 else
                 */
-                    filename = REQUIRE_STRING(ctx, -1, "readFile() - option 'file' must be a String or filehandle");
+                    filename = REQUIRE_UTF8(ctx, -1, "readFile() - option 'file' must be a String or filehandle");
             }
             duk_pop(ctx);
 
@@ -4941,7 +5042,7 @@ static duk_ret_t readline_next(duk_context *ctx)
         }\
         duk_pop(ctx);\
     } else {\
-        filename = REQUIRE_STRING(ctx, idx, "%s - first argument must be a string or rampart.utils.stdin", fname);\
+        filename = REQUIRE_UTF8(ctx, idx, "%s - first argument must be a string or rampart.utils.stdin", fname);\
         if(type){/* look for fifo */\
             struct stat sb;\
             if(rp_stat(filename,&sb))\
@@ -5027,6 +5128,7 @@ duk_ret_t duk_rp_readline(duk_context *ctx)
     const char *filename="";
     FILE *f;
     int type=1;
+    int owns_fp=0;
 
     if(duk_is_object(ctx, 0))
     {
@@ -5051,6 +5153,12 @@ duk_ret_t duk_rp_readline(duk_context *ctx)
 
     readfile:
     f=getreadfile(ctx, 0, "readLine", filename, type);
+    /* a file named by path was opened here and is ours to close.  (type
+       is not RTYPE_FILE in that case: it was passed in non-zero to ask for
+       the fifo check, and getreadfile leaves it alone for a regular file,
+       so the finalizer was never attached and every readLine(path) kept
+       its descriptor until the process ran out of them.) */
+    owns_fp = (f != NULL && duk_is_string(ctx, 0));
 
     duk_push_object(ctx);
 
@@ -5063,7 +5171,7 @@ duk_ret_t duk_rp_readline(duk_context *ctx)
     /* Mark fp ownership: RTYPE_FILE means we opened a file by path
      * and must fclose it on finalize. For stdin / caller-supplied
      * handles / fopenBuffer we MUST NOT fclose. */
-    duk_push_boolean(ctx, type == RTYPE_FILE);
+    duk_push_boolean(ctx, owns_fp);
     duk_put_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("owns_fp"));
 
     /* If the underlying fd is a terminal (real tty, pty, or
@@ -5130,7 +5238,7 @@ duk_ret_t duk_rp_readline(duk_context *ctx)
      * we own the FILE* (RTYPE_FILE), or we saved termios state to
      * restore. The other types (RTYPE_STDIN / RTYPE_HANDLE / fifo
      * / fopenBuffer) only need cleanup on the termios path. */
-    if (type == RTYPE_FILE ||
+    if (owns_fp ||
         duk_has_prop_string(ctx, -1, DUK_HIDDEN_SYMBOL("orig_termios")))
     {
         duk_push_c_function(ctx,duk_rp_readln_finalizer,1);
@@ -5195,7 +5303,7 @@ duk_ret_t duk_rp_readline(duk_context *ctx)
  **/
 duk_ret_t duk_rp_stat_lstat(duk_context *ctx, int islstat)
 {
-    const char *path = duk_get_string(ctx, 0);
+    const char *path = duk_rp_utf8_string(ctx, 0);
     struct stat path_stat;
     struct passwd *pw;
     struct group  *gr;
@@ -5432,8 +5540,8 @@ duk_ret_t duk_rp_trim(duk_context *ctx)
    Pair with rampart.utils.getenv. */
 duk_ret_t duk_rp_setenv(duk_context *ctx)
 {
-    const char *name = duk_require_string(ctx, 0);
-    const char *value = duk_require_string(ctx, 1);
+    const char *name = duk_rp_require_utf8_string(ctx, 0);
+    const char *value = duk_rp_require_utf8_string(ctx, 1);
     int overwrite = duk_is_undefined(ctx, 2) ? 1 : duk_to_boolean(ctx, 2);
     if (!*name || strchr(name, '='))
         RP_THROW(ctx, "setenv(): name must be non-empty and contain no '='");
@@ -5444,7 +5552,7 @@ duk_ret_t duk_rp_setenv(duk_context *ctx)
 
 duk_ret_t duk_rp_getenv(duk_context *ctx)
 {
-    const char *name = duk_require_string(ctx, 0);
+    const char *name = duk_rp_require_utf8_string(ctx, 0);
     const char *value = getenv(name);
     if (value) duk_push_string(ctx, value);
     else duk_push_undefined(ctx);
@@ -5453,7 +5561,7 @@ duk_ret_t duk_rp_getenv(duk_context *ctx)
 
 duk_ret_t duk_rp_unsetenv(duk_context *ctx)
 {
-    const char *name = duk_require_string(ctx, 0);
+    const char *name = duk_rp_require_utf8_string(ctx, 0);
     if (!*name || strchr(name, '='))
         RP_THROW(ctx, "unsetenv(): name must be non-empty and contain no '='");
     if (unsetenv(name) != 0)
@@ -5524,7 +5632,13 @@ void *duk_rp_exec_thread_waitpid(void *arg)
 {
     struct exec_thread_waitpid_arg *arg_s = ((struct exec_thread_waitpid_arg *)arg);
     usleep(arg_s->timeout*1000);
+#ifdef _WIN32
+    /* the child is often a wrapper (the shell of shell(), cmd.exe) around
+       the command that has to stop */
+    rpc_kill_tree(arg_s->pid, arg_s->signal);
+#else
     kill(arg_s->pid, arg_s->signal);
+#endif
     arg_s->killed = 1;
     return NULL;
 }
@@ -5594,9 +5708,9 @@ char **make_env(duk_context *ctx, int append)
     {
         // [..., envobj, array, enum, key, val ]
         if(duk_is_object(ctx, -1))
-            duk_json_encode(ctx, -1);
+            duk_rp_json_encode_utf8(ctx, -1);
 
-        if( -1 ==  asprintf(&eentry, "%s=%s", duk_get_string(ctx, -2), duk_safe_to_string(ctx, -1)) )
+        if( -1 ==  asprintf(&eentry, "%s=%s", duk_rp_utf8_string(ctx, -2), duk_rp_safe_to_utf8_string(ctx, -1)) )
         {
             fprintf(stderr, "error: asprintf in %s at %d\n", __FILE__, __LINE__);
             abort();
@@ -5688,13 +5802,13 @@ duk_ret_t duk_rp_exec_raw(duk_context *ctx)
 
     // get options
     if(duk_get_prop_string(ctx, -1, "changeDirectory")) {
-        cd=REQUIRE_STRING(ctx, -1, "exec(): changeDirectory must be a String");
+        cd=REQUIRE_UTF8(ctx, -1, "exec(): changeDirectory must be a String");
     }
     duk_pop(ctx);
     if(!cd)
     {
         if(duk_get_prop_string(ctx, -1, "cd")) {
-            cd=REQUIRE_STRING(ctx, -1, "exec(): changeDirectory must be a String");
+            cd=REQUIRE_UTF8(ctx, -1, "exec(): changeDirectory must be a String");
         }
         duk_pop(ctx);
     }
@@ -5725,7 +5839,7 @@ duk_ret_t duk_rp_exec_raw(duk_context *ctx)
     duk_pop(ctx);
 
     duk_get_prop_string(ctx, -1, "path");
-    path = REQUIRE_STRING(ctx, -1, "exec(): path must be a String");
+    path = REQUIRE_UTF8(ctx, -1, "exec(): path must be a String");
     duk_pop(ctx);
 
     if(duk_get_prop_string(ctx, -1, "background"))
@@ -5802,7 +5916,7 @@ duk_ret_t duk_rp_exec_raw(duk_context *ctx)
     for (i = 0; i < nargs; i++)
     {
         duk_get_prop_index(ctx, -1, i);
-        args[i] = (char *)duk_require_string(ctx, -1);
+        args[i] = (char *)duk_rp_require_utf8_string(ctx, -1);
         duk_pop(ctx);
     }
     args[nargs] = NULL;
@@ -5894,10 +6008,43 @@ duk_ret_t duk_rp_exec_raw(duk_context *ctx)
                 rp_pipe_close(stderr_pipe,0);
                 rp_pipe_close(stderr_pipe,1);
             }
-            free(args);
-            free_made_env(env);
-            RP_THROW(ctx, "exec(): could not execute %s: %s", path, strerror(e));
-            return 0;
+            /* On POSIX the failure happens in the forked child: exec() returns
+               normally, with the message on the child's stderr and exit
+               status 1 (nothing at all for a background child).  Return the
+               same here, so a script that probes for a program -- exec("tool",
+               "--version").exitStatus -- behaves alike.  There was never a
+               process, so pid is 0. */
+            {
+                char msg[PATH_MAX + 160];
+                if (cd && (e == ENOTDIR || e == ENOENT) && access(cd, F_OK) != 0)
+                    snprintf(msg, sizeof(msg), "exec(): could not change directory to %s: %s\n", cd, strerror(errno));
+                else
+                    snprintf(msg, sizeof(msg), "exec(): could not execute %s: %s\n", path, strerror(e));
+                free(args);
+                free_made_env(env);
+                duk_push_object(ctx);
+                DUK_PUT_NUMBER(ctx, "pid", 0, -2);
+                if (background)
+                {
+                    duk_push_null(ctx);
+                    duk_put_prop_string(ctx, -2, "stderr");
+                    duk_push_null(ctx);
+                    duk_put_prop_string(ctx, -2, "stdout");
+                    duk_push_int(ctx, 0);
+                }
+                else
+                {
+                    if (return_buffer) { (void)duk_push_fixed_buffer(ctx, 0); }
+                    else duk_push_string(ctx, "");
+                    duk_put_prop_string(ctx, -2, "stdout");
+                    duk_push_string(ctx, msg);
+                    duk_put_prop_string(ctx, -2, "stderr");
+                    duk_push_int(ctx, EXIT_FAILURE);
+                }
+                duk_put_prop_string(ctx, -2, "exitStatus");
+                DUK_PUT(ctx, boolean, "timedOut", 0, -2);
+                return 1;
+            }
         }
         if (background)
         {
@@ -6284,7 +6431,7 @@ duk_ret_t duk_rp_getcwd(duk_context *ctx)
 
 duk_ret_t duk_rp_chdir(duk_context *ctx)
 {
-    const char * d = REQUIRE_STRING(ctx, 0, "chdir(): argument must be a string (directory)");
+    const char * d = REQUIRE_UTF8(ctx, 0, "chdir(): argument must be a string (directory)");
 
     if(chdir(d))
         RP_THROW(ctx, "chdir(): error - %s", strerror(errno));
@@ -6341,6 +6488,19 @@ duk_ret_t duk_rp_exec(duk_context *ctx)
 
         duk_dup(ctx,i);
         duk_put_prop_index(ctx, arr_idx, arrayi++);
+    }
+
+    /* Work on a copy of the options object: "path" and "args" are stored in
+       it below, and the caller's object must come back unchanged (it may be
+       reused for another call). */
+    if(obj_idx!=-1)
+    {
+        duk_push_object(ctx);
+        duk_enum(ctx, obj_idx, DUK_ENUM_OWN_PROPERTIES_ONLY);
+        while (duk_next(ctx, -1, 1))
+            duk_put_prop(ctx, -4);
+        duk_pop(ctx);
+        duk_replace(ctx, obj_idx);
     }
 
     /* stack: [ ..., empty_obj, args_arr ] */
@@ -6454,6 +6614,16 @@ duk_ret_t duk_rp_shell(duk_context *ctx)
         {
             duk_push_object(ctx);
             opts = duk_get_top_index(ctx);
+        }
+        else
+        {
+            /* a copy: the caller's object must not gain the flag below */
+            duk_push_object(ctx);
+            duk_enum(ctx, opts, DUK_ENUM_OWN_PROPERTIES_ONLY);
+            while (duk_next(ctx, -1, 1))
+                duk_put_prop(ctx, -4);
+            duk_pop(ctx);
+            duk_replace(ctx, opts);
         }
         duk_push_true(ctx);
         duk_put_prop_string(ctx, opts, "windowsVerbatimArguments");
@@ -7105,7 +7275,7 @@ static int rp_proc_matches(rp_proc_match *m, rp_procinfo *pi)
     if (duk_is_null_or_undefined(ctx, m->name_idx))
         return 1;
     if (!m->is_regex)
-        return rp_proc_name_matches(pi, duk_get_string(ctx, m->name_idx));
+        return rp_proc_name_matches(pi, duk_rp_utf8_string(ctx, m->name_idx));
 
     /* RegExp: tested against the whole command line; reset lastIndex for /g */
     duk_push_int(ctx, 0);
@@ -7262,7 +7432,7 @@ duk_ret_t duk_rp_mkdir(duk_context *ctx)
     const char *path;
     mode_t mode=0755;
 
-    path = duk_require_string(ctx, 0);
+    path = duk_rp_require_utf8_string(ctx, 0);
     if(duk_is_string(ctx,1))
     {
         char *e;
@@ -7293,7 +7463,7 @@ duk_ret_t duk_rp_rmdir(duk_context *ctx)
     const char *path;
     int recursive;
 
-    path = duk_require_string(ctx, 0);
+    path = duk_rp_require_utf8_string(ctx, 0);
     recursive = duk_get_boolean_default(ctx, 1, 0);
 
     {
@@ -7333,7 +7503,7 @@ duk_ret_t duk_rp_rmdir(duk_context *ctx)
  */
 duk_ret_t duk_rp_readdir(duk_context *ctx)
 {
-    const char *path = duk_require_string(ctx, 0);
+    const char *path = duk_rp_require_utf8_string(ctx, 0);
     int i=0,
         showhidden=duk_get_boolean_default(ctx,1,0);
 
@@ -7448,9 +7618,9 @@ duk_ret_t duk_rp_copyFile(duk_context *ctx, char *fname)
         if( duk_is_string(ctx,i) )
         {
             if(src_filename == NULL)
-                src_filename=duk_get_string(ctx,i);
+                src_filename=duk_rp_utf8_string(ctx,i);
             else if(dest_filename == NULL)
-                dest_filename=duk_get_string(ctx,i);
+                dest_filename=duk_rp_utf8_string(ctx,i);
         }
 
         else if (duk_is_boolean(ctx,i))
@@ -7463,11 +7633,11 @@ duk_ret_t duk_rp_copyFile(duk_context *ctx, char *fname)
     if (obj_idx != -1)
     {
         if( duk_get_prop_string(ctx, obj_idx, "src") )
-            src_filename = duk_require_string(ctx, -1);
+            src_filename = duk_rp_require_utf8_string(ctx, -1);
         duk_pop(ctx);
 
         if( duk_get_prop_string(ctx, obj_idx, "dest") )
-            dest_filename = duk_require_string(ctx, -1);
+            dest_filename = duk_rp_require_utf8_string(ctx, -1);
         duk_pop(ctx);
 
         if( duk_get_prop_string(ctx, obj_idx, "overwrite") )
@@ -7596,7 +7766,7 @@ duk_ret_t duk_rp_copy_file(duk_context *ctx)
  */
 duk_ret_t duk_rp_delete(duk_context *ctx)
 {
-    const char *file = duk_require_string(ctx, -1);
+    const char *file = duk_rp_require_utf8_string(ctx, -1);
 
     if (remove(file) != 0)
     {
@@ -7645,9 +7815,9 @@ duk_ret_t duk_rp_symHardLink(duk_context *ctx, int hard)
         if( duk_is_string(ctx,i) )
         {
             if(src == NULL)
-                src=duk_get_string(ctx,i);
+                src=duk_rp_utf8_string(ctx,i);
             else if(target == NULL)
-                target=duk_get_string(ctx,i);
+                target=duk_rp_utf8_string(ctx,i);
         }
 
         else if (duk_is_object(ctx,i) && !duk_is_array(ctx,i) && !duk_is_function(ctx,i) )
@@ -7657,11 +7827,11 @@ duk_ret_t duk_rp_symHardLink(duk_context *ctx, int hard)
     if (obj_idx != -1)
     {
         if( duk_get_prop_string(ctx, obj_idx, "src") )
-            src = duk_require_string(ctx, -1);
+            src = duk_rp_require_utf8_string(ctx, -1);
         duk_pop(ctx);
 
         if( duk_get_prop_string(ctx, obj_idx, "target") )
-            target = duk_require_string(ctx, -1);
+            target = duk_rp_require_utf8_string(ctx, -1);
         duk_pop(ctx);
 
     }
@@ -7703,7 +7873,7 @@ duk_ret_t duk_rp_link(duk_context *ctx)
  */
 duk_ret_t duk_rp_chmod(duk_context *ctx)
 {
-    const char *path = duk_require_string(ctx, 0);
+    const char *path = duk_rp_require_utf8_string(ctx, 0);
     mode_t mode=0, old_umask=umask(0);
 
     if(duk_is_string(ctx,1))
@@ -7750,7 +7920,7 @@ duk_ret_t duk_rp_touch(duk_context *ctx)
     if( duk_is_object(ctx,0))
     {
         duk_get_prop_string(ctx, 0, "path");
-        path = duk_require_string(ctx, -1);
+        path = duk_rp_require_utf8_string(ctx, -1);
         duk_pop(ctx);
 
         duk_get_prop_string(ctx, 0, "nocreate");
@@ -7758,7 +7928,7 @@ duk_ret_t duk_rp_touch(duk_context *ctx)
         duk_pop(ctx);
 
         duk_get_prop_string(ctx, 0, "reference");
-        reference = duk_get_string_default(ctx, -1, NULL);
+        reference = duk_rp_utf8_string(ctx, -1);
         duk_pop(ctx);
 
         duk_get_prop_string(ctx, 0, "setaccess");
@@ -7772,7 +7942,7 @@ duk_ret_t duk_rp_touch(duk_context *ctx)
         }
         else if (duk_is_number(ctx, -1)) {
             setaccess = 2;
-            atime = (time_t)duk_get_int(ctx, -1);
+            atime = (time_t)duk_get_number(ctx, -1);   /* not duk_get_int: 32 bits, wraps in 2038 */
         } else if (
             duk_is_object(ctx, -1)  &&
             duk_has_prop_string(ctx, -1, "getMilliseconds") &&
@@ -7795,7 +7965,7 @@ duk_ret_t duk_rp_touch(duk_context *ctx)
         }
         else if (duk_is_number(ctx, -1)) {
             setmodify = 2;
-            mtime = (time_t)duk_get_int(ctx, -1);
+            mtime = (time_t)duk_get_number(ctx, -1);
         } else if (
             duk_is_object(ctx, -1)  &&
             duk_has_prop_string(ctx, -1, "getMilliseconds") &&
@@ -7811,7 +7981,7 @@ duk_ret_t duk_rp_touch(duk_context *ctx)
         duk_pop(ctx);
     }
     else if (duk_is_string(ctx, 0) )
-        path=duk_get_string(ctx, 0);
+        path=duk_rp_utf8_string(ctx, 0);
 
     {
         struct stat filestat;
@@ -7881,8 +8051,8 @@ duk_ret_t duk_rp_touch(duk_context *ctx)
  */
 duk_ret_t duk_rp_rename(duk_context *ctx)
 {
-    const char *old = duk_require_string(ctx, 0);
-    const char *new = duk_require_string(ctx, 1);
+    const char *old = duk_rp_require_utf8_string(ctx, 0);
+    const char *new = duk_rp_require_utf8_string(ctx, 1);
 
     if (rename(old, new))
     {
@@ -7922,7 +8092,7 @@ duk_ret_t duk_rp_chown(duk_context *ctx)
         {
             if(path == NULL)
             {
-                path=duk_require_string(ctx,i);
+                path=duk_rp_require_utf8_string(ctx,i);
             }
             else if(user_name == NULL && uid==-1)
             {
@@ -7953,7 +8123,7 @@ duk_ret_t duk_rp_chown(duk_context *ctx)
     if(obj_idx !=-1 )
     {
         duk_get_prop_string(ctx, obj_idx, "path");
-        path = duk_require_string(ctx, -1);
+        path = duk_rp_require_utf8_string(ctx, -1);
         duk_pop(ctx);
 
         duk_get_prop_string(ctx, obj_idx, "group");
@@ -8035,13 +8205,23 @@ duk_ret_t duk_rp_nsleep(duk_context *ctx)
 
     stime.tv_sec=(time_t)secs;
     stime.tv_nsec=(long)( 1000000000.0 * (secs - (double)stime.tv_sec) );
+#ifdef _WIN32
+    /* a short sleep would otherwise last one 15.6 ms system tick */
+    if (secs < 0.05)
+    {
+        rpc_timer_short_begin();
+        nanosleep(&stime,NULL);
+        rpc_timer_short_end();
+        return 0;
+    }
+#endif
     nanosleep(&stime,NULL);
     return 0;
 }
 
 static duk_ret_t include_js(duk_context *ctx)
 {
-    const char *script= REQUIRE_STRING(ctx, -1, "rampart.include: - parameter must be a String (path of script to include)" );
+    const char *script= REQUIRE_UTF8(ctx, -1, "rampart.include: - parameter must be a String (path of script to include)" );
     const char *bfn=NULL;
     size_t slen = strlen(script);
     RPPATH rp = {{0}};
@@ -8316,7 +8496,7 @@ duk_ret_t duk_rp_hash_file(duk_context *ctx)
         opts_idx=1;
 
     val_idx = !opts_idx;
-    fn = REQUIRE_STRING(ctx, val_idx, "hashFile() - argument (filename) must be a string");
+    fn = REQUIRE_UTF8(ctx, val_idx, "hashFile() - argument (filename) must be a string");
 
     /* :zip: paths: read+decompress through rp_zip_read; no mmap, no fd. */
     if (rp_has_zip_payload && strncmp(fn, ":zip:", 5) == 0)
@@ -8342,13 +8522,38 @@ duk_ret_t duk_rp_hash_file(duk_context *ctx)
         RP_THROW(ctx, "hashFile() - could not open file '%s' - %s", fn, strerror(errno));
 
     if (fstat(fd, &sb) == -1)
-        RP_THROW(ctx, "hashFile() - could not get stats of file '%s' - %s", fn, strerror(errno));
+    {
+        int e = errno;
+        close(fd);
+        RP_THROW(ctx, "hashFile() - could not get stats of file '%s' - %s", fn, strerror(e));
+    }
+    if (S_ISDIR(sb.st_mode))
+    {
+        close(fd);
+        RP_THROW(ctx, "hashFile() - could not read file '%s' - %s", fn, strerror(EISDIR));
+    }
 
-    map = mmap(NULL, sb.st_size,  PROT_READ, MAP_PRIVATE, fd, 0);
+    /* an empty file cannot be mapped (and needs no mapping) */
+    if (sb.st_size > 0)
+    {
+        map = mmap(NULL, sb.st_size,  PROT_READ, MAP_PRIVATE, fd, 0);
+        if (map == MAP_FAILED)
+        {
+            int e = errno;
+            close(fd);
+            RP_THROW(ctx, "hashFile() - could not read file '%s' - %s", fn, strerror(e));
+        }
+    }
+    else
+        map = (void *)"";
+    /* the mapping does not need the descriptor (it was never closed: one
+       descriptor leaked per call) */
+    close(fd);
 
     duk_ret_t ret = _hash(ctx, map, sb.st_size);
 
-    munmap(map, sb.st_size);
+    if (sb.st_size > 0)
+        munmap(map, sb.st_size);
 
     return ret;
 }
@@ -8372,6 +8577,7 @@ static void checkseed(duk_context *ctx)
             if (result != sizeof(uint64_t))
                 RP_THROW(ctx, "error reading data from /dev/urandom - '%s'",strerror(errno));
             xorRand64Seed(rc);
+            close(rd);
         }
         seeded=1;
     }
@@ -8632,8 +8838,11 @@ static HLL *gethll(duk_context *ctx, const char *name, int updateref)
                     free(hll->name);
                     if(lasthll)
                         lasthll->next = hll->next;
-                    else //hll==hll_list
-                        hll_list=NULL;
+                    else //hll==hll_list: the rest of the list stays
+                        hll_list=hll->next;
+                    /* its lock goes too (it stayed in the lock list, and
+                       on Windows kept its kernel handles) */
+                    rp_remove_lock(hll->rp_lock);
                     free(hll);
                     hll=NULL;
                 }
@@ -9880,7 +10089,7 @@ static duk_ret_t repl_interrupt(duk_context *ctx) {
     duk_size_t len = 0;
     const char *payload = NULL;
     if (!duk_is_undefined(ctx, 0)) {
-        payload = duk_require_lstring(ctx, 0, &len);
+        payload = duk_rp_require_utf8_lstring(ctx, 0, &len);
     }
     linenoiseInterrupt(payload, len);
     return 0;
@@ -9898,7 +10107,7 @@ static duk_ret_t repl_replace_history(duk_context *ctx) {
     for (duk_uarridx_t i = 0; i < (duk_uarridx_t)n; i++) {
         duk_get_prop_index(ctx, 0, i);
         if (duk_is_string(ctx, -1))
-            linenoiseHistoryAdd(duk_get_string(ctx, -1));
+            linenoiseHistoryAdd(duk_rp_utf8_string(ctx, -1));
         duk_pop(ctx);
     }
     return 0;
@@ -9915,7 +10124,7 @@ static duk_ret_t repl_append_history(duk_context *ctx) {
     for (duk_uarridx_t i = 0; i < (duk_uarridx_t)n; i++) {
         duk_get_prop_index(ctx, 0, i);
         if (duk_is_string(ctx, -1))
-            linenoiseHistoryAdd(duk_get_string(ctx, -1));
+            linenoiseHistoryAdd(duk_rp_utf8_string(ctx, -1));
         duk_pop(ctx);
     }
     return 0;
@@ -9964,12 +10173,12 @@ static duk_ret_t repl_next(duk_context *ctx) {
     duk_push_this(ctx);
     if(duk_get_prop_string(ctx, -1, "_prompt"))
     {
-        prompt=duk_to_string(ctx, -1);
+        prompt=duk_rp_to_utf8_string(ctx, -1);
     }
     duk_pop(ctx);
     if(duk_get_prop_string(ctx, -1, "_history_file"))
     {
-        history_file=duk_get_string(ctx, -1);
+        history_file=duk_rp_utf8_string(ctx, -1);
     }
     duk_pop(ctx);
     if(duk_get_prop_string(ctx, -1, "_object_mode"))
@@ -10076,13 +10285,13 @@ static duk_ret_t rp_repl(duk_context *ctx) {
 
         if(duk_get_prop_string(ctx, 0, "historyFile"))
         {
-            history_file=REQUIRE_STRING(ctx, -1, "repl: option 'historyFile' must be a String");
+            history_file=REQUIRE_UTF8(ctx, -1, "repl: option 'historyFile' must be a String");
         }
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx, 0, "prompt"))
         {
-            prompt=REQUIRE_STRING(ctx, -1, "repl: option 'prompt' must be a String");
+            prompt=REQUIRE_UTF8(ctx, -1, "repl: option 'prompt' must be a String");
         }
         duk_pop(ctx);
 
@@ -10109,7 +10318,7 @@ static duk_ret_t rp_repl(duk_context *ctx) {
     }
     else if (duk_is_string(ctx,0))
     {
-        prompt = duk_get_string(ctx, 0);
+        prompt = duk_rp_utf8_string(ctx, 0);
     }
     else if (!duk_is_undefined(ctx, 0))
         RP_THROW(ctx, "repl: argument must be an Object of options, or a string (prompt)");
@@ -10328,7 +10537,7 @@ duk_ret_t duk_rp_fwrite(duk_context *ctx)
     }
     else
     {
-        const char *fn=REQUIRE_STRING(ctx, 0, "fwrite(): output must be a filehandle opened with fopen() or a String (filename)");
+        const char *fn=REQUIRE_UTF8(ctx, 0, "fwrite(): output must be a filehandle opened with fopen() or a String (filename)");
         duk_idx_t idx=2;
         /* get boolean at stack pos 2 or 3 */
         if( duk_is_boolean(ctx, idx) || duk_is_boolean(ctx, ++idx) )
@@ -10351,7 +10560,12 @@ duk_ret_t duk_rp_fwrite(duk_context *ctx)
 
     buf = (void *) REQUIRE_STR_OR_BUF(ctx, 1, &bsz, "fwrite(): error - data must be a String or Buffer" );
 
-    sz=(size_t)duk_get_number_default(ctx,2,-1);
+    {
+        /* a negative or absent size means "all of it"; converting a negative
+           double straight to size_t is undefined */
+        double dsz = duk_get_number_default(ctx,2,-1);
+        sz = (dsz < 0 || dsz != dsz) ? (size_t)-1 : (size_t)dsz;
+    }
 
     if(sz > 0)
     {
@@ -10544,7 +10758,7 @@ duk_ret_t duk_rp_fprintf(duk_context *ctx)
     }
     else
     {
-        fn=REQUIRE_STRING(ctx, 0, "fprintf(output): output must be a filehandle opened with fopen() or a String (filename)");
+        fn=REQUIRE_UTF8(ctx, 0, "fprintf(output): output must be a filehandle opened with fopen() or a String (filename)");
         if( duk_is_boolean(ctx,1) )
         {
             append=duk_get_boolean(ctx,1);
@@ -10784,7 +10998,7 @@ static duk_ret_t f_func(duk_context *ctx)
 duk_ret_t duk_rp_fopen(duk_context *ctx)
 {
     FILE *f, *stdsave=NULL;
-    const char *fn=REQUIRE_STRING(ctx,0, "fopen(): filename (String) required as first parameter");
+    const char *fn=REQUIRE_UTF8(ctx,0, "fopen(): filename (String) required as first parameter");
     const char *mode=REQUIRE_STRING(ctx, 1, "fopen(): mode (String) required as second parameter");
     int mlen=strlen(mode), redir_stream=-1;
 
@@ -11348,6 +11562,7 @@ static duk_ret_t fopen_buffer_destroy(duk_context *ctx)
     if(buffer->data)
         free(buffer->data);
 
+    pthread_mutex_destroy(&buffer->lock);   /* on Windows a mutex holds a kernel handle */
     free(buffer);
 
     duk_del_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("buffer") );
@@ -12116,9 +12331,9 @@ static void fp_add_arg(duk_context *ctx, duk_idx_t idx, char ***args, int *n)
 {
     idx = duk_normalize_index(ctx, idx);
     duk_dup(ctx, idx);
-    if (duk_is_object(ctx, -1)) duk_json_encode(ctx, -1);
+    if (duk_is_object(ctx, -1)) duk_rp_json_encode_utf8(ctx, -1);
     REMALLOC(*args, sizeof(char *) * (size_t)(*n + 2));
-    (*args)[(*n)++] = strdup(duk_safe_to_string(ctx, -1));
+    (*args)[(*n)++] = strdup(duk_rp_safe_to_utf8_string(ctx, -1));
     (*args)[*n] = NULL;
     duk_pop(ctx);
 }
@@ -12131,7 +12346,7 @@ static const char *fp_stage[] = {"set up pipes for", "change directory for", "ru
 
 duk_ret_t duk_rp_forkpipe(duk_context *ctx)
 {
-    const char *path = REQUIRE_STRING(ctx, 0, "forkpipe: the first parameter must be the command (String)");
+    const char *path = REQUIRE_UTF8(ctx, 0, "forkpipe: the first parameter must be the command (String)");
     duk_idx_t nargs = duk_get_top(ctx), start = 1, i;
     const char *cd = NULL;
     char **args = NULL, **env = NULL;
@@ -12165,12 +12380,12 @@ duk_ret_t duk_rp_forkpipe(duk_context *ctx)
         duk_pop(ctx);
         /* the strings below stay on the stack until the program has started */
         if (duk_get_prop_string(ctx, opt, "cd") && !duk_is_undefined(ctx, -1))
-            cd = REQUIRE_STRING(ctx, -1, "forkpipe: option 'cd' must be a String");
+            cd = REQUIRE_UTF8(ctx, -1, "forkpipe: option 'cd' must be a String");
         else
         {
             duk_pop(ctx);
             if (duk_get_prop_string(ctx, opt, "changeDirectory") && !duk_is_undefined(ctx, -1))
-                cd = REQUIRE_STRING(ctx, -1, "forkpipe: option 'changeDirectory' must be a String");
+                cd = REQUIRE_UTF8(ctx, -1, "forkpipe: option 'changeDirectory' must be a String");
         }
         if (duk_get_prop_string(ctx, opt, "env") && !duk_is_undefined(ctx, -1))
         {
@@ -12910,7 +13125,7 @@ duk_ret_t duk_rp_forkpty(duk_context *ctx)
     pid_t pid;
     duk_size_t nargs = duk_get_top(ctx), start=1;
     char **args=NULL, **env=NULL;
-    const char *path=REQUIRE_STRING(ctx,0, "forkpty: filename (String) required as first parameter");
+    const char *path=REQUIRE_UTF8(ctx,0, "forkpty: filename (String) required as first parameter");
 
     if(duk_is_object(ctx, 1) && duk_has_prop_string(ctx, 1, "env")) {
         //options here currently only include env and appendEnv
@@ -12937,8 +13152,8 @@ duk_ret_t duk_rp_forkpty(duk_context *ctx)
         while(start<nargs)
         {
             if ( duk_is_object(ctx, (duk_idx_t)start) )
-                duk_json_encode(ctx, (duk_idx_t) start);
-            args[i++] = (char*) duk_safe_to_string(ctx, (duk_idx_t) start);
+                duk_rp_json_encode_utf8(ctx, (duk_idx_t) start);
+            args[i++] = (char*) duk_rp_safe_to_utf8_string(ctx, (duk_idx_t) start);
             start++;
         }
         args[i]=NULL;
@@ -13942,7 +14157,7 @@ static duk_ret_t load_tz_info(duk_context *ctx)
     int use_default=0;
 
     if(!duk_is_undefined(ctx, 0))
-        stash_key = path = REQUIRE_STRING(ctx, 0, "Timezones - first argument must be a String(path) or Undefined (for /usr/share/zoneinfo)");
+        stash_key = path = REQUIRE_UTF8(ctx, 0, "Timezones - first argument must be a String(path) or Undefined (for /usr/share/zoneinfo)");
     else
     {
         use_default=1;
@@ -14125,7 +14340,8 @@ static rp_abbr_match **get_abbr_list(char *abbr_s, struct tm *dt_p, int *ambig, 
         lastdiff= tzdiff;
     }
 
-    qsort(ret, nrec, sizeof(rp_abbr_match *), cmp_abbr_match);
+    if (ret && nrec > 1)
+        qsort(ret, nrec, sizeof(rp_abbr_match *), cmp_abbr_match);
 
     if(nrecs_p)
         *nrecs_p=nrec;
@@ -14868,8 +15084,8 @@ duk_ret_t duk_rp_datefmt(duk_context *ctx)
     struct tm dt = {0}, *dt_p=&dt;
     const char *fmt = REQUIRE_STRING(ctx, 0, "dateFmt(): first argument must be a String (the format string)");
     char out[1024], *tfmt=NULL;
-    time_t t;
-    int dogmt=1, zcount=0;
+    time_t t, epoch;
+    int dogmt=1, zcount=0, scount=0;
     double off=DBL_MAX;
 
     if(duk_is_string(ctx,1))
@@ -14918,13 +15134,23 @@ duk_ret_t duk_rp_datefmt(duk_context *ctx)
             dogmt= ! REQUIRE_BOOL(ctx, 2, "date - third argument (if present) must be a Boolean (fmtGmt) or a Number (offset)");
     }
 
-    tfmt=(char *)fmt;
-    while( (tfmt=strstr(tfmt, "%z")))
+    /* the instant itself, for %s: t is shifted below when an offset is given */
+    epoch = t;
+
+    /* count the %z and %s conversions ("%%z" is a literal percent and a z) */
+    for (tfmt=(char *)fmt; *tfmt; tfmt++)
     {
-        dogmt=0;
-        zcount++;
-        tfmt+=2;
-        if(! *tfmt)
+        if (*tfmt != '%')
+            continue;
+        tfmt++;
+        if (*tfmt == 'z')
+        {
+            dogmt=0;
+            zcount++;
+        }
+        else if (*tfmt == 's')
+            scount++;
+        if (! *tfmt)
             break;
     }
 
@@ -14999,7 +15225,10 @@ duk_ret_t duk_rp_datefmt(duk_context *ctx)
 
     /* do %z manually for all systems for consistency */
 
-    if(zcount)
+    /* %s too: it is the instant, whatever zone the fields are shown in.
+       strftime() derives it from the fields as local time (glibc: mktime),
+       which is hours off for fields in GMT or at a given offset. */
+    if(zcount || scount)
     {
         char *p = (char *)fmt, *t;
         int hh=(int)(dt_p->tm_gmtoff/3600);
@@ -15008,11 +15237,27 @@ duk_ret_t duk_rp_datefmt(duk_context *ctx)
 
         if(ss<0) ss*=-1;
 
-        REMALLOC(tfmt, 1 + strlen(fmt) + zcount * 3); // 3 = strlen("-0800") - strlen('%z')
+        // 3 = strlen("-0800") - strlen("%z"); 20 = most digits of a 64 bit number, with sign
+        REMALLOC(tfmt, 1 + strlen(fmt) + zcount * 3 + scount * 20);
         t=tfmt;
 
         while(*p)
         {
+            if(haveper && *p=='%')
+            {
+                /* "%%": a literal percent, not the start of a conversion */
+                *(t++) = *(p++);
+                haveper=0;
+                continue;
+            }
+            if(haveper && *p=='s')
+            {
+                t--;
+                t+= sprintf(t,"%lld", (long long)epoch);
+                haveper=0;
+                p++;
+                continue;
+            }
             if(haveper && *p=='z')
             {
                 t--;
@@ -15039,13 +15284,16 @@ duk_ret_t duk_rp_datefmt(duk_context *ctx)
 
             *(t++) = *(p++);
         }
+        *t = '\0';     /* (it was left unterminated: whatever followed in memory was formatted too) */
         fmt = (const char *)tfmt;
     }
     //printf("tz=%f\n", (double)( dt_p->tm_gmtoff/3600) );
 
 
 
-    if(strftime(out, sizeof(out), fmt, dt_p))
+    if(!*fmt)
+        duk_push_string(ctx, "");
+    else if(strftime(out, sizeof(out), fmt, dt_p))
         duk_push_string(ctx, out);
     else
     {

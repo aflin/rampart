@@ -212,7 +212,7 @@ void duk_curl_ret_blank(duk_context *ctx, const char *url)
 
 duk_ret_t duk_curl_encode(duk_context *ctx)
 {
-    char *s = (char *)duk_to_string(ctx, 0);
+    char *s = (char *)duk_rp_to_utf8_string(ctx, 0);
     s = duk_rp_url_encode(s,-1);
     duk_push_string(ctx, s);
     free(s);
@@ -346,7 +346,7 @@ int duk_curl_set_data(duk_context *ctx, curl_mimepart *part, int skiparrays)
     }
     else if (duk_is_string(ctx, -1))
     {
-        const char *s = duk_get_string(ctx, -1);
+        const char *s = duk_rp_utf8_string(ctx, -1);
         if (*s == '@')
         {
             duk_curl_set_datafile(part, s + 1);
@@ -360,7 +360,7 @@ int duk_curl_set_data(duk_context *ctx, curl_mimepart *part, int skiparrays)
     else if (duk_is_primitive(ctx, -1))
     /* otherwise a variable */
     {
-        curl_mime_data(part, duk_to_string(ctx, -1), CURL_ZERO_TERMINATED);
+        curl_mime_data(part, duk_rp_to_utf8_string(ctx, -1), CURL_ZERO_TERMINATED);
         return (1);
     }
 
@@ -371,7 +371,7 @@ int duk_curl_set_data(duk_context *ctx, curl_mimepart *part, int skiparrays)
     /* json encode all objects, including arrays if skiparrays=0 */
     {
         duk_dup(ctx, -1);
-        curl_mime_data(part, duk_json_encode(ctx, -1), CURL_ZERO_TERMINATED);
+        curl_mime_data(part, duk_rp_json_encode_utf8(ctx, -1), CURL_ZERO_TERMINATED);
         duk_pop(ctx);
         return (1);
     }
@@ -394,7 +394,7 @@ static int mailmime(duk_context *ctx, CURL *curl, CSOS *sopts)
     for (;i<len;i++)
     {
         duk_get_prop_index(ctx, -2, i);
-        line=duk_get_string(ctx, -1);
+        line=duk_rp_utf8_string(ctx, -1);
         duk_pop(ctx);
         addheader(sopts, line);
     }
@@ -518,14 +518,14 @@ static int mailmime(duk_context *ctx, CURL *curl, CSOS *sopts)
 
                 if (duk_get_prop_string(ctx, -1, "name"))
                 {
-                    name = duk_get_string(ctx, -1);
+                    name = duk_rp_utf8_string(ctx, -1);
                     curl_mime_name(part, name);
                 }
                 duk_pop(ctx);
 
                 /* optional, default is text/plain */
                 if (duk_get_prop_string(ctx, -1, "type"))
-                    curl_mime_type(part, duk_get_string(ctx, -1));
+                    curl_mime_type(part, duk_rp_utf8_string(ctx, -1));
                 duk_pop(ctx);
 
                 if(duk_get_prop_string(ctx, -1, "cid"))
@@ -534,7 +534,7 @@ static int mailmime(duk_context *ctx, CURL *curl, CSOS *sopts)
                     if(duk_is_boolean(ctx, -1) && !duk_get_boolean(ctx, -1) )
                         name=NULL;
                     else if (duk_is_string(ctx, -1))
-                        name=duk_get_string(ctx, -1);
+                        name=duk_rp_utf8_string(ctx, -1);
                 }
                 duk_pop(ctx);
 
@@ -578,7 +578,7 @@ int copt_mailmsg(CSOS_ARGS)
     duk_uarridx_t i=0;
 
     if (duk_is_string(ctx, -1))
-        msg = duk_get_lstring(ctx, -1, &len);
+        msg = duk_rp_utf8_lstring(ctx, -1, &len);
     else if (duk_is_buffer_data(ctx, -1))
         msg = duk_get_buffer_data(ctx, -1, &len);
     else if (duk_is_object(ctx, -1) && !duk_is_array(ctx, -1) && !duk_is_function(ctx, -1) )
@@ -592,7 +592,7 @@ int copt_mailmsg(CSOS_ARGS)
         {
             if(duk_is_string(ctx, -1))
             {
-                pdate = duk_get_string(ctx, -1);
+                pdate = duk_rp_utf8_string(ctx, -1);
             }
             else if(duk_is_object(ctx, -1))
             {
@@ -641,7 +641,7 @@ int copt_mailmsg(CSOS_ARGS)
                 val=(const char *)to_utf8(val);
                 duk_push_string(ctx, val);
                 free((char*)val);
-                val=duk_get_string(ctx, -1);
+                val=duk_rp_utf8_string(ctx, -1);
                 duk_put_prop_string(ctx, -6, ckey);
             }
 
@@ -668,7 +668,7 @@ int copt_mailmsg(CSOS_ARGS)
             if(duk_is_object(ctx, -1) && !duk_is_array(ctx, -1) && !duk_is_function(ctx, -1) )
                 return mailmime(ctx, handle, sopts);
 
-            body=REQUIRE_STRING(ctx, -1, "curl - opt 'mail-msg' message must be a string (email message body) or object");
+            body=REQUIRE_UTF8(ctx, -1, "curl - opt 'mail-msg' message must be a string (email message body) or object");
         }
         duk_pop(ctx);
 
@@ -682,7 +682,7 @@ int copt_mailmsg(CSOS_ARGS)
         duk_push_string(ctx, "\r\n");
         duk_call_prop(ctx, -3, 1);
 
-        msg=duk_get_lstring(ctx, -1, &len);
+        msg=duk_rp_utf8_lstring(ctx, -1, &len);
         /* make sure it isn't garbage collected when popped*/
         /* mail-msg-obj, header-body-array, header-body-string */
         duk_put_prop_string(ctx, -3, "mail-msg-tmp");
@@ -710,7 +710,7 @@ int copt_get(CSOS_ARGS)
 
     /* it's a string, add it to url => http://example.com/x.html?string */
     if (duk_is_string(ctx, -1))
-        req->url = strjoin(req->url, (char *)duk_to_string(ctx, -1), joiner);
+        req->url = strjoin(req->url, (char *)duk_rp_to_utf8_string(ctx, -1), joiner);
 
     /* it's an object, convert to querystring */
     else if (duk_is_object(ctx, -1) && !duk_is_array(ctx, -1) && !duk_is_function(ctx, -1) )
@@ -777,7 +777,7 @@ int copt_post(CSOS_ARGS)
     /* it's a string, use as is */
     if (duk_is_string(ctx, -1))
     {
-        postdata = duk_get_lstring(ctx, -1, &len);
+        postdata = duk_rp_utf8_lstring(ctx, -1, &len);
         /* {post: "@filename"} - get from file*/
         if (*postdata == '@')
         {
@@ -816,7 +816,7 @@ int copt_post(CSOS_ARGS)
             else
             {
                 /* save this to be freed after transaction is finished */
-                postdata = sopts->postdata = strdup(duk_get_string(ctx, -1));
+                postdata = sopts->postdata = strdup(duk_rp_utf8_string(ctx, -1));
                 duk_pop_2(ctx); //JSON, encoded json from pcall above
             }
         }
@@ -831,7 +831,7 @@ int copt_post(CSOS_ARGS)
     else if(subopt && duk_is_array(ctx, -1) ) //json array
     {
         /* duk_json_encode replaces the array in place; the caller pops it */
-        postdata = sopts->postdata = strdup(duk_json_encode(ctx, -1));
+        postdata = sopts->postdata = strdup(duk_rp_json_encode_utf8(ctx, -1));
         len = (duk_size_t) strlen(postdata);
     }
     else
@@ -874,19 +874,19 @@ int copt_postform(CSOS_ARGS)
         /* check for a single object with "data" */
         if (duk_is_object(ctx, -1) && duk_has_prop_string(ctx, -1, "data") )
         {
-            curl_mime_name(part, duk_to_string(ctx, -2));
+            curl_mime_name(part, duk_rp_to_utf8_string(ctx, -2));
 
             duk_get_prop_string(ctx, -1, "data");
             (void)duk_curl_set_data(ctx, part, ENCODEARRAY);
             duk_pop(ctx);
 
             if (duk_get_prop_string(ctx, -1, "filename"))
-                curl_mime_filename(part, duk_get_string(ctx, -1));
+                curl_mime_filename(part, duk_rp_utf8_string(ctx, -1));
             duk_pop(ctx);
 
             /* optional, default is text/plain */
             if (duk_get_prop_string(ctx, -1, "type"))
-                curl_mime_type(part, duk_get_string(ctx, -1));
+                curl_mime_type(part, duk_rp_utf8_string(ctx, -1));
             duk_pop(ctx);
         }
 
@@ -894,7 +894,7 @@ int copt_postform(CSOS_ARGS)
         else if (duk_curl_set_data(ctx, part, SKIPARRAY))
         {
             /*successfully added data, now set var name */
-            curl_mime_name(part, duk_to_string(ctx, -2));
+            curl_mime_name(part, duk_rp_to_utf8_string(ctx, -2));
         }
 
         /* it's an array, check for array of objects with "data" */
@@ -911,19 +911,19 @@ int copt_postform(CSOS_ARGS)
                     if (i)
                         part = curl_mime_addpart(sopts->mime);
 
-                    curl_mime_name(part, duk_to_string(ctx, -3));
+                    curl_mime_name(part, duk_rp_to_utf8_string(ctx, -3));
 
                     duk_get_prop_string(ctx, -1, "data");
                     (void)duk_curl_set_data(ctx, part, ENCODEARRAY);
                     duk_pop(ctx);
 
                     if (duk_get_prop_string(ctx, -1, "filename"))
-                        curl_mime_filename(part, duk_get_string(ctx, -1));
+                        curl_mime_filename(part, duk_rp_utf8_string(ctx, -1));
                     duk_pop(ctx);
 
                     /* optional, default is text/plain */
                     if (duk_get_prop_string(ctx, -1, "type"))
-                        curl_mime_type(part, duk_get_string(ctx, -1));
+                        curl_mime_type(part, duk_rp_utf8_string(ctx, -1));
                     duk_pop(ctx);
                 }
                 else
@@ -1083,7 +1083,7 @@ int copt_proxytype(CSOS_ARGS)
 
 int copt_string(CSOS_ARGS)
 {
-    const char *s = duk_to_string(ctx, -1);
+    const char *s = duk_rp_to_utf8_string(ctx, -1);
     curl_easy_setopt(handle, option, s);
     return (0);
 }
@@ -1109,7 +1109,7 @@ int copt_array_slist(CSOS_ARGS)
         while (duk_has_prop_index(ctx, -1, i))
         {
             duk_get_prop_index(ctx, -1, i);
-            list = curl_slist_append(list, duk_to_string(ctx, -1));
+            list = curl_slist_append(list, duk_rp_to_utf8_string(ctx, -1));
             duk_pop(ctx);
             i++;
         }
@@ -1123,8 +1123,8 @@ int copt_array_slist(CSOS_ARGS)
 
         while(duk_next(ctx, -1, 1))
         {
-            k=duk_get_string(ctx, -2);
-            v=duk_to_string(ctx, -1);
+            k=duk_rp_utf8_string(ctx, -2);
+            v=duk_rp_to_utf8_string(ctx, -1);
             snprintf(h,255,"%s: %s",k,v);
             list = curl_slist_append(list, h);
             duk_pop_2(ctx);//k,v
@@ -1132,7 +1132,7 @@ int copt_array_slist(CSOS_ARGS)
         duk_pop(ctx);//enum
     }
     else
-        list = curl_slist_append(list, duk_to_string(ctx, -1));
+        list = curl_slist_append(list, duk_rp_to_utf8_string(ctx, -1));
 
     if (subopt == 1) /* header list.  Keep it around in case we have more headers elsewhere */
     {
@@ -1450,7 +1450,7 @@ int copt_cert(CSOS_ARGS)
 
     CURLoption sslkey = (option == CURLOPT_SSLCERT) ? CURLOPT_KEYPASSWD : CURLOPT_PROXY_KEYPASSWD;
 
-    s = p = strdup((char *)duk_to_string(ctx, -1));
+    s = p = strdup((char *)duk_rp_to_utf8_string(ctx, -1));
     while (*p && *p != ':')
         p++;
 
@@ -2034,7 +2034,8 @@ static int duk_curl_push_res(duk_context *ctx, CURLREQ *req)
     } else {
         duk_push_fixed_buffer(ctx, req->body.size);
         char *buf = duk_get_buffer(ctx, -1, NULL);
-        memcpy(buf, req->body.text, req->body.size);
+        if (req->body.size)         /* an empty body has a NULL text: not for memcpy */
+            memcpy(buf, req->body.text, req->body.size);
         free(req->body.text);
         req->body.text=NULL;
     }
@@ -2945,7 +2946,7 @@ duk_ret_t addurl(duk_context *ctx)
 {
     CURLREQ *req=NULL, *preq=NULL;
     // 0 - string, 1 - new callback, 2 -this
-    const char *url = REQUIRE_STRING(ctx, 0, "Addurl - argument must be a String");
+    const char *url = REQUIRE_UTF8(ctx, 0, "Addurl - argument must be a String");
     char *u = strdup(url);
 
     duk_push_this(ctx); //idx = 2
@@ -3578,7 +3579,7 @@ static duk_ret_t duk_curl_fetch_sync_async(duk_context *ctx, int async)
         {
             case DUK_TYPE_STRING:
             {
-                url = (char*) duk_get_string(ctx, i);
+                url = (char*) duk_rp_utf8_string(ctx, i);
                 url_idx = i;
                 break;
             }
@@ -3802,7 +3803,7 @@ static duk_ret_t duk_curl_fetch_sync_async(duk_context *ctx, int async)
             CURLREQ *preq;
 
             duk_get_prop_index(ctx, array_idx, i);
-            u = strdup(duk_to_string(ctx, -1));
+            u = strdup(duk_rp_to_utf8_string(ctx, -1));
             duk_pop(ctx);
 
             if (!i)
@@ -4075,7 +4076,7 @@ static duk_ret_t duk_curl_submit_sync_async(duk_context *ctx, int async)
             opts_obj_idx=duk_get_top_index(ctx);
 
             if(duk_get_prop_string(ctx, opts_obj_idx, "url"))
-                u = strdup(duk_to_string(ctx, -1));
+                u = strdup(duk_rp_to_utf8_string(ctx, -1));
             else
                 RP_THROW(ctx, "curl - submit requires an object with the key/property 'url' set");
             duk_pop(ctx);
@@ -4158,7 +4159,7 @@ static duk_ret_t duk_curl_submit_sync_async(duk_context *ctx, int async)
 
     if(duk_get_prop_string(ctx, opts_idx, "url"))
     {
-        url = strdup(duk_to_string(ctx, -1));
+        url = strdup(duk_rp_to_utf8_string(ctx, -1));
     }
     else
         RP_THROW(ctx, "curl - submit requires an object with the key/property 'url' set");
@@ -4223,7 +4224,7 @@ static duk_ret_t duk_curl_submit(duk_context *ctx)
 
 static duk_ret_t setbundle(duk_context *ctx)
 {
-    const char *bundle = REQUIRE_STRING(ctx, 0, "curl.setCaCert - argument must be a string");
+    const char *bundle = REQUIRE_UTF8(ctx, 0, "curl.setCaCert - argument must be a string");
 
     if(access(bundle, R_OK) != 0)
         RP_THROW(ctx, "curl.setCaCert - Setting '%s': %s\n", bundle, strerror(errno));

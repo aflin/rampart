@@ -541,14 +541,22 @@ testFeature("refresh: session extended", function() {
 });
 
 testFeature("refresh: not refreshed too soon", function() {
-    /* make another request immediately — lastRefresh was just set */
-    var before = lmdb.get(null, "tok-refresh-test");
-    var res = GET("/apps/public-check.html", "tok-refresh-test");
-    if (res.status != 200) return false;
-    var after = lmdb.get(null, "tok-refresh-test");
+    /* make another request immediately — lastRefresh was just set.
+       The server counts in whole seconds and the interval is 1 second,
+       so a request that lands just after the clock ticks over is
+       refreshed, and rightly.  Try again when that happens: a request
+       straight after a refresh is in the same second.  A server that
+       always refreshes still fails all three. */
+    for (var attempt = 0; attempt < 3; attempt++) {
+        var before = lmdb.get(null, "tok-refresh-test");
+        var res = GET("/apps/public-check.html", "tok-refresh-test");
+        if (res.status != 200) return false;
+        var after = lmdb.get(null, "tok-refresh-test");
 
-    /* should NOT have been refreshed (< 1 second since last) */
-    return after.lastRefresh === before.lastRefresh;
+        /* should NOT have been refreshed (< 1 second since last) */
+        if (after.lastRefresh === before.lastRefresh) return true;
+    }
+    return false;
 });
 
 /* -- JS API from server module -- */

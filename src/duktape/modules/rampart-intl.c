@@ -2539,8 +2539,8 @@ static duk_ret_t col_finalizer(duk_context *ctx)
 
 static duk_ret_t col_compare(duk_context *ctx)
 {
-    const char *a = duk_to_string(ctx, 0);
-    const char *b = duk_to_string(ctx, 1);
+    const char *a = duk_rp_to_utf8_string(ctx, 0);
+    const char *b = duk_rp_to_utf8_string(ctx, 1);
     duk_push_this(ctx);
     duk_get_prop_string(ctx, -1, K_UCOL);
     duk_size_t n = 0;
@@ -3364,7 +3364,7 @@ static int32_t lf_marshal_array(duk_context *ctx, duk_idx_t arr_idx,
                 *strs_out = NULL; *lens_out = NULL;
                 RP_TYPE_THROW(ctx, "Iterable element must be a string");
             }
-            const char *s = duk_get_string(ctx, -1);
+            const char *s = duk_rp_utf8_string(ctx, -1);
             int32_t ul = 0;
             UChar *u = utf8_to_uchar(s, (int32_t)strlen(s), &ul);
             duk_pop(ctx);
@@ -3418,7 +3418,7 @@ static int32_t lf_marshal_array(duk_context *ctx, duk_idx_t arr_idx,
             *strs_out = NULL; *lens_out = NULL;
             RP_TYPE_THROW(ctx, "Iterable element must be a string");
         }
-        const char *s = duk_get_string(ctx, -1);
+        const char *s = duk_rp_utf8_string(ctx, -1);
         int32_t ul = 0;
         UChar *u = utf8_to_uchar(s, (int32_t)strlen(s), &ul);
         duk_pop_2(ctx);                     /* value, result */

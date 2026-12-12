@@ -788,20 +788,35 @@ static int tt_find_tool(const char *name, char *out, size_t outsz)
 {
     const char *path = getenv("PATH"), *p;
     size_t nlen = strlen(name);
+#ifdef _WIN32
+    /* PATH entries are separated by ';' (a ':' is the drive letter's), and
+       the program file is name.exe */
+    const char sep = ';';
+    static const char *const exts[] = { ".exe", "", ".cmd", ".bat", NULL };
+#else
+    const char sep = ':';
+    static const char *const exts[] = { "", NULL };
+#endif
 
     if(!path || !*path) path = "/usr/local/bin:/usr/bin:/bin";
 
     for(p = path; *p; )
     {
-        const char *end = strchr(p, ':');
+        const char *end = strchr(p, sep);
         size_t dlen = end ? (size_t)(end - p) : strlen(p);
+        int i;
 
-        if(dlen && dlen + nlen + 2 <= outsz)
+        for(i = 0; dlen && exts[i]; i++)
         {
+            size_t elen = strlen(exts[i]);
             struct stat st;
+
+            if(dlen + nlen + elen + 2 > outsz)
+                continue;
             memcpy(out, p, dlen);
             out[dlen] = '/';
-            memcpy(out + dlen + 1, name, nlen + 1);
+            memcpy(out + dlen + 1, name, nlen);
+            memcpy(out + dlen + 1 + nlen, exts[i], elen + 1);
             if(stat(out, &st) == 0 && S_ISREG(st.st_mode) && access(out, X_OK) == 0)
                 return 1;
         }
@@ -949,7 +964,7 @@ static const char pdf_convert_buf_js[] =
     "  var res = exec(pdftotext, '-enc', 'UTF-8', '-', '-', {stdin:content});"
     "  if(!res.exitStatus)"
     "    return res.stdout;"
-    "  var tmpf = (process.env.TMPDIR||'/tmp') + '/_rp_pdf_' + process.getpid() + '.pdf';"
+    "  var tmpf = (process.env.TMPDIR||rampart.utils.tmpDir()) + '/_rp_pdf_' + process.getpid() + '.pdf';"
     "  var fh = rampart.utils.fopen(tmpf,'w+');"
     "  rampart.utils.fwrite(fh, content);"
     "  rampart.utils.fclose(fh);"
@@ -4019,6 +4034,12 @@ static int tt_write_tmp(const unsigned char *buf, size_t len, char *path, size_t
 {
     const char *d = getenv("TMPDIR");
     int fd;
+#ifdef _WIN32
+    /* the file is for an external program, which does not know the "/tmp"
+       this build maps for its own file calls: name the real directory */
+    char real[PATH_MAX];
+    if(!d || !*d) d = realpath("/tmp", real);
+#endif
     if(!d || !*d) d = "/tmp";
     snprintf(path, pathlen, "%s/_rp_totext_XXXXXX", d);
     fd = mkstemp(path);
@@ -4046,7 +4067,7 @@ static int tt_write_tmp(const unsigned char *buf, size_t len, char *path, size_t
 static const char pdf_raster_js[] =
     "(function(pdftoppm, file, page) {"
     "  var u = rampart.utils;"
-    "  var dir = (process.env.TMPDIR || '/tmp') + '/_rp_ppm_' + process.getpid() +"
+    "  var dir = (process.env.TMPDIR || rampart.utils.tmpDir()) + '/_rp_ppm_' + process.getpid() +"
     "            '_' + page + '_' + Math.floor(Math.random() * 1000000000);"
     "  u.mkdir(dir);"
     "  function sweep() {"
@@ -5946,7 +5967,7 @@ static duk_ret_t rp_identify(duk_context *ctx)
     if(duk_is_string(ctx, 0))
     {
         /* treat as filename */
-        const char *filename = duk_get_string(ctx, 0);
+        const char *filename = duk_rp_utf8_string(ctx, 0);
         freeme = read_file_contents(filename, &len);
         if(!freeme)
             RP_THROW(ctx, "identify: could not read file '%s'", filename);
@@ -6036,7 +6057,7 @@ static duk_ret_t rp_convert(duk_context *ctx)
 /* convertFile(filename [, detailsFlag]) — convert from a file path */
 static duk_ret_t rp_convert_file(duk_context *ctx)
 {
-    const char *filename = REQUIRE_STRING(ctx, 0,
+    const char *filename = REQUIRE_UTF8(ctx, 0,
         "convertFile: argument 1 must be a string (filename)");
     duk_idx_t cb = tt_callback_idx(ctx);
     /* a callback implies details: document objects are delivered regardless */

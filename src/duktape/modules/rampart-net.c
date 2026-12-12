@@ -39,6 +39,17 @@
 #include <resolv.h>
 #endif
 
+/* the text for a socket error number libevent reports.  On Windows that is a
+   Winsock code, whose own message is a sentence ("No connection could be made
+   because the target machine actively refused it."); use the errno wording
+   the other platforms give ("Connection refused") so scripts can match it. */
+#ifdef _WIN32
+static const char *rp_net_sockerr(int e) { int saved = WSAGetLastError(), en; WSASetLastError(e); en = rpc_wsa_errno(); WSASetLastError(saved); return strerror(en); }
+#define RP_NET_SOCKERR(e) rp_net_sockerr((int)(e))
+#else
+#define RP_NET_SOCKERR(e) evutil_socket_error_to_string((e))
+#endif
+
 // on macos big sur only
 // cuz extern/texis/include/nameser.h:251 or thereabouts
 #ifdef strcasecmp
@@ -65,7 +76,7 @@ char *rp_net_def_bundle=NULL;
 
 static struct evdns_base *rp_cygwin_new_dnsbase(struct event_base *base)
 {
-    struct evdns_base *dnsbase = evdns_base_new(base,
+    struct evdns_base *dnsbase = rp_evdns_base_new(base,
         EVDNS_BASE_DISABLE_WHEN_INACTIVE);
     if (!dnsbase) return NULL;
 
@@ -1522,7 +1533,7 @@ static duk_ret_t duk_rp_net_ws_connect(duk_context *ctx)
     /* get url */
     if(!duk_get_prop_string(ctx, 0, "url"))
         RP_THROW(ctx, "wsConnect: options.url is required");
-    url = REQUIRE_STRING(ctx, -1, "wsConnect: options.url must be a String");
+    url = REQUIRE_UTF8(ctx, -1, "wsConnect: options.url must be a String");
     duk_pop(ctx);
 
     /* get timeout */
@@ -1638,8 +1649,8 @@ static duk_ret_t duk_rp_net_ws_connect(duk_context *ctx)
                 duk_enum(ctx, -1, 0);
                 while(duk_next(ctx, -1, 1))
                 {
-                    const char *hname = duk_to_string(ctx, -2);
-                    const char *hval = duk_to_string(ctx, -1);
+                    const char *hname = duk_rp_to_utf8_string(ctx, -2);
+                    const char *hval = duk_rp_to_utf8_string(ctx, -1);
                     size_t line_len = strlen(hname) + 2 + strlen(hval) + 2;
 
                     if(user_headers_len + line_len + 1 > uh_alloc)
@@ -2047,6 +2058,18 @@ static int push_resolve(duk_context *ctx, const char *hn)
 {
     struct addrinfo hints, *res=NULL;
     int ecode;
+
+#ifdef _WIN32
+    /* Windows resolves an empty name to this machine's addresses; it is
+       not a host name */
+    if (!hn || !*hn)
+    {
+        duk_push_object(ctx);
+        duk_push_string(ctx, "Name or service not known");
+        duk_put_prop_string(ctx, -2, "errMsg");
+        return 0;
+    }
+#endif
 
     memset (&hints, 0, sizeof (hints));
     hints.ai_family = PF_UNSPEC;
@@ -2525,7 +2548,7 @@ static void async_resolve(duk_context *ctx, RPSOCK *sinfo, const char *hn, const
     sinfo->aux = (void *)dnsargs;
 
     if(server) {
-        sinfo->dnsbase = evdns_base_new(sinfo->base,
+        sinfo->dnsbase = rp_evdns_base_new(sinfo->base,
             EVDNS_BASE_DISABLE_WHEN_INACTIVE);
         if(evdns_base_nameserver_ip_add(sinfo->dnsbase, server) != 0)
         {
@@ -2541,7 +2564,7 @@ static void async_resolve(duk_context *ctx, RPSOCK *sinfo, const char *hn, const
 #ifdef __CYGWIN__
         sinfo->dnsbase = rp_cygwin_new_dnsbase(sinfo->base);
 #else
-        sinfo->dnsbase = evdns_base_new(sinfo->base,
+        sinfo->dnsbase = rp_evdns_base_new(sinfo->base,
             EVDNS_BASE_DISABLE_WHEN_INACTIVE|EVDNS_BASE_INITIALIZE_NAMESERVERS );
 #endif
         dnsargs->freebase=1;
@@ -2722,7 +2745,7 @@ static void async_reverse(RPSOCK *sinfo, duk_context *ctx, struct addrinfo *res,
 
     if(server)
     {
-        sinfo->dnsbase = evdns_base_new(sinfo->base,
+        sinfo->dnsbase = rp_evdns_base_new(sinfo->base,
             EVDNS_BASE_DISABLE_WHEN_INACTIVE);
         if(evdns_base_nameserver_ip_add(sinfo->dnsbase, server) != 0)
         {
@@ -2738,7 +2761,7 @@ static void async_reverse(RPSOCK *sinfo, duk_context *ctx, struct addrinfo *res,
 #ifdef __CYGWIN__
         sinfo->dnsbase = rp_cygwin_new_dnsbase(sinfo->base);
 #else
-        sinfo->dnsbase = evdns_base_new(sinfo->base,
+        sinfo->dnsbase = rp_evdns_base_new(sinfo->base,
             EVDNS_BASE_DISABLE_WHEN_INACTIVE|EVDNS_BASE_INITIALIZE_NAMESERVERS );
 #endif
         //just a flag here
@@ -3140,12 +3163,12 @@ static duk_ret_t socket_startTls(duk_context *ctx)
             insecure = duk_get_boolean(ctx, -1);
         duk_pop(ctx);
         if (duk_get_prop_string(ctx, opts_idx, "cacert")) {
-            ca_file = duk_get_string(ctx, -1);
+            ca_file = duk_rp_utf8_string(ctx, -1);
             ca_path = NULL;
         }
         duk_pop(ctx);
         if (duk_get_prop_string(ctx, opts_idx, "capath")) {
-            ca_path = duk_get_string(ctx, -1);
+            ca_path = duk_rp_utf8_string(ctx, -1);
             ca_file = NULL;
         }
         duk_pop(ctx);
@@ -3746,7 +3769,7 @@ static void sock_eventcb(struct bufferevent * bev, short events, void * arg)
             errnum = EVUTIL_SOCKET_ERROR();
             if(errnum)
             {
-                errstr=evutil_socket_error_to_string(errnum);
+                errstr=RP_NET_SOCKERR(errnum);
                 break;
             }
             if(sinfo->ssl)
@@ -3918,14 +3941,14 @@ static int make_sock_conn(void *arg, int after)
 
         if(duk_get_prop_string(ctx, -1, "cacert"))
         {
-            ca_file = duk_get_string(ctx, -1);
+            ca_file = duk_rp_utf8_string(ctx, -1);
             ca_path = NULL;
         }
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx, -1, "capath"))
         {
-            ca_path = duk_get_string(ctx, -1);
+            ca_path = duk_rp_utf8_string(ctx, -1);
             ca_file = NULL;
         }
         duk_pop(ctx);
@@ -4666,7 +4689,7 @@ accept_error_cb(struct evconnlistener *listener, void *arg)
     int err = EVUTIL_SOCKET_ERROR();
 
     duk_push_heapptr(ctx, sinfo->thisptr);
-    duk_push_string(ctx, evutil_socket_error_to_string(err));
+    duk_push_string(ctx, RP_NET_SOCKERR(err));
 
     do_callback(ctx, "error", 1);
 }
@@ -4723,6 +4746,20 @@ static int listen_addrs(duk_context *ctx, RPSOCK *sinfo, int nlisteners, int por
                 h=duk_get_string(ctx, -1);
                 duk_pop(ctx);
                 duk_push_heapptr(ctx, sinfo->thisptr);
+#ifdef _WIN32
+                {
+                    /* libevent closed its socket before returning, and with it
+                       went the Winsock error: bind once more to learn why */
+                    SOCKET ps = (socket)(res->ai_family, SOCK_STREAM, 0);
+                    errno = EADDRNOTAVAIL;
+                    if (ps != INVALID_SOCKET)
+                    {
+                        if (bind(ps, res->ai_addr, (int)res->ai_addrlen) != 0)
+                            errno = rpc_wsa_errno();
+                        closesocket(ps);
+                    }
+                }
+#endif
                 duk_push_sprintf(ctx, "socket.Server: could not listen on host:port %s:%d - %s", h, port, strerror(errno));
                 do_callback(ctx, "error", 1);
                 socket_cleanup(ctx, sinfo, WITH_CALLBACKS);
@@ -4769,7 +4806,11 @@ static int make_server(void *arg, int after)
     duk_pop(ctx);
 
     if(duk_get_prop_string(ctx, -1, "maxConnections") )
-        sinfo->max_conn = (uint32_t)duk_get_number(ctx, -1);
+    {
+        /* NaN, a negative or a huge value: no limit (the cast alone is undefined for those) */
+        double mc = duk_get_number(ctx, -1);
+        sinfo->max_conn = (mc >= 0 && mc <= 4294967295.0) ? (uint32_t)mc : 0;
+    }
     duk_pop(ctx);
 
     //get ip address(es)
@@ -5096,7 +5137,7 @@ static duk_ret_t duk_rp_net_server_listen(duk_context *ctx)
 
         if(duk_get_prop_string(ctx, tidx, "sslCertFile"))
         {
-            const char *cfile = duk_get_string(ctx, -1);
+            const char *cfile = duk_rp_utf8_string(ctx, -1);
 
             if(!SSL_CTX_use_certificate_chain_file(args->ssl_ctx, cfile))
                 RP_THROW(ctx, "error loading ssl cert file %s", cfile);
@@ -5105,7 +5146,7 @@ static duk_ret_t duk_rp_net_server_listen(duk_context *ctx)
 
         if(duk_get_prop_string(ctx, tidx, "sslKeyFile"))
         {
-            const char *kfile = duk_get_string(ctx, -1);
+            const char *kfile = duk_rp_utf8_string(ctx, -1);
 
             if(!SSL_CTX_use_PrivateKey_file(args->ssl_ctx, kfile, SSL_FILETYPE_PEM))
                 RP_THROW(ctx, "error loading ssl key file %s", kfile);
@@ -5186,7 +5227,7 @@ static duk_ret_t duk_rp_net_server(duk_context *ctx)
         {
             if(duk_get_prop_string(ctx, obj_idx, "sslKeyFile"))
             {
-                const char *kfile = REQUIRE_STRING(ctx, -1, "new Server: option 'sslKeyFile' must be a String");
+                const char *kfile = REQUIRE_UTF8(ctx, -1, "new Server: option 'sslKeyFile' must be a String");
 
                 /* TLS key/cert files are intentionally NOT zip-aware: OpenSSL
                    loads them by path later (SSL_CTX_use_PrivateKey_file etc.),
@@ -5221,7 +5262,7 @@ static duk_ret_t duk_rp_net_server(duk_context *ctx)
 
             if(duk_get_prop_string(ctx, obj_idx, "sslCertFile"))
             {
-                const char *pfile = REQUIRE_STRING(ctx, -1, "new Server: option 'sslCertFile' must be a String");
+                const char *pfile = REQUIRE_UTF8(ctx, -1, "new Server: option 'sslCertFile' must be a String");
 
                 /* see TLS-key comment above; cert files stay disk-only */
                 if (stat(pfile, &f_stat) != 0)
@@ -5439,7 +5480,7 @@ static duk_ret_t net_finalizer(duk_context *ctx)
 
 static duk_ret_t setbundle(duk_context *ctx)
 {
-    const char *bundle = REQUIRE_STRING(ctx, 0, "net.setCaCert - argument must be a string");
+    const char *bundle = REQUIRE_UTF8(ctx, 0, "net.setCaCert - argument must be a string");
 
     if(access(bundle, R_OK) != 0)
         RP_THROW(ctx, "net.setCaCert - Setting '%s': %s\n", bundle, strerror(errno));

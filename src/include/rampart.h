@@ -18,6 +18,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <string.h>
 #include "duktape.h"
 #include "sys/queue.h"
 #include "rp_string.h"
@@ -57,6 +58,72 @@ extern int rp_print_error_lines;
     (void) duk_throw(ctx);\
 } while(0)
 
+/* A JS string becoming bytes for anything outside duktape (file, socket,
+   pipe, hash, database, another library) must be UTF-8.  Duktape holds a
+   character above U+FFFF that was made in JS (escape, JSON.parse,
+   String.fromCharCode) as two 3-byte surrogates (CESU-8: ED A0-AF xx
+   ED B0-BF xx), while the same character read from outside is 4-byte
+   UTF-8.
+
+   duk_rp_utf8_lstring() returns the string at idx as UTF-8.  When it holds
+   such a pair the value at idx is REPLACED by the converted string and the
+   new pointer and length are returned; otherwise the original pointer.
+   NULL (len 0) when idx is not a string.  Only complete pairs change; lone
+   surrogates and every other byte pass through.
+
+   Lifetime: the converted string is also held (duk_rp_hold) until the
+   native function that is running returns, so the usual
+       duk_get_prop_string(); p = ...(ctx, -1); duk_pop(ctx);
+   stays valid.  Called with no native function running (C code on an empty
+   call stack, e.g. after duk_pcall returned), it is held until the next call
+   made from that level.  Like any duktape string pointer, copy it if it has
+   to outlive that.
+
+   Both live in the executable (src/duktape/core/duktape.c). */
+const char *duk_rp_utf8_lstring(duk_context *ctx, duk_idx_t idx, duk_size_t *lenp);
+/* keep the value at idx alive until the running native function returns */
+void duk_rp_hold(duk_context *ctx, duk_idx_t idx);
+#define duk_rp_utf8_string(ctx, idx) duk_rp_utf8_lstring((ctx), (idx), NULL)
+
+/* the duk_require_ / duk_to_ / duk_safe_to_ forms: same checks or coercion
+   as the duktape call, then UTF-8 as above */
+#define duk_rp_require_utf8_lstring(ctx, idx, lenp) ({\
+    duk_idx_t __rp_ui=(idx);\
+    (void)duk_require_string((ctx), __rp_ui);\
+    duk_rp_utf8_lstring((ctx), __rp_ui, (lenp));\
+})
+#define duk_rp_require_utf8_string(ctx, idx) duk_rp_require_utf8_lstring((ctx), (idx), NULL)
+#define duk_rp_to_utf8_lstring(ctx, idx, lenp) ({\
+    duk_idx_t __rp_ui=(idx);\
+    (void)duk_to_string((ctx), __rp_ui);\
+    duk_rp_utf8_lstring((ctx), __rp_ui, (lenp));\
+})
+#define duk_rp_to_utf8_string(ctx, idx) duk_rp_to_utf8_lstring((ctx), (idx), NULL)
+#define duk_rp_safe_to_utf8_lstring(ctx, idx, lenp) ({\
+    duk_idx_t __rp_ui=(idx);\
+    (void)duk_safe_to_string((ctx), __rp_ui);\
+    duk_rp_utf8_lstring((ctx), __rp_ui, (lenp));\
+})
+#define duk_rp_safe_to_utf8_string(ctx, idx) duk_rp_safe_to_utf8_lstring((ctx), (idx), NULL)
+/* JSON text of the value at idx (replaced, like duk_json_encode), as UTF-8 */
+#define duk_rp_json_encode_utf8(ctx, idx) ({\
+    duk_idx_t __rp_ui=(idx);\
+    (void)duk_json_encode((ctx), __rp_ui);\
+    duk_rp_utf8_lstring((ctx), __rp_ui, NULL);\
+})
+
+/* REQUIRE_STRING leaves the string as duktape holds it (use it for names
+   that stay inside JS: property keys, option words).  REQUIRE_UTF8 and
+   every length-taking macro below hand out UTF-8, see above. */
+#define REQUIRE_UTF8(ctx,idx,...) ({\
+    duk_idx_t __rp_i=(idx);\
+    if(!duk_is_string((ctx),__rp_i)) {\
+        RP_THROW((ctx), __VA_ARGS__ );\
+    }\
+    const char *r=duk_rp_utf8_lstring((ctx),__rp_i,NULL);\
+    r;\
+})
+
 #define REQUIRE_STRING(ctx,idx,...) ({\
     duk_idx_t __rp_i=(idx);\
     if(!duk_is_string((ctx),__rp_i)) {\
@@ -71,7 +138,7 @@ extern int rp_print_error_lines;
     if(!duk_is_string((ctx),__rp_i)) {\
         RP_THROW((ctx), __VA_ARGS__ );\
     }\
-    const char *r=duk_get_lstring((ctx),__rp_i,(len));\
+    const char *r=duk_rp_utf8_lstring((ctx),__rp_i,(len));\
     r;\
 })
 
@@ -184,7 +251,10 @@ extern int rp_print_error_lines;
     void *r=NULL;\
     duk_idx_t __rp_i=(idx);\
     if( duk_is_string( (ctx), __rp_i ) )\
+    {\
+        (void)duk_rp_utf8_lstring( (ctx), __rp_i, NULL );\
         r=duk_to_buffer( (ctx), __rp_i, (sz) );\
+    }\
     else if ( duk_is_buffer_data( (ctx), __rp_i ) )\
         r=duk_get_buffer_data( (ctx), __rp_i, (sz) );\
     else\
@@ -196,7 +266,7 @@ extern int rp_print_error_lines;
     const char *r=NULL;\
     duk_idx_t __rp_i=(idx);\
     if( duk_is_string( (ctx), __rp_i ) )\
-        r=duk_get_lstring( (ctx), __rp_i, (sz) );\
+        r=duk_rp_utf8_lstring( (ctx), __rp_i, (sz) );\
     else if ( duk_is_buffer_data( (ctx), __rp_i ) )\
         r=(const char *)duk_get_buffer_data( (ctx), __rp_i, (sz) );\
     else\
@@ -395,6 +465,18 @@ typedef pid_t rp_tid;
 
 /******************** THREAD AND LOCK RELATED *********************/
 typedef void (*rpthr_fin_cb)(void *fin_cb_arg);
+/* evdns_base_new(), with "localhost" known.  On Windows libevent loads the
+   system hosts file, where the localhost lines are commented out (Windows
+   resolves the name itself), so an asynchronous lookup of "localhost" went
+   to the DNS server and usually found nothing.  Loading a NULL hosts file
+   adds libevent's built-in entries for it. */
+#ifdef _WIN32
+#define rp_evdns_base_new(b, f) ({ struct evdns_base *rp_db_ = evdns_base_new((b), (f)); \
+                                   if (rp_db_) (void)evdns_base_load_hosts(rp_db_, NULL); rp_db_; })
+#else
+#define rp_evdns_base_new(b, f) evdns_base_new((b), (f))
+#endif
+
 #define RPTHR struct rampart_thread_s
 
 /* Forward decl so RPTHR can carry a list of pending doevent args.
@@ -440,6 +522,7 @@ void rp_jsev_sweep_thread(RPTHR *thr);
 #define RPTHR_FLAG_WAITING    0x80  // flag that we are waiting in thread.waitfor()
 #define RPTHR_FLAG_KEEP_OPEN  0x100 //  do not autoclose when thread event base is empty
 #define RPTHR_FLAG_TERMINATING 0x200 // thr.terminate() requested forcible shutdown
+#define RPTHR_FLAG_UNREF      0x800 // rampart.event listeners alone do not keep this thread (and the process) open
 #define RPTHR_FLAG_BARE       0x400 // minimal-globals thread: skip rpthr_copy_global + skip non-essential rampart surface (for vm sandbox)
 
 

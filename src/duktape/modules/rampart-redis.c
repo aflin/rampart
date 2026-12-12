@@ -40,7 +40,7 @@ const char *duk_rp_require_bufOrStr(duk_context *ctx, duk_idx_t idx)
     duk_size_t sz;
     return ((const char *)duk_require_buffer_data(ctx, idx, &sz));
   }
-  return duk_require_string(ctx, idx);
+  return duk_rp_require_utf8_string(ctx, idx);
 }
 
 #define SETARG(type, t, f)  \
@@ -63,7 +63,7 @@ RP_VA_RET duk_rp_getarg(duk_context *ctx, const char *type)
   {
     case 'c':
     {
-      SETARG(c, char *, duk_require_string);
+      duk_require_string(ctx, 1); r->c = (char *)duk_rp_utf8_string(ctx, 1);
       break;
     }
     case 's':
@@ -113,7 +113,7 @@ RP_VA_RET duk_rp_getarg(duk_context *ctx, const char *type)
 
 static RESPROTO *rc_send(duk_context *ctx, RESPCLIENT *rcp)
 {
-  char *fmt = (char *)duk_require_string(ctx, 0);
+  char *fmt = (char *)duk_rp_require_utf8_string(ctx, 0);
 
   duk_push_undefined(ctx); //marker for end
 
@@ -125,7 +125,7 @@ static RESPROTO *rc_send(duk_context *ctx, RESPCLIENT *rcp)
 
 static int rc_send_async(duk_context *ctx, RESPCLIENT *rcp)
 {
-  char *fmt = (char *)duk_require_string(ctx, 0);
+  char *fmt = (char *)duk_rp_require_utf8_string(ctx, 0);
 
   duk_push_undefined(ctx); //marker for end
 
@@ -1443,12 +1443,12 @@ static void rp_rdev_doevent(evutil_socket_t fd, short events, void* arg)
 #define ELSE_IF_FMT_INSERT\
   else if (duk_is_object(ctx, i))\
   {\
-    duk_json_encode(ctx, i);\
+    duk_rp_json_encode_utf8(ctx, i);\
     strcat(fmt," %s");\
   }\
   else\
   {\
-    duk_safe_to_string(ctx,i);\
+    duk_rp_safe_to_utf8_string(ctx,i);\
     strcat(fmt," %s");\
   }
 
@@ -1700,7 +1700,7 @@ static duk_ret_t duk_rp_cc_docmd(duk_context *ctx)
       */
       else
       {
-        duk_safe_to_string(ctx,i);
+        duk_rp_safe_to_utf8_string(ctx,i);
         strcat(fmt," %s");
       }
       i++;
@@ -2021,7 +2021,7 @@ static duk_ret_t duk_rp_proxyobj_get(duk_context *ctx)
   duk_size_t sz;
   int ret=0;
 
-  key=duk_to_string(ctx,1);
+  key=duk_rp_to_utf8_string(ctx,1);
   
   /* keys starting with '_' are local only */
   if(*key == '_'  || *key == '\xff')
@@ -2080,7 +2080,7 @@ static duk_ret_t duk_rp_proxyobj_set(duk_context *ctx)
   gethname;
   copytotarg;
 
-  key=duk_to_string(ctx,1);
+  key=duk_rp_to_utf8_string(ctx,1);
 
   /* keys starting with '_' are local only */
   if(*key == '_'  || *key == '\xff')
@@ -2139,7 +2139,7 @@ static duk_ret_t duk_rp_proxyobj_del(duk_context *ctx)
 
   duk_pop(ctx); // pointer;
 
-  key=duk_to_string(ctx,1);
+  key=duk_rp_to_utf8_string(ctx,1);
   duk_del_prop_string(ctx, 0, key);
 
   /* keys starting with '_' are local only */

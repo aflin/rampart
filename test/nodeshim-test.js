@@ -450,7 +450,16 @@ testModule("os", function() {
 });
 
 testModule("path", function() {
-    var p = require('path');
+    /* require('path') is path.win32 on native Windows and path.posix
+       everywhere else, as in node.  The posix checks below run on the
+       posix object on every platform. */
+    var dflt = require('path');
+    var onWin = /^Windows/.test(rampart.buildPlatform);
+    must(dflt === (onWin ? dflt.win32 : dflt.posix), "default is this platform's flavour");
+    mustEq(dflt.sep, onWin ? '\\' : '/', "default sep");
+    must(dflt.isAbsolute(process.cwd()), "cwd is absolute in the default flavour");
+    mustEq(dflt.resolve('.'), dflt.normalize(process.cwd()), "resolve('.') is the cwd");
+    var p = dflt.posix;
     /* join */
     mustEq(p.join('/a', 'b', 'c'), '/a/b/c', "join");
     mustEq(p.join('a', '..', 'b'), 'b', "join with ..");
@@ -498,6 +507,22 @@ testModule("path", function() {
     must(typeof p.posix === 'object', "posix sub");
     must(typeof p.win32 === 'object', "win32 sub");
     mustEq(p.win32.sep, '\\', "win32.sep");
+    /* win32 semantics, the same on every platform */
+    var w = p.win32;
+    mustEq(w.delimiter, ';', "win32.delimiter");
+    must(w.isAbsolute('C:/x') && w.isAbsolute('C:\\x') && w.isAbsolute('\\\\srv\\share') && w.isAbsolute('/x'), "win32 isAbsolute");
+    must(!w.isAbsolute('x') && !w.isAbsolute('C:x'), "win32 isAbsolute, relative");
+    mustEq(w.join('C:\\a', '..', 'b/c', 'd.txt'), 'C:\\b\\c\\d.txt', "win32 join");
+    mustEq(w.normalize('C:/a//b/../c/'), 'C:\\a\\c\\', "win32 normalize");
+    mustEq(w.resolve('C:\\a', 'b', '..\\c'), 'C:\\a\\c', "win32 resolve");
+    mustEq(w.resolve('C:\\a', 'D:\\b'), 'D:\\b', "win32 resolve, other drive");
+    mustEq(w.relative('C:\\A\\b', 'c:\\a\\C'), '..\\C', "win32 relative ignores case");
+    mustEq(w.dirname('C:\\a\\b\\c.txt'), 'C:\\a\\b', "win32 dirname");
+    mustEq(w.basename('C:\\a\\b\\c.txt', '.txt'), 'c', "win32 basename");
+    mustEq(w.parse('\\\\srv\\share\\d\\f.txt').root, '\\\\srv\\share\\', "win32 parse, UNC root");
+    mustEq(w.format({dir: 'C:\\a', base: 'b.txt'}), 'C:\\a\\b.txt', "win32 format");
+    mustEq(w.toNamespacedPath('C:\\a\\b'), '\\\\?\\C:\\a\\b', "win32 toNamespacedPath");
+    mustEq(w.toNamespacedPath('\\\\srv\\share\\x'), '\\\\?\\UNC\\srv\\share\\x', "win32 toNamespacedPath, UNC");
     mustEq(p.posix.sep, '/', "posix.sep");
     mustEq(p.win32.join('C:\\', 'a', 'b'), 'C:\\a\\b', "win32.join");
     mustEq(p.win32.basename('C:\\a\\b.txt'), 'b.txt', "win32.basename");

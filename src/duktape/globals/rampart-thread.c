@@ -54,6 +54,14 @@ static int rp_thr_class_is(duk_context *ctx, duk_idx_t idx, int wanted_cls)
 RPTHR **rpthread=NULL;
 uint16_t nrpthreads=0;
 
+/* Threads other than the main one that have been set up and have not yet
+   finished rp_close_thread().  The exit path waits for this to reach zero:
+   mainthr->nchildren counts only threads the main thread created, and drops
+   to zero while a thread created inside another thread is still destroying
+   its heap -- whose finalizers may be code in a module the main thread is
+   about to dlclose().  Changed with atomic builtins. */
+volatile int rp_nthreads_open=0;
+
 #ifdef __CYGWIN__
 void (*rp_python_gc_callback)(void) = NULL;
 #endif
@@ -248,8 +256,19 @@ int rp_remove_lock(RPTHR_LOCK *thrlock)
         else
             rampart_locks=l->next;
 
-        if(RPTHR_TEST(l, RPTHR_LOCK_FLAG_FREELOCK))
-            free(l->lock);
+        {
+            /* read the flag first: the test takes flaglock */
+            int freelock = RPTHR_TEST(l, RPTHR_LOCK_FLAG_FREELOCK);
+
+            /* release what the mutexes hold (kernel objects, on Windows) */
+            pthread_mutex_destroy(l->lock);
+            pthread_mutex_destroy(&l->flaglock);
+#ifdef RP_USE_LOCKLOCKS
+            pthread_mutex_destroy(&l->locklock);
+#endif
+            if(freelock)
+                free(l->lock);
+        }
 
         free(l);
         LISTUNLOCK;
@@ -290,6 +309,20 @@ static int rp_check_lock(RPTHR_LOCK *thrlock)
 }
 */
 
+/* How many tracked locks this thread holds now.
+
+   The fork gate (FORKLOCK) is there so that no thread starts on a lock
+   while another thread is collecting all of them for a fork.  It must
+   only stop a thread that holds nothing.  A thread that already holds a
+   lock and needs a second one has to be let through: the collector cannot
+   finish until that thread lets go of the first, and it will not let go
+   until it has had the second.  Stopping it there cost every such fork 3
+   seconds (the collector's limit) and then the lock was replaced rather
+   than obtained ("WARN: There are N held locks outside this thread ...
+   while trying to fork").  Seen with a thread closing (THRLOCK, then the
+   event lock) while the main thread started a server. */
+static __thread int rp_tracked_held = 0;
+
 int rp_lock(RPTHR_LOCK *thrlock)
 {
     int ret=0;
@@ -298,7 +331,8 @@ int rp_lock(RPTHR_LOCK *thrlock)
     //if( ISLOCKED && thrlock->thread_idx == thread_local_thread_num)
     //    return -100;
 
-    FORKLOCK; // No new locking while setting up for fork.
+    if (rp_tracked_held <= 0)
+        FORKLOCK; // No new locking while setting up for fork.
 
     ret = pthread_mutex_lock(thrlock->lock);
     if(ret)
@@ -312,6 +346,7 @@ int rp_lock(RPTHR_LOCK *thrlock)
 
     SETLOCKED;
     thrlock->thread_idx = thread_local_thread_num;
+    rp_tracked_held++;
 
     LOCKUNLOCK;
     FORKUNLOCK;
@@ -323,6 +358,9 @@ static int _rp_trylock(RPTHR_LOCK *thrlock, int skip_forklock)
 {
     int ret=0;
     DECLARE_FORKLOCK;
+
+    if (rp_tracked_held > 0)
+        skip_forklock = 1; // see rp_tracked_held
 
     if(!skip_forklock) //we need to try for the lock in claim_all() below
         FORKLOCK; // No new locking while setting up for fork.
@@ -339,6 +377,7 @@ static int _rp_trylock(RPTHR_LOCK *thrlock, int skip_forklock)
 
     SETLOCKED;
     thrlock->thread_idx = thread_local_thread_num;
+    rp_tracked_held++;
 
     LOCKUNLOCK;
     if(!skip_forklock)
@@ -363,6 +402,8 @@ int rp_unlock(RPTHR_LOCK *thrlock)
 
     SETUNLOCKED;
     thrlock->thread_idx = -1;
+    if (rp_tracked_held > 0)
+        rp_tracked_held--;
     LOCKUNLOCK;
     return pthread_mutex_unlock(thrlock->lock);
 }
@@ -498,6 +539,21 @@ void rp_claim_all_locks()
                     nlocked_elsewhere, nuser_locked_elsewhere);
                 goto mark_stubborn_locks;
             }
+            /* Some are still held elsewhere.  Let go of the ones taken in
+               this pass before waiting: a thread that holds one of the
+               missing locks may need one of ours to finish and release it
+               (see rp_tracked_held). */
+            {
+                RPTHR_LOCK *l;
+                for (l = rampart_locks; l; l = l->next)
+                {
+                    if (RPTHR_TEST(l, RPTHR_LOCK_FLAG_TEMP))
+                    {
+                        RPTHR_CLEAR(l, RPTHR_LOCK_FLAG_TEMP);
+                        rp_unlock(l);
+                    }
+                }
+            }
             usleep(10000);
             nlocked_elsewhere=0;
             nuser_locked_elsewhere=0;
@@ -528,7 +584,19 @@ void rp_claim_all_locks()
         ){
             lres = _rp_trylock(thrlock,1);
             if(lres) //didn't get lock
+            {
+                /* say which one: the warning above is of little use without it */
+                extern RPTHR_LOCK *rp_ev_var_lock;
+                const char *nm = thrlock == rp_ctxlock     ? "ctxlock" :
+                                 thrlock == rp_thr_lock    ? "thr_lock" :
+                                 thrlock == rp_slistlock   ? "slistlock" :
+                                 thrlock == rp_cp_lock     ? "cp_lock (thread.put/get)" :
+                                 thrlock == rp_ev_var_lock ? "ev_var_lock (rampart.event)" :
+                                 RPTHR_TEST(thrlock, RPTHR_LOCK_FLAG_JSLOCK) ? "a rampart.lock()" : "a module lock";
+                fprintf(stderr, "WARN:   held lock: %s, taken by thread %d (this is thread %d)\n",
+                        nm, (int)thrlock->thread_idx, (int)thread_local_thread_num);
                 RPTHR_SET(thrlock, RPTHR_LOCK_FLAG_REINIT);
+            }
             else
                 RPTHR_SET(thrlock, RPTHR_LOCK_FLAG_TEMP);//mark that we need to unlock this.
         }
@@ -2182,7 +2250,7 @@ static duk_ret_t onget_remove(duk_context *ctx)
 static duk_ret_t rp_onget(duk_context *ctx)
 {
     RPTHR *thr=get_current_thread();
-    const char *key=REQUIRE_STRING(ctx, 0, "thread.onGet: first argument must be a String (key)");
+    const char *key=REQUIRE_UTF8(ctx, 0, "thread.onGet: first argument must be a String (key)");
     REQUIRE_FUNCTION(ctx, 1, "thread.onGet: second argument must be a function (callback)");
 
     KEYLIST *entry=NULL;
@@ -2386,7 +2454,7 @@ static duk_ret_t _thread_waitfor(duk_context *ctx, const char *key, const char *
 
 duk_ret_t rp_thread_get(duk_context *ctx)
 {
-    const char *key = REQUIRE_STRING(ctx, 0, "thread.get: First argument must be a string (key)");
+    const char *key = REQUIRE_UTF8(ctx, 0, "thread.get: First argument must be a string (key)");
     duk_ret_t ret;
 
     // lock early so we don't get a message in pipe before we set it up
@@ -2404,7 +2472,7 @@ duk_ret_t rp_thread_get(duk_context *ctx)
 
 duk_ret_t rp_thread_del(duk_context *ctx)
 {
-    const char *key = REQUIRE_STRING(ctx, 0, "thread.del: First argument must be a string (key)");
+    const char *key = REQUIRE_UTF8(ctx, 0, "thread.del: First argument must be a string (key)");
 
     duk_ret_t ret;
 
@@ -2521,19 +2589,23 @@ static duk_context *new_context(RPTHR *thr)
 
     if(pctx && !bare)
     {
-        /* Threads that are already running write into main_ctx under
-           CTXLOCK (e.g. rampart-lmdb records each opened environment in
-           its global "lmdbenvs").  Copying main_ctx without the lock raced
-           with them: with several threads started in a row, the copy for a
-           later one could read main_ctx mid-update and fail ("invalid
-           bytecode", or a value of the wrong type), then leave an LMDB
-           write transaction open and hang other processes. */
-        int lock_main = (pctx == main_ctx);
-        if (lock_main)
-            CTXLOCK;
+        /* No lock is taken for this copy, and none must be: this runs with
+           THRLOCK held (rp_new_thread), and a second tracked lock taken
+           here waits on the fork lock while a thread that is preparing a
+           fork waits for THRLOCK.  Each side then waited for the other
+           until the fork gave up after 3 seconds ("WARN: There are 1 held
+           locks outside this thread ... while trying to fork"), and now
+           and then the process ended there (thread-test under the
+           sanitizer build, about 1 run in 20).
+
+           The copy is safe without one because pctx is only ever used by
+           the thread that is running here: it is this thread's own
+           context, or main_ctx when the main thread creates the thread.
+           No module writes to another thread's context (rampart-lmdb used
+           to write its environment list into main_ctx from any thread,
+           which is what a lock here once worked around; that list is
+           plain C now). */
         rpthr_copy_global(pctx, tctx);
-        if (lock_main)
-            CTXUNLOCK;
         // we don't want copied rampart events
         duk_push_object(tctx);
         duk_put_global_string(tctx, DUK_HIDDEN_SYMBOL("jsevents"));
@@ -2679,7 +2751,12 @@ void rp_close_thread(RPTHR *thr)
         thr->ncb=0;
     }
     rp_debug_printf("CLOSE THREAD -- remove from parent\n");
-    remove_from_parent(thr);
+    {
+        int notmain = (thr->index != 0);
+        remove_from_parent(thr);
+        /* last: everything this thread owned is gone (see rp_nthreads_open) */
+        if (notmain) (void)__sync_fetch_and_sub(&rp_nthreads_open, 1);
+    }
 }
 
 /* what to do after fork:
@@ -2695,6 +2772,8 @@ RPTHR **saved_threads=NULL;
 void rp_post_fork_clean_threads()
 {
     duk_context *ctx=NULL;
+
+    rp_nthreads_open = 0;   /* the other pthreads did not survive the fork */
 
     // we cannot safely destroy the duk_contexts as that will trigger finalizers
     // which should not be run twice in two different processes, or before we are ready.
@@ -2831,7 +2910,7 @@ struct evdns_base *rp_make_dns_base(duk_context *ctx, struct event_base *base)
        If not provided rampart-net will make one for each dns request.
        It should be made before the event loop starts */
 
-    struct evdns_base *dnsbase = evdns_base_new(base,
+    struct evdns_base *dnsbase = rp_evdns_base_new(base,
         EVDNS_BASE_DISABLE_WHEN_INACTIVE );
 
     if(!dnsbase)
@@ -2858,7 +2937,15 @@ RPTHR *rp_new_thread(uint16_t flags, duk_context *ctx)
         }
 
         nrpthreads++;
-        REMALLOC(rpthread, sizeof(RPTHR*) * nrpthreads );
+        /* The table is allocated once, at its largest: other threads read
+           rpthread[n] without THRLOCK (get_current_thread()), and growing
+           it with realloc() moved it under them -- a read of the freed
+           table (ASan, with 150 threads being created).  32 KB. */
+        if (!rpthread)
+        {
+            REMALLOC(rpthread, sizeof(RPTHR*) * RP_MAX_THREADS );
+            memset(rpthread, 0, sizeof(RPTHR*) * RP_MAX_THREADS);
+        }
         REMALLOC(ret, sizeof(RPTHR) );
         rpthread[thread_no]=ret;
         ret->index=(uint16_t)thread_no;
@@ -2893,6 +2980,8 @@ RPTHR *rp_new_thread(uint16_t flags, duk_context *ctx)
     {
         //set our parent thread
         RPTHR *pthr = get_current_thread();
+
+        (void)__sync_fetch_and_add(&rp_nthreads_open, 1);
         int pindex=pthr->nchildren;
 
         ret->parent = pthr;
@@ -3117,6 +3206,34 @@ static void thread_doevent(evutil_socket_t fd, short events, void* arg)
 }
 
 // an event run inside a thread to shut down the thread
+/* For an unref thread: is every thread that could still trigger one of its
+   listeners finished?  The main thread counts as finished when it is not
+   running JS and its event base is empty; another thread when it is an
+   unref thread itself. */
+static int rp_unref_nobody_left(RPTHR *self)
+{
+    int i, ret = 1;
+
+    if (!mainthr || RPTHR_TEST(mainthr, RPTHR_FLAG_ACTIVE))
+        return 0;
+    if (mainthr->base && event_base_get_num_events(mainthr->base, EVENT_BASE_COUNT_ADDED))
+        return 0;
+    THRLOCK;
+    for (i = 1; i < nrpthreads; i++)
+    {
+        RPTHR *t = rpthread[i];
+        if (!t || t == self || t == mainthr || !RPTHR_TEST(t, RPTHR_FLAG_IN_USE))
+            continue;
+        if (!RPTHR_TEST(t, RPTHR_FLAG_UNREF) || RPTHR_TEST(t, RPTHR_FLAG_ACTIVE))
+        {
+            ret = 0;
+            break;
+        }
+    }
+    THRUNLOCK;
+    return ret;
+}
+
 static void finalize_event(evutil_socket_t fd, short events, void* arg)
 {
     struct event **e = (struct event **)arg;
@@ -3155,6 +3272,15 @@ static void finalize_event(evutil_socket_t fd, short events, void* arg)
         duk_pop(ctx);//enum
     }
     duk_pop(ctx);//jsevents or undefined
+
+    /* An "unref" thread (new rampart.thread({unref:true})) is a helper that
+       serves the other threads through rampart.event listeners.  Listeners
+       alone do not keep it open once nobody is left who could trigger
+       them: the main thread has no events and every other thread still in
+       use is such a helper too.  Without this a script that started a
+       helper and did not stop it could never exit. */
+    if (rpevents_pending && RPTHR_TEST(thr, RPTHR_FLAG_UNREF) && rp_unref_nobody_left(thr))
+        rpevents_pending = 0;
 
     npending= rpevents_pending + event_base_get_num_events(base, EVENT_BASE_COUNT_ADDED);
 
@@ -3778,6 +3904,7 @@ static duk_ret_t new_js_thread(duk_context *ctx)
     pthread_attr_t attr;
     int keepopen=0;
     int bare=0;
+    int unref=0;
 
     /* Accept either a legacy boolean (keepOpen) or an options object:
      *   new rampart.thread()
@@ -3800,10 +3927,13 @@ static duk_ret_t new_js_thread(duk_context *ctx)
             if (duk_get_prop_string(ctx, 0, "bare"))
                 bare = duk_to_boolean(ctx, -1);
             duk_pop(ctx);
+            if (duk_get_prop_string(ctx, 0, "unref"))
+                unref = duk_to_boolean(ctx, -1);
+            duk_pop(ctx);
         }
         else
         {
-            RP_THROW(ctx, "new rampart.thread - argument must be a boolean (keepOpen) or an options object {keepOpen, bare}");
+            RP_THROW(ctx, "new rampart.thread - argument must be a boolean (keepOpen) or an options object {keepOpen, bare, unref}");
         }
     }
 
@@ -3824,6 +3954,8 @@ static duk_ret_t new_js_thread(duk_context *ctx)
 
     if(keepopen)
         RPTHR_SET(thr, RPTHR_FLAG_KEEP_OPEN);
+    if(unref)
+        RPTHR_SET(thr, RPTHR_FLAG_UNREF);
 
     duk_push_this(ctx); //return object
     duk_push_int(ctx, (int)thr->index);

@@ -1159,14 +1159,14 @@ static PyObject * num_to_pyint(duk_context *ctx, duk_idx_t idx)
 
 static PyObject * str_to_pyint(duk_context *ctx, duk_idx_t idx, int base)
 {
-    const char *in = duk_get_string(ctx, idx);
+    const char *in = duk_rp_utf8_string(ctx, idx);
 
     return PyLong_FromString(in, NULL, base);
 }
 
 static PyObject * str_to_pystr(duk_context *ctx, duk_idx_t idx)
 {
-    const char *in = duk_get_string(ctx, idx);
+    const char *in = duk_rp_utf8_string(ctx, idx);
 
     return PyUnicode_FromString(in);
 }
@@ -1312,7 +1312,7 @@ static PyObject * obj_to_pydict(duk_context *ctx, duk_idx_t idx)
     duk_enum(ctx,-1,0);
     while (duk_next(ctx,-1,1))
     {
-        key = duk_get_string(ctx, -2);
+        key = duk_rp_utf8_string(ctx, -2);
         val = type_to_pytype(ctx, -1);
         PyDict_SetItemString(ret, key, val);
         duk_pop_2(ctx);
@@ -1463,7 +1463,7 @@ static PyObject * obj_to_pytype(duk_context *ctx, duk_idx_t idx)
             if(jstype!=DUK_TYPE_STRING && jstype!=DUK_TYPE_BUFFER)
                 duk_json_encode(ctx, -1);
             if(jstype==DUK_TYPE_STRING)
-                duk_to_buffer(ctx, -1, NULL);
+                { (void)duk_rp_utf8_lstring(ctx, -1, NULL); duk_to_buffer(ctx, -1, NULL); }
             ret=buf_to_pybytes(ctx, -1);
         }
         else if (!strcasecmp(type,"bytearray"))
@@ -1471,7 +1471,7 @@ static PyObject * obj_to_pytype(duk_context *ctx, duk_idx_t idx)
             if(jstype!=DUK_TYPE_STRING && jstype!=DUK_TYPE_BUFFER)
                 duk_json_encode(ctx, -1);
             if(jstype==DUK_TYPE_STRING)
-                duk_to_buffer(ctx, -1, NULL);
+                { (void)duk_rp_utf8_lstring(ctx, -1, NULL); duk_to_buffer(ctx, -1, NULL); }
             ret=buf_to_pybytearray(ctx, -1);
         }
         else if (!strcasecmp(type,"tuple"))
@@ -3007,7 +3007,7 @@ static char *parent_py_call(PyObject * pModule, const char *fname)
                 duk_enum(ctx,-1,0);
                 while (duk_next(ctx,-1,1))
                 {
-                    key = duk_get_string(ctx, -2);
+                    key = duk_rp_utf8_string(ctx, -2);
                     if( duk_is_object(ctx,-1) &&
                         duk_has_prop_string(ctx, -1, DUK_HIDDEN_SYMBOL("pvalue"))
                     )
@@ -4256,7 +4256,7 @@ static duk_ret_t _py_call(duk_context *ctx, int is_method)
             duk_enum(ctx,-1,0);
             while (duk_next(ctx,-1,1))
             {
-                key = duk_get_string(ctx, -2);
+                key = duk_rp_utf8_string(ctx, -2);
                 if( duk_is_object(ctx,-1) &&
                     duk_has_prop_string(ctx, -1, DUK_HIDDEN_SYMBOL("pvalue"))
                 )
@@ -4404,7 +4404,7 @@ static duk_ret_t _import (duk_context * ctx, int type)
 {
     // 0=import, 1=importString, 2=importFile
     const char *fnamesuff = (!type ? "" : (type==1?"String":"File"));
-    const char *str = REQUIRE_STRING(ctx, 0, "python.import%s: First argument must be a string", fnamesuff);
+    const char *str = REQUIRE_UTF8(ctx, 0, "python.import%s: First argument must be a string", fnamesuff);
     PyObject *pModule;
     PyGILState_STATE state;
     const char *script=str, *modname=str;
@@ -4419,7 +4419,7 @@ static duk_ret_t _import (duk_context * ctx, int type)
     {
         char *s;
         if(duk_is_string(ctx,1))
-            modname=duk_get_string(ctx,1);
+            modname=duk_rp_utf8_string(ctx,1);
         else
             modname="module_from_string";
 
@@ -4432,10 +4432,10 @@ static duk_ret_t _import (duk_context * ctx, int type)
     else if(type==2)// script is file at arg0, modname is arg0
     {
         //read the file.  only filename is on the stack.
-        scriptname=(char*)duk_get_string(ctx, 0);
+        scriptname=(char*)duk_rp_utf8_string(ctx, 0);
         duk_push_true(ctx);
         duk_rp_read_file(ctx);
-        script=duk_get_string(ctx, -1);
+        script=duk_rp_utf8_string(ctx, -1);
     }
 
     if(!is_child && must_fork)

@@ -8,6 +8,7 @@
 #define RP_TZ_H
 
 #include <stdint.h>
+#include <time.h>
 
 #define TZ_MAGIC "TZif"
 #define TZ_MAX_TIMES 2000
@@ -205,5 +206,14 @@ rp_tz_abbr *rp_tz_find_abbr(rp_timezones *tz, char *abbr);
    if **matched is not NULL, it will be set to a malloc'd string containing the matched abbreviation
 */
 rp_tz_abbr *rp_tz_find_abbr_match(rp_timezones *tz, char *abbr, char **matched);
+
+/* load one zone by name from the zoneinfo directory `path` (NULL: the default)
+   without scanning the directory; NULL if there is no such zone file */
+rp_tz_zone_entry *rp_tz_load_zone(const char *path, const char *name);
+
+#ifdef _WIN32
+/* local-time provider for the Windows compat layer (see rp_tz.c) */
+int rp_tz_win_local(time_t t, long *gmtoff, int *isdst, const char **abbr);
+#endif
 
 #endif

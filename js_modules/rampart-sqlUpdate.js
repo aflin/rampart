@@ -333,8 +333,15 @@ function claimUpdaterSlot(db, mypid) {
         }
 
         /* Stale lock pointing to a dead PID (or to ourselves from a
-         * prior failed attempt).  Clear it and retry. */
-        try { rampart.utils.rmFile(pidPath); } catch (e) {}
+         * prior failed attempt).  Clear it and retry -- but only if it
+         * still names that pid: another claimant may have replaced the
+         * stale file with its own since we read it, and removing that
+         * one would leave two updaters. */
+        var stillPid = -2;
+        try { stillPid = parseInt(rampart.utils.readFile(pidPath, true)); } catch (e) {}
+        if (stillPid === existingPid) {
+            try { rampart.utils.rmFile(pidPath); } catch (e) {}
+        }
         attempts--;
     }
 
@@ -470,6 +477,15 @@ function updater(sql) {
     }
 
     function cycle(){
+        /* If updater.pid names another live updater, the slot is not
+         * ours (two claimants can still cross while clearing a stale
+         * lock): leave the work to that one. */
+        var holder = -1;
+        try { holder = parseInt(rampart.utils.readFile(sql.db + '/updater.pid', true)); } catch (e) {}
+        if (holder > 0 && holder !== process.getpid() && isUpdaterPid(holder)) {
+            writemsg('updater ' + holder + ' holds the slot - exiting');
+            process.exit(0);
+        }
         var res = gettimes();
         if(res.sched.length==0) {
             writemsg('SYSUPDATE is empty - exiting');
@@ -641,6 +657,18 @@ else {
          * calls (e.g. from concurrent threads of the same rampart
          * server) all spawn a daemon, only one wins this atomic
          * claim.  Losers exit silently. */
+        /* Take the updater's process title before claiming the slot:
+         * other claimants decide whether the pid in updater.pid is a
+         * live updater by that title (isUpdaterPid), and a holder that
+         * had not set it yet looked like a stale lock to them -- they
+         * removed it and a second updater started (seen with 8
+         * simultaneous first connects on a loaded machine).  On Windows
+         * the marker is in the command line from the start. */
+        if (!NATIVE_WIN) {
+            var dbt = '';
+            try { dbt = ' ' + realPath(db); } catch (e) {}
+            process.setProcTitle('rampart indexUpdater' + dbt);
+        }
         if (!claimUpdaterSlot(db, process.getpid())) {
             process.exit(0);
         }

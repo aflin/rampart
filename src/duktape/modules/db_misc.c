@@ -636,7 +636,7 @@ FLD *rp_add_arg(duk_context *ctx, duk_idx_t idx)
   if(duk_is_string(ctx,idx))
   {
     duk_size_t sz;
-    char *s=(char *)duk_get_lstring(ctx,idx,&sz);
+    char *s=(char *)duk_rp_utf8_lstring(ctx,idx,&sz);
 
     if((ret=createfld("varchar",1,0)) == FLDPN)
       goto err;
@@ -802,12 +802,12 @@ RPsqlFuncs_abstract(duk_context *ctx)
 
     if(duk_is_string(ctx, idx))
     {
-            text=(ft_char *)REQUIRE_STRING(ctx, idx, "abstract: no text provided");
+            text=(ft_char *)REQUIRE_UTF8(ctx, idx, "abstract: no text provided");
             idx++;
         }
         else if (duk_is_object(ctx, idx))
         {
-            text=(ft_char *)REQUIRE_STRING(ctx, idx+1, "abstract: no text provided");
+            text=(ft_char *)REQUIRE_UTF8(ctx, idx+1, "abstract: no text provided");
         }
 
     if( duk_is_object(ctx,idx) )
@@ -821,7 +821,7 @@ RPsqlFuncs_abstract(duk_context *ctx)
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx,idx,"query"))
-            query=(ft_char *)strdup(REQUIRE_STRING(ctx,-1,"abstract: parameter \"query\" requires a String"));
+            query=(ft_char *)strdup(REQUIRE_UTF8(ctx,-1,"abstract: parameter \"query\" requires a String"));
         duk_pop(ctx);
 
         if(duk_get_prop_string(ctx,idx,"markup"))
@@ -851,7 +851,7 @@ RPsqlFuncs_abstract(duk_context *ctx)
 
             if (duk_is_string(ctx,idx))
             {
-                query=(ft_char *)strdup(duk_get_string(ctx,idx));
+                query=(ft_char *)strdup(duk_rp_utf8_string(ctx,idx));
                 idx++;
                 if (duk_is_string(ctx,idx))
                     markup = strdup(duk_get_string(ctx,idx));
@@ -1093,7 +1093,7 @@ static byte **arglst (duk_context *ctx, char *optname, byte **var)
     for (i=0;i<len;i++)
     {
         duk_get_prop_index(ctx, -1, (duk_uarridx_t)i);
-        var[i]=(byte *)strdup(duk_to_string(ctx, -1));
+        var[i]=(byte *)strdup(duk_rp_to_utf8_string(ctx, -1));
         duk_pop(ctx);
     }
     var[i]=(byte *)strdup("");
@@ -1323,10 +1323,10 @@ static duk_ret_t search(duk_context *ctx, int ismem)
                 if(ismem)
                     mem_idx=i;
                 else
-                    file = duk_get_string(ctx, i);
+                    file = duk_rp_utf8_string(ctx, i);
             }
             else
-                search = duk_get_string(ctx, i);
+                search = duk_rp_utf8_string(ctx, i);
         }
         else if (duk_is_object(ctx, i))
         {
@@ -1442,7 +1442,7 @@ static void sandr(duk_context *ctx, int re2)
         while (duk_next(ctx, -1, 1)) { \
             if(duk_is_number(ctx, -1)) duk_to_string(ctx, -1);\
             if(!duk_is_string(ctx,-1)) {RP_THROW(ctx,"sandr: %s array must contain only strings",arg);}\
-            s[i]=(char*)duk_get_string(ctx,-1);\
+            s[i]=(char*)duk_rp_utf8_string(ctx,-1);\
             /*printf("%s[%d]=%s\n",arg,i,s[i]);*/\
             i++;\
             duk_pop_2(ctx);\
@@ -1509,12 +1509,12 @@ static void sandr(duk_context *ctx, int re2)
             if (nr)
                 getstrings(repl,1,"replace");
             else
-                repl[0]=(char*)duk_get_string(ctx,1);
+                repl[0]=(char*)duk_rp_utf8_string(ctx,1);
 
             if (nt)
                 getstrings(in,2,"text");
             else
-                in[0]=(char*)duk_get_string(ctx,2);
+                in[0]=(char*)duk_rp_utf8_string(ctx,2);
 
             /* A search expression that does not compile must not look
              * like "nothing matched": VXsandr() swallows the failure and
@@ -1924,7 +1924,7 @@ rex_re2(duk_context *ctx, TXrexSyntax type)
     get_func_opt;
     /* get string/buffer/array of strings/buffers to be searched */
     if(duk_is_string(ctx,1))
-        str=(byte*)duk_get_lstring(ctx,1,&sz);
+        str=(byte*)duk_rp_utf8_lstring(ctx,1,&sz);
     else if (duk_is_buffer_data(ctx,1))
         str=(byte*)duk_get_buffer_data(ctx,1,&sz);
     else if (duk_is_array(ctx,1))
@@ -1937,7 +1937,7 @@ rex_re2(duk_context *ctx, TXrexSyntax type)
         while (duk_next(ctx, next_idx , 1 )) 
         {
             if(duk_is_string(ctx,-1))
-                str=(byte*)duk_get_lstring(ctx,-1,&sz);
+                str=(byte*)duk_rp_utf8_lstring(ctx,-1,&sz);
             else if (duk_is_buffer_data(ctx,-1))
                 str=(byte*)duk_get_buffer_data(ctx,-1,&sz);
             end = str+sz;
@@ -1968,7 +1968,7 @@ rex_re2_file(duk_context *ctx, TXrexSyntax type)
 
     get_func_opt;
 
-    filename = REQUIRE_STRING(ctx, 1, "%s: second argument must be a string", func_name); 
+    filename = REQUIRE_UTF8(ctx, 1, "%s: second argument must be a string", func_name); 
 
     fd = open(filename, O_RDONLY);
 

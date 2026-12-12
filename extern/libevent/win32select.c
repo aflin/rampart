@@ -316,6 +316,45 @@ win32_dispatch(struct event_base *base, struct timeval *tv)
 
 	EVBASE_RELEASE_LOCK(base, th_base_lock);
 
+	/* rampart: select() ends on the 15.6 ms system tick whatever the
+	 * timer resolution is; Sleep() follows the resolution.  So for a
+	 * wait shorter than 50 ms, poll the sockets and sleep 1 ms at a
+	 * time.  With the default resolution Sleep(1) is one tick and this
+	 * waits as long as select() did; with the 1 ms resolution rampart
+	 * asks for while a short timer is pending (rpc_timer_need), a 1 ms
+	 * timer runs after about 1 ms and not 16. */
+	if (tv && tv->tv_sec == 0 && tv->tv_usec < 50000) {
+		struct timeval zero = { 0, 0 };
+		LARGE_INTEGER freq, start, now;
+
+		QueryPerformanceFrequency(&freq);
+		QueryPerformanceCounter(&start);
+		for (;;) {
+			res = select(fd_count,
+				     (struct fd_set*)win32op->readset_out,
+				     (struct fd_set*)win32op->writeset_out,
+				     (struct fd_set*)win32op->exset_out, &zero);
+			if (res != 0)
+				break;
+			QueryPerformanceCounter(&now);
+			if ((now.QuadPart - start.QuadPart) * 1000000 / freq.QuadPart >=
+			    (LONGLONG)tv->tv_usec)
+				break;
+			Sleep(1);
+			/* select() emptied the sets: fill them again */
+			EVBASE_ACQUIRE_LOCK(base, th_base_lock);
+			if (win32op->resize_out_sets) {
+				/* they no longer fit; the next pass resizes them */
+				EVBASE_RELEASE_LOCK(base, th_base_lock);
+				res = 0;
+				break;
+			}
+			fd_set_copy(win32op->readset_out, win32op->readset_in);
+			fd_set_copy(win32op->exset_out, win32op->writeset_in);
+			fd_set_copy(win32op->writeset_out, win32op->writeset_in);
+			EVBASE_RELEASE_LOCK(base, th_base_lock);
+		}
+	} else
 	res = select(fd_count,
 		     (struct fd_set*)win32op->readset_out,
 		     (struct fd_set*)win32op->writeset_out,

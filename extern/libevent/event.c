@@ -635,6 +635,16 @@ event_base_new_with_config(const struct event_config *cfg)
 		int precise_time =
 		    cfg && (cfg->flags & EVENT_BASE_FLAG_PRECISE_TIMER);
 		int flags;
+#ifdef _WIN32
+		/* rampart: the default clock on Windows is GetTickCount64(),
+		 * which moves in 15.6 ms steps, so no timer could run sooner
+		 * than the next step.  Always use the precise one
+		 * (QueryPerformanceCounter). */
+		if (!precise_time) {
+			precise_time = 1;
+			base->flags |= EVENT_BASE_FLAG_PRECISE_TIMER;
+		}
+#endif
 		if (should_check_environment && !precise_time) {
 			precise_time = evutil_getenv_("EVENT_PRECISE_TIMER") != NULL;
 			if (precise_time) {

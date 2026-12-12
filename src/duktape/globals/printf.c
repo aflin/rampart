@@ -313,6 +313,29 @@ static size_t _ntoa_format(out_fct_type out, char *buffer, size_t idx, size_t ma
     return _out_rev(out, buffer, idx, maxlen, buf, len, width, flags);
 }
 // internal itoa for 'long' type
+/* a JavaScript number as a 64 bit integer, defined for every input (see the
+   integer conversions in the format loop) */
+static long long pf_double_to_ll(double d)
+{
+    if (d != d) return 0;                                   /* NaN */
+    if (d >= 9223372036854775807.0) return LLONG_MAX;
+    if (d <= -9223372036854775808.0) return LLONG_MIN;
+    return (long long)d;
+}
+
+static unsigned long long pf_double_to_ull(double d)
+{
+    if (d != d) return 0;
+    if (d >= 18446744073709551615.0) return ULLONG_MAX;
+    if (d < 0) return (unsigned long long)pf_double_to_ll(d);   /* wraps */
+    return (unsigned long long)d;
+}
+
+/* |v| without negating LLONG_MIN */
+#define PF_MAGNITUDE(v) ((v) < 0 ? 0ULL - (unsigned long long)(v) : (unsigned long long)(v))
+
+/* (kept for the exponent of %e; unused where that path is compiled out) */
+__attribute__((unused))
 static size_t _ntoa_long(out_fct_type out, char *buffer, size_t idx, size_t maxlen, unsigned long value, bool negative, unsigned long base, unsigned int prec, unsigned int width, uint32_t flags)
 {
     char buf[PRINTF_NTOA_BUFFER_SIZE];
@@ -935,14 +958,14 @@ static size_t _ntoa_squote(out_fct_type out, char *buffer, size_t idx, size_t ma
 
     if (is_signed)
     {
-        long long v = (long long) value;
+        long long v = pf_double_to_ll(value);       /* defined for NaN and out of range values */
         len = (flags & FLAGS_PRECISION)
             ? snprintf(buf, FLOAT_MAX_BUF, fmt, width, prec, v)
             : snprintf(buf, FLOAT_MAX_BUF, fmt, width, v);
     }
     else
     {
-        unsigned long long v = (unsigned long long) value;
+        unsigned long long v = pf_double_to_ull(value);
         len = (flags & FLAGS_PRECISION)
             ? snprintf(buf, FLOAT_MAX_BUF, fmt, width, prec, v)
             : snprintf(buf, FLOAT_MAX_BUF, fmt, width, v);
@@ -1578,64 +1601,58 @@ int rp_printf(out_fct_type out, char *buffer, const size_t maxlen, duk_context *
                 break;
             }
             // convert the integer
+            // The value is a JavaScript number (a double).  Conversions are
+            // done through pf_double_to_ll()/_ull() so that every input has
+            // a defined result, the same on every platform: NaN is 0, a
+            // value beyond 64 bits is clamped, and a negative value given to
+            // an unsigned conversion wraps as two's complement.  (Casting
+            // straight from the double, or negating INT_MIN/LLONG_MIN, is
+            // undefined in C: sprintf("%d", -2147483648) printed
+            // -18446744071562067968 from an optimized Linux build.)
+            // The "l" modifier means 64 bits, as "ll" does: C's long is 32
+            // bits on Windows and 64 on Linux.
             if ((*format == 'i') || (*format == 'd'))
             {
                 // signed
-                if (flags & FLAGS_LONG_LONG)
+                if (flags & (FLAGS_LONG_LONG | FLAGS_LONG))
                 {
-                    const long long value = (long long)PF_REQUIRE_NUMBER(ctx, fidx++);
-                    idx = _ntoa_long_long(out, buffer, idx, maxlen, (unsigned long long)(value > 0 ? value : 0 - value), value < 0, base, precision, width, flags);
-                }
-                else if (flags & FLAGS_LONG)
-                {
-                    const long value = (long)PF_REQUIRE_NUMBER(ctx, fidx++);
-                    idx = _ntoa_long(out, buffer, idx, maxlen, (unsigned long)(value > 0 ? value : 0 - value), value < 0, base, precision, width, flags);
+                    const long long value = pf_double_to_ll(PF_REQUIRE_NUMBER(ctx, fidx++));
+                    idx = _ntoa_long_long(out, buffer, idx, maxlen, PF_MAGNITUDE(value), value < 0, base, precision, width, flags);
                 }
                 else if (flags & (FLAGS_CHAR | FLAGS_SHORT))
                 {
                     const int value = (flags & FLAGS_CHAR) ? (char)PF_REQUIRE_INT(ctx, fidx++) : (short int)PF_REQUIRE_INT(ctx, fidx++);
-                    idx = _ntoa_long(out, buffer, idx, maxlen, (unsigned int)(value > 0 ? value : 0 - value), value < 0, base, precision, width, flags);
+                    idx = _ntoa_long_long(out, buffer, idx, maxlen, PF_MAGNITUDE((long long)value), value < 0, base, precision, width, flags);
                 }
                 else
                 {
-                    // auto-upgrade to long long when the value overflows a 32-bit int
-                    const double dv = PF_REQUIRE_NUMBER(ctx, fidx++);
-                    if (dv > (double)INT_MAX || dv < (double)INT_MIN)
-                    {
-                        const long long value = (long long)dv;
-                        idx = _ntoa_long_long(out, buffer, idx, maxlen, (unsigned long long)(value > 0 ? value : 0 - value), value < 0, base, precision, width, flags);
-                    }
-                    else
-                    {
-                        const int value = (int)dv;
-                        idx = _ntoa_long(out, buffer, idx, maxlen, (unsigned int)(value > 0 ? value : 0 - value), value < 0, base, precision, width, flags);
-                    }
+                    // an int when it fits, else all 64 bits
+                    const long long value = pf_double_to_ll(PF_REQUIRE_NUMBER(ctx, fidx++));
+                    idx = _ntoa_long_long(out, buffer, idx, maxlen, PF_MAGNITUDE(value), value < 0, base, precision, width, flags);
                 }
             }
             else
             {
                 // unsigned
-                if (flags & FLAGS_LONG_LONG)
+                if (flags & (FLAGS_LONG_LONG | FLAGS_LONG))
                 {
-                    idx = _ntoa_long_long(out, buffer, idx, maxlen, (unsigned long long)PF_REQUIRE_NUMBER(ctx, fidx++), false, base, precision, width, flags);
-                }
-                else if (flags & FLAGS_LONG)
-                {
-                    idx = _ntoa_long(out, buffer, idx, maxlen, (unsigned long)PF_REQUIRE_NUMBER(ctx, fidx++), false, base, precision, width, flags);
+                    idx = _ntoa_long_long(out, buffer, idx, maxlen, pf_double_to_ull(PF_REQUIRE_NUMBER(ctx, fidx++)), false, base, precision, width, flags);
                 }
                 else if (flags & (FLAGS_CHAR | FLAGS_SHORT))
                 {
-                    const unsigned int value = (flags & FLAGS_CHAR) ? (unsigned char)PF_REQUIRE_NUMBER(ctx, fidx++) : (unsigned short int)PF_REQUIRE_NUMBER(ctx, fidx++);
-                    idx = _ntoa_long(out, buffer, idx, maxlen, value, false, base, precision, width, flags);
+                    const unsigned long long v = pf_double_to_ull(PF_REQUIRE_NUMBER(ctx, fidx++));
+                    const unsigned int value = (flags & FLAGS_CHAR) ? (unsigned char)v : (unsigned short int)v;
+                    idx = _ntoa_long_long(out, buffer, idx, maxlen, value, false, base, precision, width, flags);
                 }
                 else
                 {
-                    // auto-upgrade to long long when the value overflows a 32-bit unsigned int
+                    // 32 bits when the value fits an int or unsigned int
+                    // (so -1 is ffffffff), else all 64 bits
                     const double dv = PF_REQUIRE_NUMBER(ctx, fidx++);
-                    if (dv > (double)UINT_MAX)
-                        idx = _ntoa_long_long(out, buffer, idx, maxlen, (unsigned long long)dv, false, base, precision, width, flags);
-                    else
-                        idx = _ntoa_long(out, buffer, idx, maxlen, (unsigned int)dv, false, base, precision, width, flags);
+                    unsigned long long v = pf_double_to_ull(dv);
+                    if (dv >= (double)INT_MIN && dv <= (double)UINT_MAX)
+                        v &= 0xffffffffULL;
+                    idx = _ntoa_long_long(out, buffer, idx, maxlen, v, false, base, precision, width, flags);
                 }
             }
             format++;

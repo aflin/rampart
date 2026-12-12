@@ -90,6 +90,17 @@ duk_ret_t duk_rp_html_destroy(duk_context *ctx)
     duk_push_this(ctx);
     duk_rp_html_finalizer(ctx);
 
+    /* The document object refers to itself (hidden "root"), a cycle that
+       reference counting cannot free.  newDocument() forces a collection
+       for every 500 documents not yet finalized, but a destroyed document
+       is no longer counted, so in a loop of newDocument() + destroy() the
+       emptied objects (about 5 KB each) piled up without limit.  Break the
+       cycle here, on the root as well when this is one of its results. */
+    if (duk_get_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("root")) && duk_is_object(ctx, -1))
+        duk_del_prop_string(ctx, -1, DUK_HIDDEN_SYMBOL("root"));
+    duk_pop(ctx);
+    duk_del_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("root"));
+
     duk_del_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("tdoc"));
     duk_del_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("dnodes"));
     duk_del_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("nodes"));
@@ -1152,7 +1163,7 @@ TidyBuffer * obj_to_html_inner(duk_context *ctx, duk_idx_t obj_idx, TidyBuffer *
                         if(duk_is_string(ctx, -1))
                         {
                             tidyBufAppend(buf, " ", 1);
-                            key = duk_get_lstring(ctx, -1, &slen);
+                            key = duk_rp_utf8_lstring(ctx, -1, &slen);
                             tidyBufAppend(buf, (void*)key, (uint)slen);
                         }
                         duk_pop(ctx);
@@ -1163,8 +1174,8 @@ TidyBuffer * obj_to_html_inner(duk_context *ctx, duk_idx_t obj_idx, TidyBuffer *
                     duk_enum(ctx, -1, 0);
                     while(duk_next(ctx,-1,1))
                     {
-                        key=duk_get_lstring(ctx, -2, &slen);
-                        val=duk_to_string(ctx, -1);
+                        key=duk_rp_utf8_lstring(ctx, -2, &slen);
+                        val=duk_rp_to_utf8_string(ctx, -1);
                         tidyBufAppend(buf, " ", 1);
                         tidyBufAppend(buf, (void*)key, (uint)slen);
 
@@ -1200,7 +1211,7 @@ TidyBuffer * obj_to_html_inner(duk_context *ctx, duk_idx_t obj_idx, TidyBuffer *
                 duk_get_prop_index(ctx, -1, i);
                 if(duk_is_string(ctx, -1))
                 {
-                    val=duk_get_lstring(ctx, -1, &slen);
+                    val=duk_rp_utf8_lstring(ctx, -1, &slen);
                     tidyBufAppend(buf, (void*)val, (uint)slen);
                 }
                 else
@@ -4625,7 +4636,7 @@ duk_ret_t duk_rp_html_getdocument(duk_context *ctx)
 {
     duk_push_this(ctx);
     if(!duk_get_prop_string(ctx, -1, DUK_HIDDEN_SYMBOL("root")))
-        RP_THROW(ctx, "html.getDocument: error - document root not found");
+        RP_THROW(ctx, "html: error - the root html object was destroyed");
 
     return 1;
 }
@@ -4685,7 +4696,7 @@ static int hasclass (TidyNode node, const char *classname, const char **classatt
 duk_ret_t duk_rp_html_addclass(duk_context *ctx)
 {
     const char *classattr,
-        *cname = REQUIRE_STRING(ctx, 0, "html.addClass - first argument must be a string (attr name)");
+        *cname = REQUIRE_UTF8(ctx, 0, "html.addClass - first argument must be a string (attr name)");
     int i=0, len;
     TidyNode node;
     TidyDoc tdoc;
@@ -4739,7 +4750,7 @@ duk_ret_t duk_rp_html_addclass(duk_context *ctx)
 duk_ret_t duk_rp_html_delclass(duk_context *ctx)
 {
     const char *classattr, *cpos,
-        *cn = REQUIRE_STRING(ctx, 0, "html.removeClass - first argument must be a string (attr name)");
+        *cn = REQUIRE_UTF8(ctx, 0, "html.removeClass - first argument must be a string (attr name)");
     int i=0, len;
     TidyNode node;
     TidyDoc tdoc;
@@ -4907,7 +4918,7 @@ static duk_ret_t _pend(duk_context *ctx, int type)
     pendfunc pf;
     if(duk_is_string(ctx, 0))
     {
-        const char *str=duk_get_string(ctx,0);
+        const char *str=duk_rp_utf8_string(ctx,0);
 
         _htmlparsefrag(ctx, str);
         fromstring=1;
@@ -4953,7 +4964,7 @@ static duk_ret_t _pend(duk_context *ctx, int type)
     }
 
     if(!duk_get_prop_string(ctx, 1, DUK_HIDDEN_SYMBOL("root")))
-        RP_THROW(ctx, "html: error - document root not found");
+        RP_THROW(ctx, "html: error - the root html object was destroyed");
     duk_get_prop_string(ctx, -1, DUK_HIDDEN_SYMBOL("dnodes"));
     dlen=duk_get_length(ctx, -1);
     /* stack = [ nodes_to_insert this object_nodes return_nodes root dnodes ] */
@@ -5182,7 +5193,7 @@ static duk_ret_t _detach_delete(duk_context *ctx, int delete)
 
     duk_push_this(ctx);
     if(!duk_get_prop_string(ctx, -1, DUK_HIDDEN_SYMBOL("root")))
-        RP_THROW(ctx, "html: error - document root not found");
+        RP_THROW(ctx, "html: error - the root html object was destroyed");
 
     duk_get_prop_string(ctx, -1, DUK_HIDDEN_SYMBOL("dnodes"));
     dlen=duk_get_length(ctx, -1);
@@ -5232,7 +5243,7 @@ duk_ret_t duk_rp_html_delete(duk_context *ctx)
 
 duk_ret_t duk_rp_html_delattr(duk_context *ctx)
 {
-    const char *aname = REQUIRE_STRING(ctx, 0, "html.removeAttr - first argument must be a string (attr name)");
+    const char *aname = REQUIRE_UTF8(ctx, 0, "html.removeAttr - first argument must be a string (attr name)");
     int i=0, len;
     TidyNode node;
     TidyDoc tdoc;
@@ -5277,7 +5288,7 @@ duk_ret_t duk_rp_html_delattr(duk_context *ctx)
 
 duk_ret_t duk_rp_html_attr(duk_context *ctx)
 {
-    const char *val, *aname = REQUIRE_STRING(ctx, 0, "html.attr - first argument must be a string (attr name)");
+    const char *val, *aname = REQUIRE_UTF8(ctx, 0, "html.attr - first argument must be a string (attr name)");
     int i=0, len;
     TidyNode node;
     TidyDoc tdoc;
@@ -5288,7 +5299,7 @@ duk_ret_t duk_rp_html_attr(duk_context *ctx)
         return duk_rp_html_getattr(ctx);
     }
 
-    val = REQUIRE_STRING(ctx, 1, "html.attr - second argument must be a string (attr value)");
+    val = REQUIRE_UTF8(ctx, 1, "html.attr - second argument must be a string (attr value)");
 
     duk_push_this(ctx);
 
@@ -5365,6 +5376,7 @@ duk_ret_t duk_rp_html_getelemname(duk_context *ctx)
     duk_idx_t this_idx;
 
     duk_push_this(ctx);
+    (void)get_tdoc(ctx, -1);    /* throws if the document was destroyed: its nodes are freed */
     this_idx=duk_get_top_index(ctx);
 
     duk_push_array(ctx);
@@ -5396,6 +5408,7 @@ duk_ret_t duk_rp_html_getallattr(duk_context *ctx)
     duk_idx_t this_idx;
 
     duk_push_this(ctx);
+    (void)get_tdoc(ctx, -1);    /* throws if the document was destroyed: its nodes are freed */
     this_idx=duk_get_top_index(ctx);
 
     duk_push_array(ctx);
@@ -5443,6 +5456,7 @@ duk_ret_t duk_rp_html_children(duk_context *ctx)
         onlytags=(int)REQUIRE_BOOL(ctx, 0, "html.children - first argument must be a boolean (ret_tags_only)");
 
     duk_push_this(ctx);
+    (void)get_tdoc(ctx, -1);    /* throws if the document was destroyed: its nodes are freed */
     duk_push_array(ctx);
     duk_get_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("nodes"));
     len=duk_get_length(ctx, -1);
@@ -5475,6 +5489,7 @@ static duk_ret_t _nextprevpar(duk_context *ctx, int type)
     TidyNode node;
 
     duk_push_this(ctx);
+    (void)get_tdoc(ctx, -1);    /* throws if the document was destroyed: its nodes are freed */
     duk_push_array(ctx);
     duk_get_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("nodes"));
     len=duk_get_length(ctx, -1);
@@ -5522,11 +5537,12 @@ duk_ret_t duk_rp_html_prev(duk_context *ctx)
 
 duk_ret_t duk_rp_html_getattr(duk_context *ctx)
 {
-    const char *val, *aname = REQUIRE_STRING(ctx, 0, "html.getAttr - first argument must be a string (attr name)");
+    const char *val, *aname = REQUIRE_UTF8(ctx, 0, "html.getAttr - first argument must be a string (attr name)");
     int i=0, len;
     TidyNode node;
 
     duk_push_this(ctx);
+    (void)get_tdoc(ctx, -1);    /* throws if the document was destroyed: its nodes are freed */
     duk_push_array(ctx);
     duk_get_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("nodes"));
     len=duk_get_length(ctx, -1);
@@ -5556,6 +5572,7 @@ duk_ret_t duk_rp_html_slice(duk_context *ctx)
     int i=0,j=0,len;
 
     duk_push_this(ctx);
+    (void)get_tdoc(ctx, -1);    /* throws if the document was destroyed: its nodes are freed */
     duk_push_array(ctx);
     duk_get_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("nodes"));
 
@@ -5600,7 +5617,7 @@ duk_ret_t duk_rp_html_find_(duk_context *ctx, int findtype, int filter)
     if(duk_is_string(ctx, 0))
     {
         REMALLOC(txts, sizeof(const char *));
-        txts[0]=duk_get_string(ctx,0);
+        txts[0]=duk_rp_utf8_string(ctx,0);
     }
     else if (duk_is_array(ctx,0))
     {
@@ -5613,7 +5630,7 @@ duk_ret_t duk_rp_html_find_(duk_context *ctx, int findtype, int filter)
         {
             duk_get_prop_index(ctx, 0, (duk_uarridx_t)i);
             if(duk_is_string(ctx, -1))
-                txts[i]=duk_get_string(ctx, -1);
+                txts[i]=duk_rp_utf8_string(ctx, -1);
             else
             {
                 free(txts);
@@ -5942,11 +5959,11 @@ duk_ret_t duk_rp_htmlparse(duk_context *ctx)
     if(duk_is_buffer_data(ctx, html_idx))
         html = (const char *) duk_get_buffer_data(ctx, html_idx, &size);
     else if (duk_is_string(ctx, html_idx) )
-        html = duk_get_string(ctx, html_idx);
+        html = duk_rp_utf8_string(ctx, html_idx);
     else if (duk_is_object(ctx, html_idx))
     {
         _obj_to_html(ctx, html_idx);
-        html = duk_get_string(ctx, -1);
+        html = duk_rp_utf8_string(ctx, -1);
     }
     else if (!duk_is_undefined(ctx, html_idx))
         RP_THROW(ctx, "html.newDocument: first argument must be a string, buffer or object produced by html.toObj() (i.e., the text/html)");

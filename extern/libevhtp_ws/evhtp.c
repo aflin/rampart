@@ -2613,6 +2613,13 @@ restart:
         return;
     }
 
+    if (c->flags & EVHTP_CONN_FLAG_DISCARD) {
+        /* a request was refused (400/413): the rest of it is read and
+           dropped, see htp__connection_writecb_() */
+        evbuffer_drain(bufferevent_get_input(bev), avail);
+        return;
+    }
+
     if (c->flags & EVHTP_CONN_FLAG_PAUSED) {
         log_debug("connection is paused, returning");
         return;
@@ -2663,6 +2670,12 @@ restart:
         //printf("%.*s\n",(int)avail, (char*)buf);
         /* for websockets c->request gets set here */
         nread = htparser_run(c->parser, &request_psets, (const char *)buf, avail);
+        /* `req` was read on entry.  When this read starts the next request on
+           a kept-alive connection, htp__request_parse_start_() has just freed
+           the finished request it pointed at, and the req->websock tests
+           below read freed memory (found by ASan with two requests in one
+           packet).  Take the current request. */
+        req = c->request;
     }
 
     //printf("nread = %zu avail = %zu\n", nread, avail);
@@ -2696,11 +2709,11 @@ restart:
            evhtp_send_reply() only queues the reply onto the bufferevent;
            freeing the connection here would destroy the bev before it
            flushed, so the client saw an empty reply.  Instead: discard the
-           oversized body we have, stop reading any more of it, turn off
-           keepalive, and let htp__connection_writecb_() free the connection
+           oversized body we have and whatever more of it arrives, turn off
+           keepalive, and let htp__connection_writecb_() close the connection
            once the reply has actually gone out. */
         evbuffer_drain(bufferevent_get_input(bev), avail);
-        bufferevent_disable(bev, EV_READ);
+        HTP_FLAG_ON(c, EVHTP_CONN_FLAG_DISCARD);
         HTP_FLAG_OFF(c->request, EVHTP_REQ_FLAG_KEEPALIVE);
         evhtp_send_reply(c->request, EVHTP_RES_ENTOOLARGE);
         return;
@@ -2755,12 +2768,39 @@ restart:
         log_debug("error %d, freeing connection",
             htparser_get_error(c->parser));
 
+        /* A request the parser rejects (a header line or URL over its
+           8 KB buffer, a malformed request line, ...) used to get no answer:
+           the connection was just closed, which a client reports as an
+           empty reply or a reset.  Answer 400 the way the 413 above is sent:
+           drop the rest of the input, no keepalive, and let
+           htp__connection_writecb_() close the connection once the reply
+           has gone out. */
+        if (c->type == evhtp_type_server && c->request
+            && !c->request->websock
+            && !(c->request->flags & EVHTP_REQ_FLAG_FINISHED)) {
+            evbuffer_drain(bufferevent_get_input(bev),
+                evbuffer_get_length(bufferevent_get_input(bev)));
+            HTP_FLAG_ON(c, EVHTP_CONN_FLAG_DISCARD);
+            HTP_FLAG_OFF(c->request, EVHTP_REQ_FLAG_KEEPALIVE);
+            evhtp_send_reply(c->request, EVHTP_RES_BADREQ);
+            return;
+        }
+
         evhtp_safe_free(c, evhtp_connection_free);
     } else if (!(req && req->websock) && nread < avail) {
-        /* we still have more data to read (piped request probably) */
+        /* we still have more data to read (piped request probably).
+
+           This used to call evhtp_connection_resume(), which returns at
+           once for a connection that is not paused -- and this one is not.
+           The rest of the input then sat in the buffer until the client
+           sent something more: of two requests arriving in one packet the
+           second was answered only when the write callback happened to run
+           in the right order, and a third never.  Schedule the resume
+           callback directly; it reads on once the reply in hand has been
+           written. */
         log_debug("Reading more data via resumption");
 
-        evhtp_connection_resume(c);
+        event_active(c->resume_ev, EV_WRITE, 1);
     }
 
 }     /* htp__connection_readcb_ */
@@ -2945,6 +2985,36 @@ htp__connection_writecb_(struct bufferevent * bev, void * arg)
         return;
     } else {
         log_debug("goodbye connection");
+
+        if ((conn->flags & EVHTP_CONN_FLAG_DISCARD)
+            && !(conn->flags & EVHTP_CONN_FLAG_LINGER)) {
+            /* The request was refused before all of it had arrived, and the
+               client may still be sending.  Closing now, with its data on
+               the way or unread, resets the connection, and the client can
+               lose the reply just written (it reports a reset or an empty
+               reply instead of the 400/413).  So: say we are done sending,
+               keep reading and dropping what comes, and close when the
+               client closes or has been silent for two seconds -- the
+               event callback frees the connection in both cases. */
+            struct timeval linger = { 2, 0 };
+            evutil_socket_t lfd  = bufferevent_getfd(bev);
+
+            HTP_FLAG_ON(conn, EVHTP_CONN_FLAG_LINGER);
+#ifndef EVHTP_DISABLE_SSL
+            if (conn->ssl == NULL)
+#endif
+            if (lfd != (evutil_socket_t)-1) {
+#ifdef _WIN32
+                shutdown(lfd, SD_SEND);
+#else
+                shutdown(lfd, SHUT_WR);
+#endif
+            }
+            bufferevent_set_timeouts(bev, &linger, NULL);
+            bufferevent_enable(bev, EV_READ);
+            return;
+        }
+
         evhtp_safe_free(conn, evhtp_connection_free);
 
         return;

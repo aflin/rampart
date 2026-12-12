@@ -125,6 +125,58 @@ survives("many aborted proxied requests", function() {
     for (var i = 0; i < 10; i++) rawsend(REQ + "X", 40);
 });
 
+/* Send raw bytes and return everything the server sends back.  The last
+   request must ask for "Connection: close" so that the reply ends. */
+var outfile = tmpd + "/reply.bin";
+function rawexchange(bytes) {
+    fprintf(reqfile, "%s", bytes);
+    shell(sprintf(
+        "bash -c 'exec 3<>/dev/tcp/127.0.0.1/%d; cat %s >&3; timeout 10 cat <&3 > %s; exec 3<&-' 2>/dev/null",
+        sport, reqfile, outfile));
+    var s = stat(outfile) ? readFile(outfile, true) : "";
+    rmFile(outfile);
+    return s;
+}
+function count(s, re) { var m = s.match(re); return m ? m.length : 0; }
+
+/* Requests that arrive together (pipelined, or simply in one packet) must
+   each be answered.  The server used to leave what followed the first one
+   unread: two were answered only some of the time, three never. */
+var GETOK = "GET /ok HTTP/1.1\r\nHost: x\r\nX-Other: y\r\n\r\n";
+var LAST  = "GET /ok HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+testFeature("two requests in one packet are both answered", function() {
+    for (var i = 0; i < 5; i++) {
+        var n = count(rawexchange(GETOK + LAST), /HTTP\/1\.1 200/g);
+        if (n !== 2) { printf("    round %d: %d replies\n", i, n); return false; }
+    }
+    return true;
+});
+testFeature("ten requests in one packet are all answered", function() {
+    var req = ""; for (var i = 0; i < 9; i++) req += GETOK;
+    var n = count(rawexchange(req + LAST), /HTTP\/1\.1 200/g);
+    if (n !== 10) printf("    %d replies\n", n);
+    return n === 10;
+});
+testFeature("a request with a body, then two more", function() {
+    var post = "POST /ok HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello";
+    var n = count(rawexchange(post + GETOK + LAST), /HTTP\/1\.1 200/g);
+    if (n !== 3) printf("    %d replies\n", n);
+    return n === 3;
+});
+
+/* A request the parser cannot take is answered 400, not dropped unanswered */
+testFeature("a header line over the 8 KB limit gets 400", function() {
+    var big = ""; for (var i = 0; i < 1000; i++) big += "aaaaaaaaaa";
+    var r = rawexchange("GET /ok HTTP/1.1\r\nHost: x\r\nX-Big: " + big + "\r\n\r\n");
+    if (!/^HTTP\/1\.[01] 400/.test(r)) printf("    got: %J\n", r.substring(0, 60));
+    return /^HTTP\/1\.[01] 400/.test(r);
+});
+testFeature("a malformed header gets 400", function() {
+    var r = rawexchange("GET /ok HTTP/1.1\r\nNot A Header\r\n\r\n");
+    return /^HTTP\/1\.[01] 400/.test(r);
+});
+testFeature("server alive after the malformed requests", function() { return alive(); });
+
 /* normal operation still works */
 testFeature("proxy still works", function() {
     return curl.fetch(sbase + "/proxy/fast", {maxTime: 10}).text === "upstream fast"; });

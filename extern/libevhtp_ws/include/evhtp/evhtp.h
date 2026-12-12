@@ -497,6 +497,8 @@ struct evhtp_connection {
     #define EVHTP_CONN_FLAG_WAITING       (1 << 6) /**< used to make sure resuming  happens AFTER sending a reply */
     #define EVHTP_CONN_FLAG_FREE_CONN     (1 << 7)
     #define EVHTP_CONN_FLAG_KEEPALIVE     (1 << 8) /**< set to 1 after the first request has been processed and the connection is kept open */
+    #define EVHTP_CONN_FLAG_DISCARD       (1 << 9) /**< a request was refused: read and drop the rest of the input */
+    #define EVHTP_CONN_FLAG_LINGER        (1 << 10) /**< the refusal has been written; waiting for the client to close */
     uint16_t flags;
 
     struct evbuffer * scratch_buf;                 /**< always zero'd out after used */

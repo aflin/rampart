@@ -74,7 +74,7 @@
  */
 static duk_ret_t duk_rp_readlink(duk_context *ctx)
 {
-    const char *path = REQUIRE_STRING(ctx, 0,
+    const char *path = REQUIRE_UTF8(ctx, 0,
         "readLink(): first argument must be a String (path)");
     char buf[PATH_MAX];
     ssize_t n = readlink(path, buf, sizeof(buf) - 1);
@@ -93,7 +93,7 @@ static duk_ret_t duk_rp_readlink(duk_context *ctx)
  */
 static duk_ret_t duk_rp_truncate(duk_context *ctx)
 {
-    const char *path = REQUIRE_STRING(ctx, 0,
+    const char *path = REQUIRE_UTF8(ctx, 0,
         "truncate(): first argument must be a String (path)");
     off_t length = 0;
     if (!duk_is_undefined(ctx, 1))
@@ -119,7 +119,7 @@ static duk_ret_t duk_rp_truncate(duk_context *ctx)
  */
 static duk_ret_t duk_rp_statvfs(duk_context *ctx)
 {
-    const char *path = REQUIRE_STRING(ctx, 0,
+    const char *path = REQUIRE_UTF8(ctx, 0,
         "statVfs(): first argument must be a String (path)");
     struct statvfs sv;
     if (statvfs(path, &sv) != 0)
@@ -164,7 +164,7 @@ static duk_ret_t duk_rp_statvfs(duk_context *ctx)
  */
 static int rp_writefile_impl(duk_context *ctx, int append, const char *fname)
 {
-    const char *path = REQUIRE_STRING(ctx, 0,
+    const char *path = REQUIRE_UTF8(ctx, 0,
         "%s(): first argument must be a String (path)", fname);
     const void *data = NULL;
     duk_size_t len = 0;
@@ -174,7 +174,7 @@ static int rp_writefile_impl(duk_context *ctx, int append, const char *fname)
 
     if (duk_is_string(ctx, 1))
     {
-        data = duk_get_lstring(ctx, 1, &len);
+        data = duk_rp_utf8_lstring(ctx, 1, &len);
     }
     else if (duk_is_buffer_data(ctx, 1))
     {
@@ -267,7 +267,7 @@ static duk_ret_t duk_rp_appendfile(duk_context *ctx)
  */
 static duk_ret_t duk_rp_exists(duk_context *ctx)
 {
-    const char *path = REQUIRE_STRING(ctx, 0,
+    const char *path = REQUIRE_UTF8(ctx, 0,
         "exists(): first argument must be a String (path)");
     struct stat st;
     duk_push_boolean(ctx, rp_stat(path, &st) == 0);
@@ -348,7 +348,7 @@ static duk_ret_t duk_rp_homedir(duk_context *ctx)
  */
 static duk_ret_t duk_rp_mkdtemp(duk_context *ctx)
 {
-    const char *prefix = REQUIRE_STRING(ctx, 0,
+    const char *prefix = REQUIRE_UTF8(ctx, 0,
         "mkdTemp(): first argument must be a String (prefix)");
     size_t plen = strlen(prefix);
     char tmpl[PATH_MAX];
@@ -556,7 +556,7 @@ static void rp_push_stat_object(duk_context *ctx, const struct stat *st)
  */
 static duk_ret_t duk_rp_lchown(duk_context *ctx)
 {
-    const char *path = REQUIRE_STRING(ctx, 0,
+    const char *path = REQUIRE_UTF8(ctx, 0,
         "lchown(): first argument must be a String (path)");
     uid_t uid; gid_t gid;
     rp_parse_chown_args(ctx, 1, 2, &uid, &gid, "lchown");
@@ -567,7 +567,7 @@ static duk_ret_t duk_rp_lchown(duk_context *ctx)
 
 static duk_ret_t duk_rp_lchmod(duk_context *ctx)
 {
-    const char *path = REQUIRE_STRING(ctx, 0,
+    const char *path = REQUIRE_UTF8(ctx, 0,
         "lchmod(): first argument must be a String (path)");
     mode_t mode = rp_parse_mode_arg(ctx, 1, 0644, "lchmod");
 #ifdef __linux__
@@ -585,9 +585,26 @@ static duk_ret_t duk_rp_lchmod(duk_context *ctx)
     return 0;
 }
 
+/* futimes() with whole seconds.  On Windows through timespec: timeval's
+   tv_sec is a 32-bit long there and wraps in 2038. */
+static int rp_futimes_secs(int fd, time_t atime, time_t mtime)
+{
+#ifdef _WIN32
+    struct timespec ts[2];
+    ts[0].tv_sec = atime; ts[0].tv_nsec = 0;
+    ts[1].tv_sec = mtime; ts[1].tv_nsec = 0;
+    return futimens(fd, ts);
+#else
+    struct timeval tv[2];
+    tv[0].tv_sec = atime; tv[0].tv_usec = 0;
+    tv[1].tv_sec = mtime; tv[1].tv_usec = 0;
+    return futimes(fd, tv);
+#endif
+}
+
 static duk_ret_t duk_rp_lutimes(duk_context *ctx)
 {
-    const char *path = REQUIRE_STRING(ctx, 0,
+    const char *path = REQUIRE_UTF8(ctx, 0,
         "lUtimes(): first argument must be a String (path)");
     struct stat st;
     if (lstat(path, &st) != 0)
@@ -611,7 +628,7 @@ static duk_ret_t duk_rp_lutimes(duk_context *ctx)
         mtime = rp_parse_time_arg(ctx, 2, mtime);
     }
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)   /* Windows: timeval's tv_sec is 32-bit */
     struct timespec ts[2];
     ts[0].tv_sec = atime; ts[0].tv_nsec = 0;
     ts[1].tv_sec = mtime; ts[1].tv_nsec = 0;
@@ -750,10 +767,7 @@ static duk_ret_t duk_rp_fh_futimes(duk_context *ctx)
         mtime = rp_parse_time_arg(ctx, 1, mtime);
     }
 
-    struct timeval tv[2];
-    tv[0].tv_sec = atime; tv[0].tv_usec = 0;
-    tv[1].tv_sec = mtime; tv[1].tv_usec = 0;
-    if (futimes(fd, tv) != 0)
+    if (rp_futimes_secs(fd, atime, mtime) != 0)
         RP_THROW(ctx, "fh.fUtimes(): %s", strerror(errno));
     return 0;
 }
@@ -815,7 +829,7 @@ static duk_ret_t duk_rp_open(duk_context *ctx)
     {
         if (duk_get_prop_string(ctx, 0, "path"))
         {
-            path = REQUIRE_STRING(ctx, -1, "open(): path must be a String");
+            path = REQUIRE_UTF8(ctx, -1, "open(): path must be a String");
             have_path = 1;
         }
         duk_pop(ctx);
@@ -833,7 +847,7 @@ static duk_ret_t duk_rp_open(duk_context *ctx)
     }
 
     if (!have_path)
-        path = REQUIRE_STRING(ctx, 0, "open(): first argument must be a String (path)");
+        path = REQUIRE_UTF8(ctx, 0, "open(): first argument must be a String (path)");
     if (!have_flags && !duk_is_undefined(ctx, 1))
         flags = REQUIRE_INT(ctx, 1, "open(): second argument must be an integer flags bitmask");
 
@@ -894,7 +908,7 @@ static duk_ret_t duk_rp_fd_write(duk_context *ctx)
     const void *data = NULL;
     duk_size_t len = 0;
     if (duk_is_string(ctx, 1))
-        data = duk_get_lstring(ctx, 1, &len);
+        data = duk_rp_utf8_lstring(ctx, 1, &len);
     else if (duk_is_buffer_data(ctx, 1))
         data = duk_get_buffer_data(ctx, 1, &len);
     else
@@ -1036,10 +1050,7 @@ static duk_ret_t duk_rp_futimesFd(duk_context *ctx)
         mtime = rp_parse_time_arg(ctx, 2, mtime);
     }
 
-    struct timeval tv[2];
-    tv[0].tv_sec = atime; tv[0].tv_usec = 0;
-    tv[1].tv_sec = mtime; tv[1].tv_usec = 0;
-    if (futimes(fd, tv) != 0)
+    if (rp_futimes_secs(fd, atime, mtime) != 0)
         RP_THROW(ctx, "futimesFd(fd=%d): %s", fd, strerror(errno));
     return 0;
 }
@@ -1242,7 +1253,7 @@ static int rp_walkdir_js_cb(void *arg, const char *path, int type, int depth)
 
 static duk_ret_t duk_rp_walkdir(duk_context *ctx)
 {
-    const char *path = REQUIRE_STRING(ctx, 0,
+    const char *path = REQUIRE_UTF8(ctx, 0,
         "walkDir(): first argument must be a String (path)");
     if (!duk_is_function(ctx, 1))
         RP_THROW(ctx, "walkDir(): second argument must be a Function (callback)");
@@ -1324,10 +1335,7 @@ static int rp_cp_copy_regular(rp_cp_arg *a, const char *src, const char *dst,
     }
     if (a->preserve_ts)
     {
-        struct timeval tv[2];
-        tv[0].tv_sec = src_st->st_atime; tv[0].tv_usec = 0;
-        tv[1].tv_sec = src_st->st_mtime; tv[1].tv_usec = 0;
-        (void)futimes(fd, tv);
+        (void)rp_futimes_secs(fd, src_st->st_atime, src_st->st_mtime);
     }
     close(fd);
     rp_fclose(fi);
@@ -1386,9 +1394,9 @@ static int rp_cp_walk_cb(void *arg, const char *path, int type, int depth)
 
 static duk_ret_t duk_rp_cp(duk_context *ctx)
 {
-    const char *src = REQUIRE_STRING(ctx, 0,
+    const char *src = REQUIRE_UTF8(ctx, 0,
         "cp(): first argument must be a String (src)");
-    const char *dst = REQUIRE_STRING(ctx, 1,
+    const char *dst = REQUIRE_UTF8(ctx, 1,
         "cp(): second argument must be a String (dest)");
 
     int recursive = 0, dereference = 0, preserve_ts = 0,
@@ -1469,7 +1477,7 @@ static int rp_rm_walk_cb(void *arg, const char *path, int type, int depth)
 
 static duk_ret_t duk_rp_rm(duk_context *ctx)
 {
-    const char *path = REQUIRE_STRING(ctx, 0,
+    const char *path = REQUIRE_UTF8(ctx, 0,
         "rm(): first argument must be a String (path)");
     int recursive = 0, force = 0;
     if (duk_is_object(ctx, 1) && !duk_is_array(ctx, 1) && !duk_is_function(ctx, 1))
@@ -1633,7 +1641,7 @@ static void rp_glob_descend(duk_context *ctx, const char *base,
 
 static duk_ret_t duk_rp_glob(duk_context *ctx)
 {
-    const char *pattern = REQUIRE_STRING(ctx, 0,
+    const char *pattern = REQUIRE_UTF8(ctx, 0,
         "glob(): first argument must be a String (pattern)");
     const char *cwd = ".";
     int show_dot = 0;
@@ -1641,7 +1649,7 @@ static duk_ret_t duk_rp_glob(duk_context *ctx)
     if (duk_is_object(ctx, 1) && !duk_is_array(ctx, 1) && !duk_is_function(ctx, 1))
     {
         if (duk_get_prop_string(ctx, 1, "cwd"))
-            cwd = duk_get_string_default(ctx, -1, ".");
+            cwd = duk_is_string(ctx, -1) ? duk_rp_utf8_string(ctx, -1) : ".";
         duk_pop(ctx);
         if (duk_get_prop_string(ctx, 1, "dot"))
             show_dot = duk_get_boolean_default(ctx, -1, 0);
@@ -1660,6 +1668,36 @@ static duk_ret_t duk_rp_glob(duk_context *ctx)
 
     /* Handle absolute patterns */
     char abs_base[PATH_MAX] = "/";
+#ifdef _WIN32
+    /* A pattern under a drive ("C:/dir/...", "C:\\dir\\...") or a share ("//server/share/..."): the drive (or
+       share) root is the base.  A backslash is a separator here, as in
+       every other path, not an escape: no file name can contain one. */
+    {
+        char *q;
+        for (q = pbuf; *q; q++) if (*q == '\\') *q = '/';
+    }
+    if (((pbuf[0] >= 'A' && pbuf[0] <= 'Z') || (pbuf[0] >= 'a' && pbuf[0] <= 'z')) && pbuf[1] == ':' && pbuf[2] == '/')
+    {
+        abs_base[0] = pbuf[0]; abs_base[1] = ':'; abs_base[2] = '/'; abs_base[3] = '\0';
+        base = abs_base;
+        char *tok = strtok(pbuf + 3, "/");
+        while (tok && n_segs < 64) { segs[n_segs++] = tok; tok = strtok(NULL, "/"); }
+    }
+    else if (pbuf[0] == '/' && pbuf[1] == '/' && pbuf[2] && pbuf[2] != '/')
+    {
+        /* //server/share/rest: the first two components are the root */
+        char *s1 = strchr(pbuf + 2, '/'), *s2 = s1 ? strchr(s1 + 1, '/') : NULL;
+        if (s2) *s2 = '\0';
+        snprintf(abs_base, sizeof(abs_base), "%s/", pbuf);
+        base = abs_base;
+        if (s2)
+        {
+            char *tok = strtok(s2 + 1, "/");
+            while (tok && n_segs < 64) { segs[n_segs++] = tok; tok = strtok(NULL, "/"); }
+        }
+    }
+    else
+#endif
     if (pbuf[0] == '/')
     {
         base = abs_base;
@@ -2049,12 +2087,12 @@ static duk_ret_t duk_rp_watch(duk_context *ctx)
 
     if (duk_is_string(ctx, 0))
     {
-        path = duk_get_string(ctx, 0);
+        path = duk_rp_utf8_string(ctx, 0);
     }
     else if (duk_is_object(ctx, 0) && !duk_is_array(ctx, 0) && !duk_is_function(ctx, 0))
     {
         if (duk_get_prop_string(ctx, 0, "path"))
-            path = REQUIRE_STRING(ctx, -1, "watch(): opts.path must be a String");
+            path = REQUIRE_UTF8(ctx, -1, "watch(): opts.path must be a String");
         duk_pop(ctx);
     }
     if (!path) RP_THROW(ctx, "watch(): path required");

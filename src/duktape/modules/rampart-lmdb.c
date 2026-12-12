@@ -373,15 +373,6 @@ static int dbi_resolve(LMDB_ENV *lenv, const char *name, int create, MDB_dbi *db
     return rc;
 }
 
-#define lock_main_ctx do{\
-    if (ctx != main_ctx)\
-        CTXLOCK;\
-} while(0)
-
-#define unlock_main_ctx do{\
-    if(ctx != main_ctx)\
-        CTXUNLOCK;\
-}while(0)
 
 pthread_mutex_t lmdblock;
 RPTHR_LOCK *rp_lmdblock;
@@ -423,6 +414,86 @@ static void env_open_unlock(void)
         env_open_held = 0;
         pthread_mutex_unlock(&env_open_lock);
     }
+}
+
+/* Every environment this process has opened, for the clean-up at exit.
+ *
+ * This list used to be an object in main_ctx (global "lmdbenvs"), and the
+ * clean-up a JS function pushed onto main_ctx's "exitfuncs".  A thread that
+ * opened an environment therefore pushed and popped values on the MAIN
+ * thread's value stack.  It did so under CTXLOCK, but the main thread does
+ * not take that lock to run JS, so the two could use the stack at the same
+ * moment: with several threads opening an environment while the main thread
+ * was still creating threads, about one start in a hundred failed in
+ * `new rampart.thread()` ("cannot write property ... of undefined") or
+ * crashed.  The list is plain C now, with its own lock, and no thread
+ * touches another thread's context. */
+static pthread_mutex_t lmdb_reg_lock = PTHREAD_MUTEX_INITIALIZER;
+static LMDB_ENV **lmdb_reg = NULL;
+static int lmdb_nreg = 0;
+static int lmdb_exit_registered = 0;
+static int lmdb_destroyed = 0;
+
+static void lmdb_reg_add(LMDB_ENV *lenv)
+{
+    int i;
+
+    pthread_mutex_lock(&lmdb_reg_lock);
+    for (i = 0; i < lmdb_nreg; i++)
+    {
+        /* one entry per path, as the object keyed by path had: the latest wins */
+        if (lmdb_reg[i] == lenv ||
+            (lmdb_reg[i]->dbpath && lenv->dbpath && !strcmp(lmdb_reg[i]->dbpath, lenv->dbpath)))
+        {
+            lmdb_reg[i] = lenv;
+            pthread_mutex_unlock(&lmdb_reg_lock);
+            return;
+        }
+    }
+    REMALLOC(lmdb_reg, (lmdb_nreg + 1) * sizeof(LMDB_ENV *));
+    lmdb_reg[lmdb_nreg++] = lenv;
+    pthread_mutex_unlock(&lmdb_reg_lock);
+}
+
+/* Runs once at exit, after the worker threads have ended and before the
+   main heap is destroyed.  Open environments are synced, closed and freed.
+   The finalizers of the main heap run after this and must do nothing. */
+static void lmdb_exit(void *arg)
+{
+    int i;
+    LMDB_ENV *lenv;
+
+    (void)arg;
+    pthread_mutex_lock(&lmdb_reg_lock);
+    for (i = 0; i < lmdb_nreg; i++)
+        if (lmdb_reg[i]->env)
+            mdb_env_sync(lmdb_reg[i]->env, 1);
+    lmdb_destroyed = 1;
+    for (i = 0; i < lmdb_nreg; i++)
+    {
+        lenv = lmdb_reg[i];
+        if (!lenv->env)
+            continue;          /* closed by the script: its object may still be looked at */
+        mdb_env_close(lenv->env);
+        if (lenv->dbpath)
+            free(lenv->dbpath);
+        free(lenv);
+    }
+    free(lmdb_reg);
+    lmdb_reg = NULL;
+    lmdb_nreg = 0;
+    pthread_mutex_unlock(&lmdb_reg_lock);
+}
+
+static void lmdb_exit_register(void)
+{
+    pthread_mutex_lock(&lmdb_reg_lock);
+    if (!lmdb_exit_registered)
+    {
+        lmdb_exit_registered = 1;
+        add_exit_func(lmdb_exit, NULL);
+    }
+    pthread_mutex_unlock(&lmdb_reg_lock);
 }
 
 /* 'this' must be on top of the stack */
@@ -468,23 +539,7 @@ static LMDB_ENV *redo_env(duk_context *ctx, LMDB_ENV *lenv) {
         RP_THROW(ctx, "lmdb.reinit - failed to open %s %s", lenv->dbpath, rp_mdb_strerror(rc));
     }
     gate_exclusive_end(lenv);
-    lock_main_ctx;
-    /* get the object with previously opened lmdb environments */
-    if(!duk_get_global_string(main_ctx, DUK_HIDDEN_SYMBOL("lmdbenvs")))
-    {
-        /* doesn't exist, pop the undefined on the stack */
-        duk_pop(main_ctx);
-        /* make a new object to be our lmdbenvs */
-        duk_push_object(main_ctx);
-        duk_dup(main_ctx, -1);
-        duk_put_global_string(main_ctx, DUK_HIDDEN_SYMBOL("lmdbenvs"));
-    }
-
-    duk_push_pointer(main_ctx, (void *) lenv);
-    duk_put_prop_string(main_ctx, -2, lenv->dbpath);
-
-    duk_pop(main_ctx);
-    unlock_main_ctx;
+    lmdb_reg_add(lenv);
 
     duk_push_pointer(ctx, (void *) lenv);
     duk_put_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("lenv")); // into 'this'
@@ -492,7 +547,6 @@ static LMDB_ENV *redo_env(duk_context *ctx, LMDB_ENV *lenv) {
     return lenv;
 }
 
-static int lmdb_destroyed = 0;
 
 /* get an opened environment.  open/reopen as necessary  *
  *    'this' must be on top of the stack                 */
@@ -594,13 +648,13 @@ static int get_dbi_idx(duk_context *ctx, LMDB_ENV *lenv, MDB_dbi *dbi, int flags
     if(duk_is_object(ctx, dbi_idx) && duk_has_prop_string(ctx, dbi_idx, DUK_HIDDEN_SYMBOL("dbi")) )
     {
         duk_get_prop_string(ctx, dbi_idx, DUK_HIDDEN_SYMBOL("db"));
-        db = duk_get_string(ctx, -1);
+        db = duk_rp_utf8_string(ctx, -1);
         duk_pop(ctx);           /* the object still refers to the string */
     }
     else if(duk_is_null(ctx, dbi_idx))
         db="default";
     else
-        db = REQUIRE_STRING(ctx, dbi_idx, "%s: parameter %d must be a null (for 'default'), string or dbi object", fname, (int)dbi_idx +1);
+        db = REQUIRE_UTF8(ctx, dbi_idx, "%s: parameter %d must be a null (for 'default'), string or dbi object", fname, (int)dbi_idx +1);
 
     if(*db=='\0')
         db="default";
@@ -775,7 +829,7 @@ static void put_val(duk_context *ctx, duk_idx_t idx, MDB_val *val)
 {
     duk_size_t sz = 0;
     if(duk_is_string(ctx, idx))
-        val->mv_data = (void*)duk_get_lstring(ctx, idx, &sz);
+        val->mv_data = (void*)duk_rp_utf8_lstring(ctx, idx, &sz);
     else
         val->mv_data = duk_get_buffer_data(ctx, idx, &sz);
     val->mv_size = (size_t)sz;
@@ -855,7 +909,7 @@ duk_ret_t duk_rp_lmdb_put(duk_context *ctx)
         for(i = 0; i < count && !rc; i += 2)
         {
             duk_get_prop_index(ctx, pairs, i);
-            s = duk_get_string(ctx, -1);
+            s = duk_rp_utf8_string(ctx, -1);
             key.mv_data=(void*)s;
             key.mv_size=strlen(s);
             duk_get_prop_index(ctx, pairs, i + 1);
@@ -1096,7 +1150,7 @@ static duk_ret_t get_del(duk_context *ctx, int del, int retvals)
     }
     else if (duk_is_string(ctx, 2))
     {
-        endstr=duk_get_string(ctx, 2);
+        endstr=duk_rp_utf8_string(ctx, 2);
         if(!strcmp(endstr,"*"))
             glob=1;
     }
@@ -1122,7 +1176,7 @@ static duk_ret_t get_del(duk_context *ctx, int del, int retvals)
 
     duk_pop(ctx); //this
 
-    s = duk_get_string(ctx, 1);
+    s = duk_rp_utf8_string(ctx, 1);
     key.mv_data=(void*)s;
     key.mv_size=strlen(s);
 
@@ -1510,64 +1564,6 @@ duk_ret_t duk_rp_lmdb_del(duk_context *ctx)
 
 int rp_mkdir_parent(const char *path, mode_t mode);
 
-int duk_rp_lmdb_exitset = 0;
-
-//MDB_env **all_env;
-LMDB_ENV **all_env;
-
-static void free_all_env(void *arg)
-{
-    int i=0;
-    LMDB_ENV *lenv;
-    while( (lenv = all_env[i]) )
-    {
-        if(lenv->env)
-            mdb_env_close(lenv->env);
-        if(lenv->dbpath)
-            free(lenv->dbpath);
-        free(lenv);
-        i++;
-    }
-    free(all_env);
-}
-
-/* ctx is main_ctx here */
-duk_ret_t duk_rp_lmdb_cleanup(duk_context *ctx)
-{
-    ctx = main_ctx;
-    int n=0;
-
-    if(duk_get_global_string(ctx, DUK_HIDDEN_SYMBOL("lmdbenvs")))
-    {
-        duk_enum(ctx, -1, 0);
-        while (duk_next(ctx, -1, 1))
-        {
-            LMDB_ENV *lenv = (LMDB_ENV *) duk_get_pointer(ctx, -1);
-            if(lenv->env)
-            {
-                mdb_env_sync(lenv->env, 1);
-
-                /*
-                    cannot free env when finalizers for transactions haven't run
-                    and they won't be run until ctx is destroyed. So we need to
-                    copy them out and free later.                                  */
-                REMALLOC(all_env, (n+1) * sizeof(LMDB_ENV *));
-                all_env[n]=lenv;
-                n++;
-            }
-            duk_pop_2(ctx);
-        }
-        REMALLOC(all_env, (n+1) * sizeof(MDB_env *));
-        all_env[n]=NULL;
-        add_exit_func(free_all_env, NULL);
-    }
-    duk_pop(ctx);
-    duk_push_object(ctx);
-    duk_put_global_string(ctx, DUK_HIDDEN_SYMBOL("lmdbenvs"));
-    lmdb_destroyed=1;
-    return 0;
-}
-
 duk_ret_t duk_rp_lmdb_close(duk_context *ctx)
 {
     LMDB_ENV *lenv;
@@ -1841,7 +1837,7 @@ duk_ret_t duk_rp_lmdb_txn_put(duk_context *ctx)
             val.mv_data = (void*)s;
             val.mv_size = (size_t)sz;
 
-            s = duk_get_string(ctx, -2);
+            s = duk_rp_utf8_string(ctx, -2);
             key.mv_data = (void*)s;
             key.mv_size = strlen(s);
 
@@ -2242,7 +2238,7 @@ duk_ret_t duk_rp_lmdb_open_db(duk_context *ctx)
     if(duk_is_undefined(ctx,0) || duk_is_null(ctx,0))
         db = "default";
     else
-        db = REQUIRE_STRING(ctx, 0, "lmdb.open_db - parameter must be a string (database name)");
+        db = REQUIRE_UTF8(ctx, 0, "lmdb.open_db - parameter must be a string (database name)");
 
     if( db && !strlen(db))
         db="default";
@@ -2305,7 +2301,7 @@ duk_ret_t duk_rp_lmdb_new_txn(duk_context *ctx)
     if(duk_is_object(ctx,0) && duk_has_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("dbi")) )
     {
         duk_get_prop_string(ctx, 0, DUK_HIDDEN_SYMBOL("db"));
-        db = duk_get_string(ctx, -1);
+        db = duk_rp_utf8_string(ctx, -1);
         duk_pop(ctx);
 
         dbi = open_dbi(ctx, lenv, db, 0, NULL); //we assume it exists.
@@ -2317,7 +2313,7 @@ duk_ret_t duk_rp_lmdb_new_txn(duk_context *ctx)
     }
     else
     {
-        db = REQUIRE_STRING(ctx, 0, "lmdb.transaction - first parameter must be a string or dbi object (the database from the current database environment to use)");
+        db = REQUIRE_UTF8(ctx, 0, "lmdb.transaction - first parameter must be a string or dbi object (the database from the current database environment to use)");
 
         if(*db =='\0')
             db="default";
@@ -2393,21 +2389,8 @@ duk_ret_t duk_rp_lmdb_constructor(duk_context *ctx)
     {
         return DUK_RET_TYPE_ERROR;
     }
-    /* a function to be run when duktape exits */
-    if(!duk_rp_lmdb_exitset)
-    {
-        /* in pseudo js:
-            globalstash.exitfuncs.push(duk_rp_lmdb_cleanup);
-        */
-        duk_uarridx_t len=0;
-        duk_push_global_stash(main_ctx);
-        duk_get_prop_string(main_ctx, -1, "exitfuncs");
-        len = duk_get_length(main_ctx, -1);
-        duk_push_c_function(main_ctx, duk_rp_lmdb_cleanup,0);
-        duk_put_prop_index(main_ctx, -2, len);
-        duk_pop_2(main_ctx);
-        duk_rp_lmdb_exitset=1;
-    }
+    /* a function to be run when rampart exits */
+    lmdb_exit_register();
     /*
      if init("/db/path",true), we will
      create the db if it does not exist
@@ -2436,7 +2419,7 @@ duk_ret_t duk_rp_lmdb_constructor(duk_context *ctx)
     }
 
     if(str_idx > -1)
-        dbpath = duk_get_string(ctx, str_idx);
+        dbpath = duk_rp_utf8_string(ctx, str_idx);
     else
         RP_THROW(ctx, "new Lmdb.init() requires a string (database environment location) for one of its arguments" );
 

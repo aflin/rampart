@@ -111,6 +111,13 @@ typedef int pid_t;
 #include <afunix.h>
 #include <windows.h>
 
+/* PATH_MAX as on Linux.  mingw's is MAX_PATH (260), but the compat layer
+   takes UTF-8 paths of any length (it converts to UTF-16 and uses the long
+   path form where needed), and rampart sizes its path buffers by PATH_MAX:
+   with 260 a path that works on Linux overran them here. */
+#undef PATH_MAX
+#define PATH_MAX 4096
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -164,6 +171,20 @@ struct rpc_tm {
 
 struct tm *rpc_gmtime_r(const time_t *t, struct tm *out);
 struct tm *rpc_localtime_r(const time_t *t, struct tm *out);
+/* rampart installs a provider of local time from its tz database: offset from
+   UTC in seconds, daylight flag and zone abbreviation at t; 0 on success,
+   -1 to decline (the layer then uses what Windows knows) */
+/* 1 if each component of path from byte offset `from` is spelled as its
+   directory lists it (letter case, long name not 8.3 short name) */
+int rpc_path_spelled_exactly(const char *path, size_t from);
+/* the same for a module path given without its extension */
+int rpc_module_spelled_exactly(const char *path, size_t from);
+
+/* errno for the last Winsock error; the current errno if there is none */
+int rpc_wsa_errno(void);
+
+typedef int (*rpc_localtime_provider)(time_t t, long *gmtoff, int *isdst, const char **abbr);
+void rpc_set_localtime_provider(rpc_localtime_provider fn);
 struct tm *rpc_gmtime(const time_t *t);
 struct tm *rpc_localtime(const time_t *t);
 time_t     rpc_mktime(struct tm *tm);
@@ -332,7 +353,13 @@ int rpc_sigismember(const sigset_t *set, int sig);
 int rpc_sigprocmask(int how, const sigset_t *set, sigset_t *old);
 int rpc_pthread_sigmask(int how, const sigset_t *set, sigset_t *old);
 int rpc_kill(pid_t pid, int sig);
+int rpc_kill_tree(pid_t pid, int sig);   /* kill(), then end what that child started */
 unsigned int rpc_alarm(unsigned int seconds);
+/* 1 ms system timer tick while a timer shorter than 50 ms is pending */
+void rpc_timer_need(double seconds);
+void rpc_timer_check(void);
+void rpc_timer_short_begin(void);   /* around a sleep shorter than 50 ms */
+void rpc_timer_short_end(void);
 
 #define sigaction(s, a, o) rpc_sigaction(s, a, o)
 #define signal(s, h)       rpc_signal(s, h)
@@ -494,6 +521,7 @@ ssize_t rpc_getline(char **line, size_t *cap, FILE *fp);
 char   *rpc_strptime(const char *s, const char *fmt, struct tm *tm);
 time_t  rpc_timegm(struct tm *tm);
 int     rpc_strerror_r(int err, char *buf, size_t len);
+char   *rpc_strerror(int err);
 int     rpc_setenv(const char *name, const char *value, int overwrite);
 int     rpc_unsetenv(const char *name);
 FILE   *rpc_fmemopen(void *buf, size_t size, const char *mode);
@@ -513,6 +541,9 @@ void    rpc_srandom(unsigned int seed);
 #define strptime        rpc_strptime
 #define timegm          rpc_timegm
 #define strerror_r      rpc_strerror_r
+#ifndef __cplusplus                 /* C++ code calls std::strerror */
+#define strerror(e)     rpc_strerror(e)
+#endif
 #define setenv          rpc_setenv
 #define unsetenv        rpc_unsetenv
 #define fmemopen        rpc_fmemopen

@@ -258,7 +258,7 @@ static duk_ret_t mogrify(duk_context *ctx)
         char *p;
         int nargs=0, i=1;
 
-        argstr=strdup(duk_get_string(ctx,0));
+        argstr=strdup(duk_rp_utf8_string(ctx,0));
         p=argstr;
 
         while(*p==' ') p++;
@@ -302,7 +302,7 @@ static duk_ret_t mogrify(duk_context *ctx)
     }
     else if(duk_is_string(ctx,0) && (duk_is_string(ctx,1)|| duk_is_boolean(ctx,1) || duk_is_number(ctx, 1)) )
     {
-        const char *arg = duk_get_string(ctx,0);
+        const char *arg = duk_rp_utf8_string(ctx,0);
         char *argv0=NULL;
 
         if(*arg != '-' && *arg != '+')
@@ -331,11 +331,11 @@ static duk_ret_t mogrify(duk_context *ctx)
             {
                 duk_dup(ctx, 1);
                 duk_to_string(ctx, -1);
-                argv[1]=strdup(duk_get_string(ctx,-1));
+                argv[1]=strdup(duk_rp_utf8_string(ctx,-1));
                 duk_pop(ctx);
             }
             else
-                argv[1]=strdup(duk_get_string(ctx,1));        
+                argv[1]=strdup(duk_rp_utf8_string(ctx,1));        
         }
         freeargs=1;
         argv[0]=argv0;
@@ -365,7 +365,7 @@ static duk_ret_t mogrify(duk_context *ctx)
             {
                 char *argv0=NULL;
 
-                arg = duk_get_string(ctx,-2);
+                arg = duk_rp_utf8_string(ctx,-2);
                 if(*arg != '-' && *arg != '+')
                 {
                     REMALLOC(argv0, strlen(arg)+2);
@@ -391,11 +391,11 @@ static duk_ret_t mogrify(duk_context *ctx)
                     {
                         duk_dup(ctx, -1);
                         duk_to_string(ctx, -1);
-                        argv[argc++]=strdup(duk_get_string(ctx,-1));
+                        argv[argc++]=strdup(duk_rp_utf8_string(ctx,-1));
                         duk_pop(ctx);
                     }
                     else
-                        argv[argc++]=strdup(duk_get_string(ctx,-1));        
+                        argv[argc++]=strdup(duk_rp_utf8_string(ctx,-1));        
                 }
             }
             duk_pop_2(ctx);
@@ -495,7 +495,7 @@ static duk_ret_t mogrify(duk_context *ctx)
 static duk_ret_t save(duk_context *ctx)
 {
     MagickWand *wand, *cwand;
-    const char *fn = REQUIRE_STRING(ctx, 0, "gm.save requires a string as it's sole argument");
+    const char *fn = REQUIRE_UTF8(ctx, 0, "gm.save requires a string as it's sole argument");
     char *ext=NULL;
     MagickPassFail status = MagickPass;
 
@@ -545,7 +545,7 @@ static duk_ret_t tobuffer(duk_context *ctx)
     unsigned char *buf, *dukbuf;
     size_t len;
     unsigned int ret;
-    const char *fmt = REQUIRE_STRING(ctx, 0, "gm.toBuffer requires a string as it's sole argument (image type)");
+    const char *fmt = REQUIRE_UTF8(ctx, 0, "gm.toBuffer requires a string as it's sole argument (image type)");
 
     duk_push_this(ctx);
 
@@ -1898,7 +1898,7 @@ static void add_open_single(duk_context *ctx, MagickWand *wand,
     }
     else
     {
-        const char *fn = REQUIRE_STRING(ctx, idx, "gm.open/gm.add requires a string, image object or buffer");
+        const char *fn = REQUIRE_UTF8(ctx, idx, "gm.open/gm.add requires a string, image object or buffer");
         status = addfilename(ctx, wand, fn, files_idx);  
     }
 

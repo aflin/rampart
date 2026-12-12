@@ -164,6 +164,7 @@ static const char *scheme_strmap[] = {
 #define DHS struct duk_rp_http_s
 DHS
 {
+    int   mod_exact_from;   /* Windows: offset in module_name where the URL-derived part starts (0: none) */
     duk_context       *ctx;          // duk context for this thread (updated in thread), both normal and websockets
     evhtp_request_t   *req;          // the evhtp request struct for the current request (updated in thread, upon each request)
     int                timeout;      // timeout for the duk script
@@ -1491,7 +1492,7 @@ duk_ret_t duk_server_add_cookie(duk_context *ctx)
 
     if(duk_is_string(ctx, 0))
     {
-        cookie = duk_get_string(ctx, 0);
+        cookie = duk_rp_utf8_string(ctx, 0);
         evhtp_headers_add_header(dhs->req->headers_out, evhtp_header_new("Set-Cookie", cookie, 0, 1));
     }
     else if (duk_is_array(ctx, 0))
@@ -1500,7 +1501,7 @@ duk_ret_t duk_server_add_cookie(duk_context *ctx)
         for(; i<len; i++)
         {
             duk_get_prop_index(ctx, 0, i);
-            cookie = REQUIRE_STRING(ctx, -1, "req.addCookie requires a String or array of Strings (cookie values)");
+            cookie = REQUIRE_UTF8(ctx, -1, "req.addCookie requires a String or array of Strings (cookie values)");
             evhtp_headers_add_header(dhs->req->headers_out, evhtp_header_new("Set-Cookie", cookie, 0, 1));
             duk_pop(ctx);
         }
@@ -1521,8 +1522,8 @@ duk_ret_t duk_server_add_header(duk_context *ctx)
 
     if(duk_is_string(ctx, 0))
     {
-        const char *key = duk_get_string(ctx, 0);
-        const char *val = REQUIRE_STRING(ctx, 1, "req.addHeader - second argument must be a string");
+        const char *key = duk_rp_utf8_string(ctx, 0);
+        const char *val = REQUIRE_UTF8(ctx, 1, "req.addHeader - second argument must be a string");
         evhtp_headers_add_header(dhs->req->headers_out, evhtp_header_new(key, val, 1, 1));
     }
     else if (duk_is_object(ctx, 0) && !duk_is_array(ctx, 0) && !duk_is_function(ctx, 0) )
@@ -1531,21 +1532,21 @@ duk_ret_t duk_server_add_header(duk_context *ctx)
         duk_enum(ctx, 0, DUK_ENUM_OWN_PROPERTIES_ONLY);
         while(duk_next(ctx, -1, 1))
         {
-            key = duk_get_string(ctx, -2);
+            key = duk_rp_utf8_string(ctx, -2);
             if (duk_is_array(ctx, -1))
             {
                 duk_uarridx_t i = 0, len=(duk_uarridx_t) duk_get_length(ctx, -1);
                 for(; i<len; i++)
                 {
                     duk_get_prop_index(ctx, -1, i);
-                    val = REQUIRE_STRING(ctx, -1, "req.addHeader(object) requires values that are a String or array of Strings");
+                    val = REQUIRE_UTF8(ctx, -1, "req.addHeader(object) requires values that are a String or array of Strings");
                     evhtp_headers_add_header(dhs->req->headers_out, evhtp_header_new(key, val, 1, 1));
                     duk_pop(ctx);
                 }
             }
             else
             {
-                val = REQUIRE_STRING(ctx, -1, "req.addHeader(object) requires values that are a String or array of Strings");
+                val = REQUIRE_UTF8(ctx, -1, "req.addHeader(object) requires values that are a String or array of Strings");
                 evhtp_headers_add_header(dhs->req->headers_out, evhtp_header_new(key, val, 1, 1));
             }
             duk_pop_2(ctx);
@@ -3716,8 +3717,49 @@ static int rp_ws_auth_cb(evhtp_request_t *req)
 
 /* ---- end authMod per-request check ---- */
 
+#ifdef _WIN32
+/* Windows reads more into a file name than POSIX does, and a URL path must
+   not be able to use any of it to reach a file by another name or outside
+   the mapped directory.  A path component is refused when it has:
+     - a backslash (a second path separator: "..\x" walks up) or a colon (a
+       drive, "C:", or an NTFS stream, "file.txt::$DATA");
+     - a wildcard as the file system takes them: * ? < > " |;
+     - a control character;
+     - a trailing dot or space (dropped when the name is opened, so
+       "file.txt." and "file.txt " are "file.txt");
+     - the name of a device, with or without an extension (NUL, CON, AUX,
+       PRN, COM1-9, LPT1-9, CONIN$, CONOUT$).
+   Letter case and 8.3 short names are checked against the directory where
+   the file is looked up (rpc_path_spelled_exactly()). */
+static int rp_win_unsafe_component(const char *tok)
+{
+    static const char *const dev[] = { "con", "prn", "aux", "nul", "conin$", "conout$", NULL };
+    size_t len = strlen(tok), base, i;
+    const unsigned char *p;
+
+    if (!len) return 0;
+    for (p = (const unsigned char *)tok; *p; p++)
+        if (*p < 0x20 || *p == '\\' || *p == ':' || *p == '*' || *p == '?' ||
+            *p == '<' || *p == '>' || *p == '"' || *p == '|')
+            return 1;
+    if (tok[len - 1] == '.' || tok[len - 1] == ' ')
+        return 1;
+    /* device names: the part before the first dot, trailing spaces ignored */
+    for (base = 0; base < len && tok[base] != '.'; base++) ;
+    while (base > 0 && tok[base - 1] == ' ') base--;
+    for (i = 0; dev[i]; i++)
+        if (strlen(dev[i]) == base && !strncasecmp(tok, dev[i], base))
+            return 1;
+    if (base == 4 && (!strncasecmp(tok, "com", 3) || !strncasecmp(tok, "lpt", 3)) &&
+        tok[3] >= '0' && tok[3] <= '9')
+        return 1;
+    return 0;
+}
+#endif
+
 #define TOKSTACK_SIZE 1024
-//0 on success, -1 on error
+//0 on success, -1 on error (the path climbs out: a bad request),
+//-2 on Windows for a component no file can be named (not found)
 static int safepath(char *path_in) {
     size_t plen=strlen(path_in);
 
@@ -3746,6 +3788,12 @@ static int safepath(char *path_in) {
                     return -1;
 
             } else if (strcmp(token, ".") != 0) {
+#ifdef _WIN32
+                /* -2: not a name a file here can have; the caller answers
+                   "not found", as for any other missing file */
+                if (rp_win_unsafe_component(token))
+                    return -2;
+#endif
                 if (top < TOKSTACK_SIZE - 1) {
                     stack[++top] = token;
                     reqtop++;
@@ -3861,7 +3909,13 @@ static void fileserver(evhtp_request_t *req, void *arg)
         return;
     }
 
-    if(safepath(path->full) == -1)
+    int rp_sp_ = safepath(path->full);
+    if (rp_sp_ == -2)
+    {
+        send404(req);
+        return;
+    }
+    if(rp_sp_ == -1)
     {
         send400(req);
         return;
@@ -3923,7 +3977,14 @@ static void fileserver(evhtp_request_t *req, void *arg)
            percent-encoded "%2e%2e" survived the traversal check and would
            escape the docroot once decoded here.  Re-normalize the decoded
            path and reject any escape before it is joined to map->val. */
-        if( safepath(s) == -1 )
+        rp_sp_ = safepath(s);
+        if( rp_sp_ == -2 )
+        {
+            free(s);
+            send404(req);
+            return;
+        }
+        if( rp_sp_ == -1 )
         {
             free(s);
             send400(req);
@@ -3990,6 +4051,18 @@ static void fileserver(evhtp_request_t *req, void *arg)
             return;
         }
 
+#ifdef _WIN32
+        /* The file system matches names without regard to case and by 8.3
+           short name ("INDEX~1.HTM").  A URL must name the file as it is
+           spelled, as on the other platforms: otherwise one file answers
+           to many paths, and a rule keyed on the path (authMod, a map
+           entry) can be stepped around with another spelling. */
+        if (!rpc_path_spelled_exactly(fn, strlen(map->val)))
+        {
+            send404(req);
+            return;
+        }
+#endif
         if (stat(fn, &sb) == -1)
         {
             //need to send to rp_sendfile to remove any cached gz files
@@ -4172,15 +4245,15 @@ static int sendbuf(DHS *dhs)
     /* duk_to_buffer does a copy of the string, so we'll just skip adding by reference and copy directly */
     {
         if(duk_is_string(ctx, -1) )
-            s = duk_get_lstring(ctx, -1, &sz);
+            s = duk_rp_utf8_lstring(ctx, -1, &sz);
         else if (duk_is_object(ctx, -1))
         {
             //duk_json_encode(ctx, -1);
             duk_rp_json_safe_encode(ctx, -1);
-            s = duk_get_lstring(ctx, -1, &sz);
+            s = duk_rp_utf8_lstring(ctx, -1, &sz);
         }
         else
-            s= duk_safe_to_lstring(ctx, -1, &sz);
+            s= duk_rp_safe_to_utf8_lstring(ctx, -1, &sz);
         if(s)
         {
             /* allow string to start with '@' if escaped */
@@ -4267,9 +4340,9 @@ static evhtp_res obj_to_buffer(DHS *dhs)
                 const char *key, *val;
 
                 if( duk_is_string(ctx, -2) )
-                    key=duk_get_string(ctx, -2);
+                    key=duk_rp_utf8_string(ctx, -2);
                 else
-                    key=duk_json_encode(ctx, -2);
+                    key=duk_rp_json_encode_utf8(ctx, -2);
 
 
                 if (!strcasecmp(key, "content-type"))
@@ -4278,7 +4351,7 @@ static evhtp_res obj_to_buffer(DHS *dhs)
                     gotdate=1;
 
                 if( duk_is_string(ctx, -1) )
-                    val=duk_get_string(ctx, -1);
+                    val=duk_rp_utf8_string(ctx, -1);
                 else if (duk_is_array(ctx, -1))
                 {
                     duk_uarridx_t i=0,
@@ -4288,9 +4361,9 @@ static evhtp_res obj_to_buffer(DHS *dhs)
                     {
                         duk_get_prop_index(ctx, -1, i);
                         if (duk_is_string(ctx, -1))
-                            val=duk_get_string(ctx, -1);
+                            val=duk_rp_utf8_string(ctx, -1);
                         else
-                            val=duk_json_encode(ctx, -1);
+                            val=duk_rp_json_encode_utf8(ctx, -1);
                         evhtp_headers_add_header(dhs->req->headers_out, evhtp_header_new(key, val, 1, 1));
                         duk_pop(ctx);
                     }
@@ -4298,7 +4371,7 @@ static evhtp_res obj_to_buffer(DHS *dhs)
                     continue;
                 }
                 else
-                    val=duk_json_encode(ctx, -1);
+                    val=duk_rp_json_encode_utf8(ctx, -1);
 
                 evhtp_headers_add_header(dhs->req->headers_out, evhtp_header_new(key, val, 1, 1));
 
@@ -5452,6 +5525,12 @@ static duk_ret_t defer_reply(duk_context *ctx)
 
 __thread DHR *local_dhr=NULL; 
 
+#ifdef _WIN32
+/* set when this thread's handler was unwound at its scriptTimeout deadline
+   (rp_server_timeout_cb) */
+static __thread int rp_script_timed_out = 0;
+#endif
+
 static void *http_dothread(void *arg)
 {
     DHR *dhr = (DHR *)arg;
@@ -5611,6 +5690,19 @@ static void *http_dothread(void *arg)
     /* the scriptTimeout deadline (http_dothread_in_thread) is for the
        handler: the error page and the reply below must run */
     duk_cancel(NULL, -1, NULL);
+    if (rp_script_timed_out)
+    {
+        /* the handler was unwound at its deadline (rp_server_timeout_cb):
+           whatever it left is not a reply.  Answer as the other platforms
+           do for a script they cancelled. */
+        rp_script_timed_out = 0;
+        evhtp_headers_add_header(req->headers_out, evhtp_header_new("Content-Type", "text/html", 0, 0));
+        printerr("timeout in callback\n");
+        if (!req->cb_has_websock)
+            send500(req, "Timeout in Script");
+        clean_reqobj(ctx, has_content, req->cb_has_websock);
+        goto end_func;
+    }
 #endif
     if (eno)
     {
@@ -5844,17 +5936,18 @@ static void *http_dothread(void *arg)
 })
 
 #ifdef _WIN32
-/* in cmdline.c */
-extern void rp_cancel_disarm(void);
-
-/* The scriptTimeout deadline passed (see http_dothread_in_thread): throw a
-   RangeError, once.  Disarming first matters: making the error runs
-   JavaScript (rampart's error hook), which a still-armed check would
-   interrupt in turn. */
+/* The scriptTimeout deadline passed (see http_dothread_in_thread).  Return 0:
+   the bytecode-interrupt check then unwinds the running function as if it
+   had returned (rampart's "silent unwind", what process.exit() uses), and
+   does so again at every check until the handler is out -- the deadline
+   stays armed.  A RangeError thrown once, as this used to do, could be
+   caught by the script (try/catch), which then ran on with no deadline at
+   all; elsewhere the script's thread is cancelled and cannot object.  The
+   flag tells http_dothread() to answer as for a cancelled script. */
 static int rp_server_timeout_cb(void)
 {
-    rp_cancel_disarm();
-    return 1;
+    rp_script_timed_out = 1;
+    return 0;
 }
 #endif
 
@@ -5873,8 +5966,8 @@ static void *http_dothread_in_thread(void *arg)
 #ifdef _WIN32
     /* Asynchronous cancellation (see http_thread_callback) crashes in
        winpthreads.  Instead the script stops itself at its deadline: the
-       bytecode-interrupt check (duk_cancel) throws a RangeError in it, which
-       unwinds normally and is answered with a 500.  Cancellation is only the
+       bytecode-interrupt check (duk_cancel) unwinds it (see
+       rp_server_timeout_cb), and it is answered with a 500.  Cancellation is only the
        fallback for a script blocked in C code past the deadline, and is
        deferred: it takes effect at a cancellation point (sleep() and the
        like). */
@@ -5889,11 +5982,13 @@ static void *http_dothread_in_thread(void *arg)
         if(sig != 's')
             continue;
 #ifdef _WIN32
+        rp_script_timed_out = 0;
         duk_cancel(((DHS *)dhr->dhs)->ctx, ((DHS *)dhr->dhs)->timeout, rp_server_timeout_cb);
 #endif
         http_dothread(arg);
 #ifdef _WIN32
         duk_cancel(NULL, -1, NULL);
+        rp_script_timed_out = 0;
 #endif
         subt_write("e", sizeof(char));
     }
@@ -6167,6 +6262,16 @@ static int getmod(DHS *dhs)
     const char *modname = dhs->module_name;
     int ret=0;
 
+#ifdef _WIN32
+    /* A module under a modulePath directory is named by the URL.  Windows
+       would find "hello.js" for "/HELLO" or an 8.3 short name too; require
+       the spelling the directory has, as on the other platforms (and so a
+       rule keyed on the path cannot be passed with another spelling). */
+    if (dhs->mod_exact_from > 0 && modname && (int)strlen(modname) >= dhs->mod_exact_from &&
+        !rpc_module_spelled_exactly(modname, (size_t)dhs->mod_exact_from))
+        return 0;
+#endif
+
     duk_get_prop_index(ctx, 0, (duk_uarridx_t) idx); // {module:...}
     /* is it already in the object? */
     if (duk_get_prop_string(ctx, -1, modname) )
@@ -6299,6 +6404,7 @@ static int getmod_path(DHS *dhs)
     modpath=duk_get_string(dhs->ctx,-1);
     //printf("modpath=%s, path=%s\n", modpath, path->full);
     mplen=strlen(modpath);
+    dhs->mod_exact_from = mplen;
     duk_pop(ctx);
     /* :zip:/ modulePaths are virtual; skip the disk stat. */
     if (rp_has_zip_payload != 1 || strncmp(modpath, ":zip:/", 6) != 0)
@@ -6331,7 +6437,14 @@ static int getmod_path(DHS *dhs)
            which realpath-collapses "..".  This route never ran safepath(), so
            a literal "../" escaped modulePath and executed an out-of-tree
            module.  Normalize and reject traversal here. */
-        if( *subpath && safepath(subpath) == -1 )
+        int rp_msp_ = *subpath ? safepath(subpath) : 0;
+        if( rp_msp_ == -2 )
+        {
+            send404(dhs->req);
+            ret = -1; /* reply already sent; caller must not send another */
+            goto getmod_path_done;
+        }
+        if( rp_msp_ == -1 )
         {
             send400(dhs->req);
             ret = -1; /* reply already sent; caller must not send another */
@@ -7785,6 +7898,7 @@ static void http_callback(evhtp_request_t *req, void *arg)
         duk_get_prop_string(ctx,-1,"module");
         dhs->module_name=strdup(duk_get_string(ctx,-1));
         duk_pop_2(ctx);
+        dhs->mod_exact_from = 0;        /* a module named in the map: its path is not from the URL */
         res=getmod(dhs);
 
         if(res==-1)
@@ -8207,7 +8321,7 @@ void initThread(evhtp_t *htp, evthr_t *evthr, void *arg)
     /* proxy-only thread: no Duktape context, just needs dnsbase */
     if (thr->ctx == NULL)
     {
-        struct evdns_base *dnsbase = evdns_base_new(base,
+        struct evdns_base *dnsbase = rp_evdns_base_new(base,
             EVDNS_BASE_DISABLE_WHEN_INACTIVE);
         if (dnsbase)
             rp_dns_base_add_system_nameservers(dnsbase);
@@ -8326,13 +8440,13 @@ static void get_secure(duk_context *ctx, duk_idx_t ob_idx, evhtp_ssl_cfg_t *ssl_
 
     if (duk_rp_GPS_icase(ctx, ob_idx, "sslkeyfile"))
     {
-        ssl_config->privfile = strdup(REQUIRE_STRING(ctx, -1, "server.start: parameter \"sslkeyfile\" requires a string (filename)"));
+        ssl_config->privfile = strdup(REQUIRE_UTF8(ctx, -1, "server.start: parameter \"sslkeyfile\" requires a string (filename)"));
     }
     duk_pop(ctx);
 
     if (duk_rp_GPS_icase(ctx, ob_idx, "sslcertfile"))
     {
-        ssl_config->pemfile = strdup(REQUIRE_STRING(ctx, -1, "server.start: parameter \"sslcertfile\" requires a string (filename)"));
+        ssl_config->pemfile = strdup(REQUIRE_UTF8(ctx, -1, "server.start: parameter \"sslcertfile\" requires a string (filename)"));
     }
     duk_pop(ctx);
 
@@ -8582,7 +8696,7 @@ static inline void logging(duk_context *ctx, duk_idx_t ob_idx)
             !duk_is_undefined(ctx, -1) && !duk_is_null(ctx, -1) && !(duk_is_boolean(ctx, -1) && !duk_get_boolean(ctx, -1))
         )
         {
-            access_fn=REQUIRE_STRING(ctx,-1,  "server.start: parameter \"accessLog\" requires a string (filename)");
+            access_fn=REQUIRE_UTF8(ctx,-1,  "server.start: parameter \"accessLog\" requires a string (filename)");
             access_fh=fopen(access_fn,"a");
             if(access_fh==NULL)
                 RP_THROW(ctx, "server.start: error opening accessLog file '%s': %s", access_fn, strerror(errno));
@@ -8603,7 +8717,7 @@ static inline void logging(duk_context *ctx, duk_idx_t ob_idx)
             !duk_is_undefined(ctx, -1) && !duk_is_null(ctx, -1) && !(duk_is_boolean(ctx, -1) && !duk_get_boolean(ctx, -1))
         )
         {
-            error_fn=REQUIRE_STRING(ctx,-1, "server.start: parameter \"errorLog\" requires a string (filename)");
+            error_fn=REQUIRE_UTF8(ctx,-1, "server.start: parameter \"errorLog\" requires a string (filename)");
             error_fh=fopen(error_fn,"a");
             if(error_fh==NULL)
                 RP_THROW(ctx, "server.start: error opening errorLog file '%s': %s", error_fn, strerror(errno));
@@ -9630,6 +9744,14 @@ duk_ret_t duk_server_start(duk_context *ctx)
                 duk_pop(ctx);
             }
             so.flags = RPC_SPAWN_DETACH;
+            {
+                /* started where this process was: the arguments (the script
+                   path) are relative to that, and the script may have
+                   changed directory since */
+                extern char rampart_start_dir[];
+                if (rampart_start_dir[0])
+                    so.cwd = rampart_start_dir;
+            }
             pid = rpc_spawn(rampart_exec, rampart_argv, &so);
             unsetenv("RAMPART_DAEMON_READY");
             unsetenv("RAMPART_DAEMON_OPTS");
@@ -11618,7 +11740,7 @@ duk_ret_t duk_server_start(duk_context *ctx)
                         if(isfsobject)
                         {
                             duk_get_prop_string(ctx, -1, "path");
-                            fspath = (char *)REQUIRE_STRING(ctx, -1, "server.start: map '%s'- 'path' must be a String", path);
+                            fspath = (char *)REQUIRE_UTF8(ctx, -1, "server.start: map '%s'- 'path' must be a String", path);
                             duk_pop(ctx);
                             if(duk_get_prop_string(ctx, -1, "headers")){
                                 int len=0, ix;
@@ -11690,7 +11812,7 @@ duk_ret_t duk_server_start(duk_context *ctx)
                         }
                         else
                         {
-                            fspath = (char *)REQUIRE_STRING(ctx, -1, "server.start: map '%s'- value must be a String, Object, Function", path);
+                            fspath = (char *)REQUIRE_UTF8(ctx, -1, "server.start: map '%s'- value must be a String, Object, Function", path);
                         }
 
                         /* :zip:/ roots are virtual; skip stat & directory check. */

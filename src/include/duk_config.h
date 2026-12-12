@@ -580,7 +580,16 @@
 #endif
 #endif
 
+#if defined(RP_COMPAT_H)
+/* rampart's native Windows build: local time through its compat layer's
+ * localtime_r()/mktime(), which read the tz database rampart ships -- so
+ * Date agrees with rampart.utils.dateFmt() and with the other platforms.
+ * (The Windows provider below applies the current DST rule to every year.)
+ */
+#define DUK_USE_DATE_TZO_GMTIME_R
+#else
 #define DUK_USE_DATE_TZO_WINDOWS
+#endif
 
 /* Note: PRS and FMT are intentionally left undefined for now.  This means
  * there is no platform specific date parsing/formatting but there is still

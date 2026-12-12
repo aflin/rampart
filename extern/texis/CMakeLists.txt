@@ -32,6 +32,12 @@ set(LIBEVENT_LIBRARY_DIRS "${CMAKE_BINARY_DIR}/extern/libevent/lib")
 add_definitions(-D_XOPEN_SOURCE -D_GNU_SOURCE -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64)
 add_compile_options(-fPIC -g)
 
+# Texis predates C99's aliasing rules and breaks them (e.g. a `byte *` filled
+# in through a `char **`).  At -O3 gcc assumes such a store cannot happen:
+# stringToNumber("42") returned NaN in release builds because npmlex() saw
+# its token pointer unchanged.  Compile all of Texis without that assumption.
+add_compile_options(-fno-strict-aliasing)
+
 #
 # include CPack to make install packages
 #   will need conf
