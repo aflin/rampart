@@ -144,9 +144,12 @@ survives("many aborted proxied requests", function() {
 var outfile = tmpd + "/reply.bin";
 function rawexchange(bytes) {
     fprintf(reqfile, "%s", bytes);
-    runbash(sprintf(
-        "exec 3<>/dev/tcp/127.0.0.1/%d; cat \"%s\" >&3; timeout 10 cat <&3 > \"%s\"; exec 3<&-",
-        sport, reqfile, outfile));
+    var head = sprintf("exec 3<>/dev/tcp/127.0.0.1/%d; cat \"%s\" >&3; ", sport, reqfile);
+    if (tools)      /* native Windows: bounded by Git for Windows' timeout */
+        runbash(head + sprintf("timeout 10 cat <&3 > \"%s\"; exec 3<&-", outfile));
+    else            /* by exec()'s own timeout: macOS has no timeout(1).  "exec cat"
+                       so that the signal reaches the process reading the socket */
+        exec(bash, "-c", head + sprintf("exec cat <&3 > \"%s\"", outfile), {timeout: 10000});
     var s = stat(outfile) ? readFile(outfile, true) : "";
     if (stat(outfile)) rmFile(outfile);
     return s;

@@ -4079,7 +4079,8 @@ char *duk_rp_url_encode(char *str, int len)
 
     while (len)
     {
-        if (isalnum((unsigned char)*pstr) || *pstr == '-' || *pstr == '_' || *pstr == '.' || *pstr == '~')
+        /* ASCII only: isalnum() is true for bytes over 127 in some locales (macOS) */
+        if ((!(*pstr & 0x80) && isalnum((unsigned char)*pstr)) || *pstr == '-' || *pstr == '_' || *pstr == '.' || *pstr == '~')
             *pbuf++ = *pstr;
         else if (*pstr == ' ')
             *pbuf++ = '+';

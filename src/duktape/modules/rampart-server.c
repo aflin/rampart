@@ -164,7 +164,7 @@ static const char *scheme_strmap[] = {
 #define DHS struct duk_rp_http_s
 DHS
 {
-    int   mod_exact_from;   /* Windows: offset in module_name where the URL-derived part starts (0: none) */
+    int   mod_exact_from;   /* Windows, macOS: offset in module_name where the URL-derived part starts (0: none) */
     duk_context       *ctx;          // duk context for this thread (updated in thread), both normal and websockets
     evhtp_request_t   *req;          // the evhtp request struct for the current request (updated in thread, upon each request)
     int                timeout;      // timeout for the duk script
@@ -3321,7 +3321,7 @@ static int auth_build_redirect(const char *tmpl, const char *origin, char *buf, 
             while (*s && pos < buf_size - 4)
             {
                 unsigned char c = (unsigned char)*s;
-                if (isalnum(c) || c == '/' || c == '-' || c == '_' || c == '.' || c == '~')
+                if ((c < 0x80 && isalnum(c)) || c == '/' || c == '-' || c == '_' || c == '.' || c == '~')
                     buf[pos++] = c;
                 else {
                     if (pos + 3 >= buf_size) return -1;
@@ -3717,6 +3717,100 @@ static int rp_ws_auth_cb(evhtp_request_t *req)
 
 /* ---- end authMod per-request check ---- */
 
+#ifdef __APPLE__
+#include <sys/attr.h>
+/* macOS file systems normally match names without regard to case, so one file
+   answers to many URLs.  These do for macOS what the functions of the same
+   name in compat.c do for Windows: a name must be spelled as it is stored. */
+
+/* 1: `path` exists and its last component is stored as `want`.  0: stored
+   under another spelling.  -1: not there (or the name cannot be read). */
+static int rp_mac_stored_as(const char *path, const char *want)
+{
+    struct attrlist al;
+    struct { u_int32_t len; attrreference_t ref; char name[NAME_MAX * 4 + 4]; } __attribute__((aligned(4), packed)) buf;
+
+    memset(&al, 0, sizeof(al));
+    al.bitmapcount = ATTR_BIT_MAP_COUNT;
+    al.commonattr = ATTR_CMN_NAME;
+    if (getattrlist(path, &al, &buf, sizeof(buf), FSOPT_NOFOLLOW) != 0)
+        return -1;
+    if (buf.ref.attr_dataoffset < 0 || (size_t)buf.ref.attr_dataoffset + buf.ref.attr_length > sizeof(buf) - sizeof(u_int32_t))
+        return -1;
+    return strcmp((char *)&buf.ref + buf.ref.attr_dataoffset, want) == 0;
+}
+
+/* 1 if every component of `path` from byte offset `from` on is spelled as
+   stored.  A component that does not exist ends the check with 1. */
+static int rpc_path_spelled_exactly(const char *path, size_t from)
+{
+    size_t len, i, start;
+    char *copy;
+    int ok = 1;
+
+    if (!path) return 0;
+    len = strlen(path);
+    if (from > len) return 0;
+    if (!(copy = strdup(path))) return 0;
+
+    i = from;
+    while (ok && i < len)
+    {
+        char save;
+        int r;
+
+        while (i < len && copy[i] == '/') i++;
+        if (i >= len) break;
+        start = i;
+        while (i < len && copy[i] != '/') i++;
+        save = copy[i];
+        copy[i] = 0;
+        if (strcmp(copy + start, ".") && strcmp(copy + start, ".."))
+        {
+            r = rp_mac_stored_as(copy, copy + start);
+            if (r < 0) break;                   /* not there: nothing to alias */
+            if (r == 0) ok = 0;
+        }
+        copy[i] = save;
+    }
+    free(copy);
+    return ok;
+}
+
+/* The same for a module named without its extension ("dir/hello" for
+   dir/hello.js, dir/hello.so or the directory dir/hello). */
+static int rpc_module_spelled_exactly(const char *path, size_t from)
+{
+    static const char *const ext[] = { "", ".js", ".so", NULL };
+    size_t len, stem;
+    char *cand;
+    int i, ok = 1;
+
+    if (!path) return 0;
+    len = strlen(path);
+    if (from > len) return 0;
+    while (len > from && path[len - 1] == '/') len--;
+    for (stem = len; stem > from && path[stem - 1] != '/'; stem--) ;
+    if (stem >= len) return 1;                  /* nothing named */
+
+    if (!(cand = malloc(len + 4))) return 0;
+    if (stem > from)                            /* the directories leading to it */
+    {
+        memcpy(cand, path, stem);
+        cand[stem] = 0;
+        ok = rpc_path_spelled_exactly(cand, from);
+    }
+    for (i = 0; ok && ext[i]; i++)
+    {
+        memcpy(cand, path, len);
+        strcpy(cand + len, ext[i]);
+        if (rp_mac_stored_as(cand, cand + stem) == 0) ok = 0;
+    }
+    free(cand);
+    return ok;
+}
+#endif /* __APPLE__ */
+
 #ifdef _WIN32
 /* Windows reads more into a file name than POSIX does, and a URL path must
    not be able to use any of it to reach a file by another name or outside
@@ -4051,8 +4145,8 @@ static void fileserver(evhtp_request_t *req, void *arg)
             return;
         }
 
-#ifdef _WIN32
-        /* The file system matches names without regard to case and by 8.3
+#if defined(_WIN32) || defined(__APPLE__)
+        /* The file system matches names without regard to case and (Windows) by 8.3
            short name ("INDEX~1.HTM").  A URL must name the file as it is
            spelled, as on the other platforms: otherwise one file answers
            to many paths, and a rule keyed on the path (authMod, a map
@@ -6262,8 +6356,8 @@ static int getmod(DHS *dhs)
     const char *modname = dhs->module_name;
     int ret=0;
 
-#ifdef _WIN32
-    /* A module under a modulePath directory is named by the URL.  Windows
+#if defined(_WIN32) || defined(__APPLE__)
+    /* A module under a modulePath directory is named by the URL.  Windows and macOS
        would find "hello.js" for "/HELLO" or an 8.3 short name too; require
        the spelling the directory has, as on the other platforms (and so a
        rule keyed on the path cannot be passed with another spelling). */

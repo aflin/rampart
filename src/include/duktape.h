@@ -6,7 +6,7 @@
  *  comments.  Other parts of the header are Duktape internal and related to
  *  e.g. platform/compiler/feature detection.
  *
- *  Git commit e720b9a05162f690af1e15e68e6b371a2d7342e1 (v2.7.0-20-rp).
+ *  Git commit 82faf4a0d08d3774af27f0e2b09e83c683476cfd (v2.7.0-21-rp).
  *  Git branch v2.7-rampart.
  *
  *  See Duktape AUTHORS.rst and LICENSE.txt for copyright and
@@ -189,8 +189,8 @@
  * which Duktape snapshot was used.  Not available in the ECMAScript
  * environment.
  */
-#define DUK_GIT_COMMIT                    "e720b9a05162f690af1e15e68e6b371a2d7342e1"
-#define DUK_GIT_DESCRIBE                  "v2.7.0-20-rp"
+#define DUK_GIT_COMMIT                    "82faf4a0d08d3774af27f0e2b09e83c683476cfd"
+#define DUK_GIT_DESCRIBE                  "v2.7.0-21-rp"
 #define DUK_GIT_BRANCH                    "v2.7-rampart"
 
 /* External duk_config.h provides platform/compiler/OS dependent
