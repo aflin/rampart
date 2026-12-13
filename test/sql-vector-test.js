@@ -21,7 +21,7 @@ if (!stat(tmpdir)) mkdir(tmpdir);
 
 var _hasShell = !!stat('/bin/bash');
 function rm_rf_dir(path) {
-    if (_hasShell) { shell("rm -rf " + path); return; }
+    if (_hasShell) { shell("rm -rf '" + path + "'"); return; }
     if (!stat(path)) return;
     var files = readdir(path);
     for (var i = 0; i < files.length; i++) {

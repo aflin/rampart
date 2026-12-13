@@ -1624,7 +1624,7 @@ ttype = "vecSql";
 dosqltests(true);
 
 
-shell("rm -rf " + tmpdir + "/vdb");
+shell("rm -rf '" + tmpdir + "/vdb'");
 try { rmdir(tmpdir); } catch(e) {}
 testFeature.exit();
 // pretty much unnecessary:
@@ -1641,5 +1641,5 @@ thr.exec(function(){
 
 });
 
-shell("rm -rf " + tmpdir + "/vdb");
+shell("rm -rf '" + tmpdir + "/vdb'");
 try { rmdir(tmpdir); } catch(e) {}

@@ -161,8 +161,8 @@ if (process.argv[2] === "scenario") {
     function child(name) {
         var r = exec(process.argv[0], process.argv[1], "scenario", name, dir + "-" + name,
                      { timeout: 90000 });
-        shell("rm -f " + dir + "-" + name + "/data.mdb " + dir + "-" + name + "/lock.mdb; rmdir " +
-              dir + "-" + name);
+        shell("rm -f '" + dir + "-" + name + "/data.mdb' '" + dir + "-" + name + "/lock.mdb'; rmdir '" +
+              dir + "-" + name + "'");
         var m = String(r.stdout).match(/RESULT (.*)/);
         must(!r.timedOut, "hung");
         must(!!m, "the process died, exit status " + r.exitStatus + " " + String(r.stderr).slice(-300));

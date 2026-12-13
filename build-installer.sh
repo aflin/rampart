@@ -18,6 +18,17 @@
 
 set -e
 
+# Native Windows (run from Git for Windows' bash): programs end in .exe, the
+# DLLs a module needs sit in bin/ beside rampart.exe, the installer drivers
+# are the *_win.js ones, and the zip is written by the bsdtar that Windows
+# ships (there is no zip(1)).  The bundle is rampart-install.exe: started, it
+# unpacks itself into a folder beside it and runs entry_script.js from there
+# (see src/rp_bundle_win.c).
+case "$(uname -s)" in
+    MINGW*|MSYS*) WIN=1; EXE=.exe ;;
+    *)            WIN=0; EXE= ;;
+esac
+
 # ----- module list ------------------------------------------------------
 # Modify these three lists to change what ships in the lean install.
 
@@ -94,15 +105,27 @@ case "$(uname -s)" in
         ;;
 esac
 
+# Windows: DLLs that go in <prefix>/bin/ with the core set (rampart-sql.so
+# and tsql.exe import LLVM's OpenMP runtime).
+BIN_DLLS=""
+[ "$WIN" = 1 ] && BIN_DLLS="libomp.dll"
+
 # ----- paths ------------------------------------------------------------
 
 REPO=$(cd "$(dirname "$0")" && pwd)
 # INSTALLED may be overridden in the environment (e.g. INSTALLED=/no-such
 # to force the build/src fallback while iterating on the runtime).
-INSTALLED=${INSTALLED:-/usr/local/rampart}
-OUT=$REPO/rampart-install
-DRIVER=$REPO/install/entry_script.js
-UNINST=$REPO/install/uninstall.js
+if [ "$WIN" = 1 ]; then
+    # no fixed place on Windows: the tree this script was installed into
+    INSTALLED=${INSTALLED:-$REPO}
+    DRIVER=$REPO/install/entry_script_win.js
+    UNINST=$REPO/install/uninstall_win.js
+else
+    INSTALLED=${INSTALLED:-/usr/local/rampart}
+    DRIVER=$REPO/install/entry_script.js
+    UNINST=$REPO/install/uninstall.js
+fi
+OUT=$REPO/rampart-install$EXE
 # INSTPK can be overridden by env (mkrp uses this to inject a
 # channel-substituted copy of rampart-install.js before bundling).
 INSTPK=${INSTPK:-$REPO/install/rampart-install.js}
@@ -154,8 +177,8 @@ fi
 #   - "build":      this script lives at the checkout root and pulls
 #                   from ./build/src, ./build/extern/texis/apps, and
 #                   ./js_modules, stripping each artifact during staging.
-if [ -x "$INSTALLED/bin/rampart" ] && [ -d "$INSTALLED/modules" ]; then
-    SRC_BIN=$INSTALLED/bin/rampart
+if [ -x "$INSTALLED/bin/rampart$EXE" ] && [ -d "$INSTALLED/modules" ]; then
+    SRC_BIN=$INSTALLED/bin/rampart$EXE
     SRC_SO_DIR=$INSTALLED/modules
     SRC_JS_DIR=$INSTALLED/modules        # JS modules ship alongside .so
     SRC_BIN_DIRS="$INSTALLED/bin"
@@ -185,6 +208,12 @@ fi
 # it; echoes the full path or empty.
 find_bin() {
     _name=$1
+    # (installed mode has one directory, and on Windows its name has a space)
+    if [ "$WIN" = 1 ] && [ "$SRC_BIN_DIRS" = "$INSTALLED/bin" ]; then
+        [ -f "$INSTALLED/bin/$_name" ] || return 1
+        echo "$INSTALLED/bin/$_name"
+        return 0
+    fi
     for _d in $SRC_BIN_DIRS; do
         if [ -f "$_d/$_name" ]; then
             echo "$_d/$_name"
@@ -245,7 +274,10 @@ for m in $MODULES_JS; do
     [ -f "$SRC_JS_DIR/$m" ] || missing="$missing\n  $SRC_JS_DIR/$m"
 done
 for b in $BIN_EXTRAS; do
-    find_bin "$b" >/dev/null || missing="$missing\n  $b (searched: $SRC_BIN_DIRS)"
+    find_bin "$b$EXE" >/dev/null || missing="$missing\n  $b$EXE (searched: $SRC_BIN_DIRS)"
+done
+for d in $BIN_DLLS; do
+    find_bin "$d" >/dev/null || missing="$missing\n  $d (searched: $SRC_BIN_DIRS)"
 done
 if [ -n "$missing" ]; then
     printf "build-installer: missing inputs:%b\n" "$missing" >&2
@@ -272,6 +304,24 @@ cp "$DRIVER" "$STAGE/entry_script.js"
 cp "$UNINST" "$STAGE/uninstall.js"
 cp "$INSTPK" "$STAGE/rampart-install.js"
 cp "$PKGMAN" "$STAGE/packages.js"
+# Windows: the script that adds <prefix>\bin to PATH and takes it out again
+WIN_EXTRA=""
+if [ "$WIN" = 1 ]; then
+    if [ ! -f "$REPO/install/rampart-path.ps1" ]; then
+        echo "build-installer: $REPO/install/rampart-path.ps1 missing" >&2
+        exit 1
+    fi
+    cp "$REPO/install/rampart-path.ps1" "$STAGE/rampart-path.ps1"
+    WIN_EXTRA="rampart-path.ps1"
+    # the CA bundle and the time-zone data, which the other platforms take
+    # from the system
+    for d in etc share; do
+        if [ -d "$INSTALLED/$d" ]; then
+            cp -R "$INSTALLED/$d" "$STAGE/$d"
+            WIN_EXTRA="$WIN_EXTRA $d"
+        fi
+    done
+fi
 
 # Release notes -- baked into the bundle so entry_script.js can print
 # them when the install finishes.
@@ -312,7 +362,10 @@ rm -f "$STAGE/web_server"/*.pid "$STAGE/web_server/ide"/*.pid
 rm -f "$STAGE/web_server/logs"/*.log*
 
 for b in $BIN_EXTRAS; do
-    cp "$(find_bin "$b")" "$STAGE/bin/$b"
+    cp "$(find_bin "$b$EXE")" "$STAGE/bin/$b$EXE"
+done
+for d in $BIN_DLLS; do
+    cp "$(find_bin "$d")" "$STAGE/bin/$d"
 done
 for m in $MODULES_SO; do
     cp "$SRC_SO_DIR/$m" "$STAGE/modules/$m"
@@ -415,7 +468,7 @@ if [ "$NEED_STRIP" -eq 1 ]; then
     esac
     strip $STRIP_ARGS "$STAGE/rampart-stub"
     for b in $BIN_EXTRAS; do
-        strip $STRIP_ARGS "$STAGE/bin/$b"
+        strip $STRIP_ARGS "$STAGE/bin/$b$EXE"
     done
     for m in $MODULES_SO; do
         strip $STRIP_ARGS "$STAGE/modules/$m"
@@ -426,8 +479,17 @@ fi
 
 RELEASE_NOTES_ARG=""
 [ "$HAVE_RELEASE_NOTES" = "1" ] && RELEASE_NOTES_ARG="release-notes.txt"
-( cd "$STAGE" && zip -qr payload.zip entry_script.js uninstall.js rampart-install.js packages.js bin modules lib licenses LICENSE LICENSE-tsal.txt $RELEASE_NOTES_ARG )
 filesize() { stat -c '%s' "$1" 2>/dev/null || stat -f '%z' "$1"; }
+if [ "$WIN" = 1 ]; then
+    # one pass: bsdtar cannot add to a zip, and there are no symbolic links
+    # to keep (web_server/entry_script.js is a copy of web_server_conf.js)
+    rmdir "$STAGE/lib"
+    WINTAR="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe"
+    [ -x "$WINTAR" ] || { echo "build-installer: $WINTAR not found" >&2; exit 1; }
+    ( cd "$STAGE" && "$WINTAR" -a -cf payload.zip entry_script.js uninstall.js rampart-install.js packages.js $WIN_EXTRA bin modules licenses LICENSE LICENSE-tsal.txt $RELEASE_NOTES_ARG web_server )
+    corezip=$(filesize "$STAGE/payload.zip")
+else
+( cd "$STAGE" && zip -qr payload.zip entry_script.js uninstall.js rampart-install.js packages.js bin modules lib licenses LICENSE LICENSE-tsal.txt $RELEASE_NOTES_ARG )
 corezip=$(filesize "$STAGE/payload.zip")
 
 # web_server goes in as a second pass with -y, which stores symlinks as
@@ -435,6 +497,7 @@ corezip=$(filesize "$STAGE/payload.zip")
 # web_server_conf.js so editing the config is editing the entry script.
 # payloadExtract() recreates symlink entries with symlink(2).
 ( cd "$STAGE" && zip -qry payload.zip web_server )
+fi
 
 cp "$STAGE/rampart-stub" "$OUT"
 cat "$STAGE/payload.zip" >> "$OUT"
@@ -446,4 +509,4 @@ bare=$(filesize "$STAGE/rampart-stub")
 zipsz=$(filesize "$STAGE/payload.zip")
 echo "Built: $OUT"
 echo "       total  ${size} bytes  (bare rampart ${bare} + payload ${zipsz})"
-echo "       of the payload, web_server is $((zipsz - corezip)) bytes"
+[ "$WIN" = 1 ] || echo "       of the payload, web_server is $((zipsz - corezip)) bytes"

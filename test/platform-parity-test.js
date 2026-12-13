@@ -17,8 +17,13 @@ var must      = testFeature.must;
 var mustEq    = testFeature.mustEq;
 var mustThrow = testFeature.mustThrow;
 
-var WIN = /^Windows/.test(rampart.buildPlatform);
+var WIN = /^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
 var EXE = process.argv[0];
+/* started by bare name from PATH: argv[0] is that name, not a file to copy */
+if (!stat(EXE)) {
+    var exeInBin = process.installPathBin + "/rampart" + (WIN ? ".exe" : "");
+    if (stat(exeInBin)) EXE = exeInBin;
+}
 var W = realPath(tmpDir()).replace(/\\/g, "/") + "/parity-test-" + process.getpid();
 
 function rd(p) { return readFile(p, {returnString: true}); }

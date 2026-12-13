@@ -52,6 +52,26 @@ mkdir(OUTDIR, true);
 
 var packages = require(process.scriptPath + "/packages.js");
 
+/* Native Windows (run from Git for Windows' bash, which supplies cp, tar,
+   sha1sum and sh): an entry's `win` fields replace its own (`add` appends
+   to files), symbolic links are not staged -- rampart --install makes the
+   copies -- and the stage directory is under %TEMP%, a name both rampart
+   and the MSYS tools read the same way. */
+var WIN = /^windows-/.test(OS);
+function forPlatform(entry) {
+    if (!WIN || !entry || !entry.win) return entry;
+    var out = {}, k;
+    for (k in entry) if (k !== "win") out[k] = entry[k];
+    for (k in entry.win) {
+        if (k === "add") out.files = (out.files || []).concat(entry.win.add);
+        else out[k] = entry.win[k];
+    }
+    return out;
+}
+var TMPBASE = WIN ? String(process.env.TEMP || process.env.TMP).replace(/\\/g, "/") : "/tmp";
+/* quoted for sh -c */
+function q(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
+
 /* ---------- helpers ---------- */
 
 function info(msg) { if (!QUIET) printf("%s\n", msg); }
@@ -91,7 +111,7 @@ function copySingle(name, entry, ext) {
     }
     var dst = OUTDIR + "/" + suffixedName(name, entry.kind, entry.arch === "dep", ext);
     run("cp", ["-p", src, dst]);
-    run("sh", ["-c", "cd " + OUTDIR + " && sha1sum " +
+    run("sh", ["-c", "cd " + q(OUTDIR) + " && sha1sum " +
                dst.substring(OUTDIR.length+1) + " > " +
                dst.substring(OUTDIR.length+1) + ".sha1"]);
     info(sprintf("  built  %-50s (%d bytes)", basename(dst), stat(dst).size));
@@ -258,7 +278,7 @@ function buildTarball(name, entry) {
     /* stage everything under a temp dir, then tar from there.  This
        lets us materialize the symlinks deterministically rather than
        hoping the live tree already has them. */
-    var stage = "/tmp/rampart-pkg-" + name + "-" + process.getpid();
+    var stage = TMPBASE + "/rampart-pkg-" + name + "-" + process.getpid();
     run("rm", ["-rf", stage]);
     mkdir(stage, true);
 
@@ -323,7 +343,7 @@ function buildTarball(name, entry) {
      * loop with `ln -sfn`, so on a platform that has both a plain
      * unsuffixed file and a suffixed variant, the link replaces the
      * staged plain file -- deliberately, so the chosen variant wins. */
-    if (entry.symlinks) {
+    if (entry.symlinks && !WIN) {
         for (var lpath in entry.symlinks) {
             var cands = entry.symlinks[lpath];
             if (typeof cands === "string") cands = [cands];
@@ -629,9 +649,10 @@ function buildTarball(name, entry) {
     for (var si = 0; si < staged.length; si++)
         if (!seen[staged[si]]) { seen[staged[si]] = 1; unique.push(staged[si]); }
 
-    run("sh", ["-c", "cd " + stage + " && tar -czf " + tarball + " " +
-               unique.join(" ")]);
-    run("sh", ["-c", "cd " + OUTDIR + " && sha1sum " +
+    /* (GNU tar reads "C:/..." as a host name without --force-local) */
+    run("sh", ["-c", "cd " + q(stage) + " && tar " + (WIN ? "--force-local " : "") +
+               "-czf " + q(tarball) + " " + unique.join(" ")]);
+    run("sh", ["-c", "cd " + q(OUTDIR) + " && sha1sum " +
                basename(tarball) + " > " + basename(tarball) + ".sha1"]);
 
     run("rm", ["-rf", stage]);
@@ -651,7 +672,7 @@ info("Output: " + OUTDIR);
 info("");
 
 for (var name in packages) {
-    var entry = packages[name];
+    var entry = forPlatform(packages[name]);
 
     if (entry.in_bundle) {
         counts.bundle++;

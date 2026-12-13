@@ -36,6 +36,7 @@
  *                                          // only -- no auto-resolve
  *                                          // until later
  *     notes     : "..."                    // optional free-text
+ *     win       : { ... }                  // (3)
  * }
  *
  *  (1) in_bundle entries are listed for completeness so the build script
@@ -46,6 +47,13 @@
  *      official installs).  A trailing `/` means "the whole subtree".
  *      Symlinks present in the source tree are archived as symlinks
  *      (tar's default behavior).
+ *
+ *  (3) Native Windows (platform windows-*) differs in file names: programs
+ *      end in .exe, the DLLs a module needs sit in bin/ beside
+ *      rampart.exe (or beside the module), and there are no symbolic
+ *      links.  The fields of `win` replace the entry's own there; `add`
+ *      appends to `files` instead.  `symlinks` is honoured by copying:
+ *      rampart --install copies the target over the link's name.
  *
  *
  * ARTIFACT NAMING ON THE SERVER
@@ -207,6 +215,8 @@ module.exports = {
         arch:  "dep",
         files: ["modules/rampart-iroh.so",
                 "bin/iroh-webproxy"],
+        win:   { files: ["modules/rampart-iroh.so",
+                         "bin/iroh-webproxy.exe"] },
         notes: "Iroh p2p: docs, blobs, gossip + iroh-webproxy"
     },
 
@@ -292,6 +302,18 @@ module.exports = {
                Recreate it on the install target. */
             "modules/python3-lib": "python/lib/python3.11"
         },
+        /* the runtime DLLs sit beside rampart.exe; the wrappers are .cmd */
+        win: {
+            files: ["modules/rampart-python.so",
+                    "modules/python/",
+                    "bin/python311.dll",
+                    "bin/python3.dll",
+                    "bin/vcruntime140.dll",
+                    "bin/vcruntime140_1.dll",
+                    "bin/pip3r.cmd",
+                    "bin/python3r.cmd"],
+            symlinks: null
+        },
         notes: "Embedded Python 3.11 runtime + pip"
     },
 
@@ -362,6 +384,15 @@ module.exports = {
                                             "rampart-llamacpp_arm6.so"],
             "modules/rampart-clip.so":     ["rampart-clip_cpu.so",
                                             "rampart-clip_arm6.so"]
+        },
+        /* Windows: the unsuffixed modules are the CPU build themselves.
+           faiss imports OpenBLAS; onnx uses Microsoft's onnxruntime.dll,
+           which sits beside the module. */
+        win: {
+            add: ["bin/libopenblas.dll",
+                  "modules/onnxruntime.dll",
+                  "modules/onnxruntime-license/"],
+            symlinks: null
         },
         notes: "Local LLM + vector search + CLIP + ONNX embeddings (CPU build)"
     },
@@ -476,6 +507,31 @@ module.exports = {
             "modules/rampart-llamacpp.so": "rampart-llamacpp_cu12.so",
             "modules/rampart-clip.so":     "rampart-clip_cu12.so"
         },
+        /* Windows: the three small modules load the CUDA engine DLLs
+           beside them; the unsuffixed names become copies of them at
+           install time.  onnx stays the CPU one (no GPU runtime dir). */
+        win: {
+            platforms: /^windows-x86_64$/,
+            files: ["modules/rampart-faiss_cu12.so",
+                    "modules/rampart-llamacpp_cu12.so",
+                    "modules/rampart-clip_cu12.so",
+                    "modules/langtools-engine-cu12.dll",
+                    "modules/langtools-faiss-cu12.dll",
+                    "modules/rampart-sentencepiece.so",
+                    "modules/rampart-onnx.so",
+                    "modules/onnxruntime.dll",
+                    "modules/onnxruntime-license/",
+                    "modules/rampart-models.js",
+                    "modules/rampart-ocr.so",
+                    "bin/libopenblas.dll",
+                    "test/llamacpp-test.js",
+                    "test/faiss-test.js",
+                    "test/onnx-test.js",
+                    "test/clip-test.js",
+                    "test/test_images/",
+                    "test/ocr-test.js",
+                    "test/test_docs/"]
+        },
         notes: "Langtools, CUDA 12 (faiss/llamacpp/clip + onnx GPU) (linux-*-x86_64 only)"
     },
 
@@ -507,6 +563,31 @@ module.exports = {
             "modules/rampart-llamacpp.so": "rampart-llamacpp_cu13.so",
             "modules/rampart-clip.so":     "rampart-clip_cu13.so"
         },
+        /* Windows: the three small modules load the CUDA engine DLLs
+           beside them; the unsuffixed names become copies of them at
+           install time.  onnx stays the CPU one (no GPU runtime dir). */
+        win: {
+            platforms: /^windows-x86_64$/,
+            files: ["modules/rampart-faiss_cu13.so",
+                    "modules/rampart-llamacpp_cu13.so",
+                    "modules/rampart-clip_cu13.so",
+                    "modules/langtools-engine-cu13.dll",
+                    "modules/langtools-faiss-cu13.dll",
+                    "modules/rampart-sentencepiece.so",
+                    "modules/rampart-onnx.so",
+                    "modules/onnxruntime.dll",
+                    "modules/onnxruntime-license/",
+                    "modules/rampart-models.js",
+                    "modules/rampart-ocr.so",
+                    "bin/libopenblas.dll",
+                    "test/llamacpp-test.js",
+                    "test/faiss-test.js",
+                    "test/onnx-test.js",
+                    "test/clip-test.js",
+                    "test/test_images/",
+                    "test/ocr-test.js",
+                    "test/test_docs/"]
+        },
         notes: "Langtools, CUDA 13 (faiss/llamacpp/clip + onnx GPU) (linux-*-x86_64 only)"
     },
 
@@ -519,6 +600,8 @@ module.exports = {
         arch:  "indep",
         files: ["modules/rampart-cmodule.js",
                 "include/"],                /* rampart.h, duktape.h, etc. */
+        /* modules link against rampart.exe through this import library */
+        win:   { add: ["lib/librampart.dll.a"] },
         notes: "Requires a host C toolchain to build user modules"
     },
 
@@ -538,6 +621,7 @@ module.exports = {
         kind:  "tar.gz",
         arch:  "indep",
         files: ["run_tests.sh", "test/"],
+        win:   { files: ["run_tests.bat", "run_tests.ps1", "test/"] },
         /* The langtools tests and their corpora live in test/ but are
            installed BY rampart-langtools and ship with it.  Without
            these excludes they'd be duplicated here, ~860 KB of corpora

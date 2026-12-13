@@ -736,6 +736,19 @@ static void *zip_aware_dlopen(const char *path, int flags)
     const rp_zip_entry *e = rp_zip_resolve(zname);
     if (!e) { errno = ENOENT; return NULL; }
 
+    /* The payload is a directory (an extracted bundle, native Windows): the
+       module is a real file there, beside the DLLs it ships with.  Load it
+       in place. */
+    {
+        char real[PATH_MAX];
+        if (rp_zip_disk_path(zname, real, sizeof(real)) == 0)
+        {
+            void *dh = dlopen(real, flags);
+            if (dh) zip_so_cache_put(zname, dh);
+            return dh;
+        }
+    }
+
     unsigned char *zbuf = NULL;
     size_t zlen = 0;
     if (rp_zip_read(e, &zbuf, &zlen) != 0) { errno = EIO; return NULL; }

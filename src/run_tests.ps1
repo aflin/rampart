@@ -4,6 +4,87 @@ $ErrorActionPreference = "Stop"
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 Set-Location $scriptDir
 
+# ---- the native build (no Cygwin or MSYS runtime in bin) ---------------------
+# The tests are run from test\: they write their temporary files beside
+# themselves, and the install gives the user who installed write access there.
+if (-not ((Test-Path "bin\cygwin1.dll") -or (Test-Path "bin\msys-2.0.dll"))) {
+    $rampart = Join-Path $scriptDir "bin\rampart.exe"
+    $testDir = Join-Path $scriptDir "test"
+    Set-Location $testDir
+    try {
+        [IO.File]::WriteAllText((Join-Path $testDir ".rp-write-test"), "")
+        Remove-Item (Join-Path $testDir ".rp-write-test")
+    } catch {
+        Write-Host "Cannot write in '$testDir', which the tests need to."
+        Write-Host "Run this as the user who installed rampart, or from an elevated prompt."
+        exit 1
+    }
+
+    # Some tests use bash, cat, sleep and the like, and rampart.utils.shell()
+    # runs $SHELL when it is set (cmd.exe otherwise).  Git for Windows has them;
+    # without it those tests skip themselves.
+    $gitBin = $null
+    $cands = @()
+    $git = Get-Command git.exe -ErrorAction SilentlyContinue
+    if ($git) { $cands += (Join-Path (Split-Path -Parent (Split-Path -Parent $git.Source)) "usr\bin") }
+    foreach ($base in @($env:ProgramW6432, $env:ProgramFiles, (Join-Path $env:LOCALAPPDATA "Programs"))) {
+        if ($base) { $cands += (Join-Path $base "Git\usr\bin") }
+    }
+    foreach ($c in $cands) {
+        if (Test-Path (Join-Path $c "bash.exe")) { $gitBin = $c; break }
+    }
+    if ($gitBin) {
+        # in front: Windows has a timeout.exe and a find.exe of its own
+        $env:PATH = "$gitBin;$env:PATH"
+        if (-not $env:SHELL) { $env:SHELL = (Join-Path $gitBin "bash.exe") }
+    } else {
+        Write-Host "Git for Windows was not found: the tests that need its bash, cat and sleep are skipped."
+    }
+
+    $failed = 0
+    $passed = 0
+    $failLines = 0
+    $summary = @()
+    $tests = @(Get-ChildItem -Path (Join-Path $testDir "*-test.js") | Sort-Object Name)
+    # rampart-url.js has its own tests; it is only in a full (build) install
+    $urlTest = Join-Path $scriptDir "modules\rampart-url.js"
+    if (Test-Path $urlTest) { $tests += Get-Item $urlTest }
+    $ErrorActionPreference = "Continue"    # a line on stderr is not an error of this script
+    foreach ($test in $tests) {
+        Write-Host ""
+        Write-Host $test.Name
+        $out = New-Object System.Collections.Generic.List[string]
+        & $rampart $test.FullName 2>&1 | ForEach-Object { $l = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }; $out.Add($l); Write-Host $l }
+        $code = $LASTEXITCODE
+        # a test can report failures and still exit 0
+        $bad = @($out | Where-Object { $_ -match '>>>>> FAILED <<<<<' })
+        if ($code -ne 0 -or $bad.Count -gt 0) {
+            $failed++
+            if ($bad.Count -gt 0) {
+                $failLines += $bad.Count
+                foreach ($b in $bad) { $summary += "  $($test.Name): " + ($b -replace '\s*-\s*>>>>> FAILED <<<<<.*$', '') }
+            } else {
+                $failLines++
+                $summary += "  $($test.Name): exit code $code"
+            }
+        } else {
+            $passed++
+        }
+    }
+    Remove-Item -Recurse -Force (Join-Path $testDir "tmp-test") -ErrorAction SilentlyContinue
+
+    Write-Host ""
+    if ($failed -gt 0) {
+        Write-Host "$passed passed, $failed failed ($failLines individual test failures)." -ForegroundColor Red
+        Write-Host ""
+        Write-Host "Failed tests:"
+        $summary | ForEach-Object { Write-Host $_ }
+        exit 1
+    }
+    Write-Host "All $passed tests passed." -ForegroundColor Green
+    exit 0
+}
+
 # Check for dev/shm directory (required by Cygwin runtime)
 $devShm = Join-Path (Split-Path -Parent $scriptDir) "dev\shm"
 if (-not (Test-Path $devShm)) {

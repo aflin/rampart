@@ -23,7 +23,7 @@ function cleanup() {
     }
     rmFile(accessLog);
     rmFile(errorLog);
-    shell("rm -rf " + moddir);
+    shell("rm -rf '" + moddir + "'");
 }
 
 
@@ -33,7 +33,7 @@ if (!stat(tmpdir))
     mkdir(tmpdir);
 
 if (stat(moddir))
-    shell("rm -rf " + moddir);
+    shell("rm -rf '" + moddir + "'");
 
 mkdir(moddir);
 

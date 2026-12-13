@@ -1,0 +1,68 @@
+This is the windows-x86_64 build, for 64-bit Windows 10 and newer.
+
+  EXPERIMENTAL: this is the first native Windows build of rampart.  It
+  passes the test suite, but it has seen very little use compared with
+  the Linux and macOS builds.  Expect rough edges, and please report
+  anything that misbehaves.
+
+What is different on Windows
+----------------------------
+  * There is no fork().  rampart.utils.fork() and daemon() throw; use
+    exec(), shell() or forkpipe() to run a separate program.
+  * Modules keep the .so extension (rampart-sql.so and so on), although
+    they are Windows DLLs.
+  * File work is slower than on Linux, above all with many small files.
+    Excluding the install and data folders from antivirus real-time
+    scanning helps.
+
+Optional packages
+-----------------
+  rampart --install --list      see what is available for this build
+  rampart --install all         install everything except the opt-in
+                                langtools variants below
+
+Local LLM / vector search / embeddings (rampart-langtools)
+----------------------------------------------------------
+`rampart --install all` installs the CPU build.  It works everywhere and
+needs nothing else.
+
+GPU builds of llamacpp, faiss and clip are available as separate
+packages -- pick the one matching the CUDA runtime already on the
+machine:
+
+  rampart --install rampart-langtools-cu12    CUDA 12
+  rampart --install rampart-langtools-cu13    CUDA 13
+
+Installing one replaces rampart-llamacpp.so, rampart-faiss.so and
+rampart-clip.so with copies of its own builds (Windows has no symbolic
+links for this).  Close any running rampart first: a module in use
+cannot be replaced.  To go back to the CPU build:
+
+  rampart --install rampart-langtools --force
+
+  IMPORTANT: no NVIDIA libraries are bundled.  The GPU packages need an
+  NVIDIA driver and the matching CUDA toolkit from NVIDIA installed on
+  the system.  The toolkit's installer sets CUDA_PATH_V12_x or
+  CUDA_PATH_V13_x, which is how rampart finds the runtime.
+
+rampart-onnx runs on the CPU in all three; there is no GPU runtime for
+it on Windows.
+
+rampart-graphicsmagick
+----------------------
+The image module needs GraphicsMagick installed on the system; it is not
+bundled.  Use the official 64-bit Q16 DLL build
+(GraphicsMagick-<version>-Q16-win64-dll.exe).  require('rampart-gm')
+prints the download address and the steps if the library is missing.
+
+Tests
+-----
+  rampart --install test        then run run_tests.bat in the install
+                                folder
+
+A few tests use bash, cat and sleep.  They run if Git for Windows is
+installed and are skipped otherwise.
+
+Uninstall
+---------
+  bin\rampart-uninstall.cmd     in the install folder

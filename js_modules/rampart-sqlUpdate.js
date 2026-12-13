@@ -275,7 +275,7 @@ function sweepStaleTemps(db) {
    again as a detached process, with WIN_CHILD_ARG after the database path.
    Windows cannot retitle a process either (setProcTitle does nothing), so
    the updater is recognized by that argument in its command line. */
-var NATIVE_WIN = /^Windows/.test(rampart.buildPlatform);
+var NATIVE_WIN = /^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
 var WIN_CHILD_ARG = '--updater-child';
 
 /* true if pid is alive AND is an index updater (guards against pid reuse) */

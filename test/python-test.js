@@ -3,7 +3,7 @@ var python = require('rampart-python');
 var Sql = require('rampart-sql');
 var crypto = require('rampart-crypto');
 
-var NATIVE_WIN = /^Windows/.test(rampart.buildPlatform || '');
+var NATIVE_WIN = /^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform || '');
 
 var tmpdir = process.scriptPath + '/tmp-test';
 if (!stat(tmpdir)) mkdir(tmpdir);
@@ -25,7 +25,7 @@ function py_cleanup() {
     try { rmFile(dbfile); } catch(e) {}
     try { rmFile(tmpdir + "/tmp.py"); } catch(e) {}
     if (NATIVE_WIN) rmtree(tmpdir + "/pytest-sql");   // no rm without a POSIX shell
-    else shell("rm -rf " + tmpdir + "/pytest-sql");
+    else shell("rm -rf '" + tmpdir + "/pytest-sql'");
     try { rmdir(tmpdir); } catch(e) {}
 }
 

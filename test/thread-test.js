@@ -2,7 +2,7 @@ rampart.globalize(rampart.utils);
 
 var thread = rampart.thread;
 var _hasShell = !!stat('/bin/bash');
-var isWindows = /MSYS_NT|^Windows/.test(rampart.buildPlatform);
+var isWindows = /MSYS_NT|^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
 
 var tmpdir = process.scriptPath + '/tmp-test';
 if (!stat(tmpdir)) mkdir(tmpdir);
@@ -31,8 +31,8 @@ function kill_server(pid) {
 function cleanup() {
     var dbpath = tmpdir+"/lmdb-test-db";
     if (_hasShell) {
-        shell("rm -rf " + dbpath);
-        shell("rm -rf " + tmpdir+"/testdb");
+        shell("rm -rf '" + dbpath + "'");
+        shell("rm -rf '" + tmpdir+"/testdb'");
     } else {
         try { rmFile(dbpath+"/data.mdb"); } catch(e) {}
         try { rmFile(dbpath+"/lock.mdb"); } catch(e) {}

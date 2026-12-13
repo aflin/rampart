@@ -11,7 +11,7 @@ var _hasShell = !!stat('/bin/bash');
 
 function rm_rf_dir(path) {
     if (_hasShell) {
-        shell("rm -rf " + path);
+        shell("rm -rf '" + path + "'");
         return;
     }
     if (!stat(path)) return;
@@ -361,6 +361,7 @@ testFeature("Sql.list - bare-array (deprecated) still works", function() {
  * udate — signed int64 microseconds since 1970-01-01 UTC
  * ------------------------------------------------------------------ */
 
+rm_rf_dir(tmpdir + "/udatedb");     /* left by an earlier run: the tables below are created, not replaced */
 var sqlu = Sql.connect(tmpdir+"/udatedb", true);
 var US   = 1786117587123456;          /* 2026-08-07 ...  .123456 */
 

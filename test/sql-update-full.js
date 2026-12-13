@@ -29,10 +29,10 @@ var child   = process.scriptPath + '/sql-update-child.js';
 var rp      = process.installPathExec;
 var DIM     = 64;
 
-var NATIVE_WIN = /^Windows/.test(rampart.buildPlatform);
+var NATIVE_WIN = /^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
 
 function rm_rf(p) {
-    if (!NATIVE_WIN) { try { shell("rm -rf " + p); } catch (e) {} return; }
+    if (!NATIVE_WIN) { try { shell("rm -rf '" + p + "'"); } catch (e) {} return; }
     /* shell() is cmd.exe here: remove the tree in JS */
     var st = stat(p);
     if (!st) return;
@@ -431,7 +431,7 @@ testFeature("B: first schedule launches exactly one detached daemon; pid file an
     testFeature.must(d[0].ppid !== process.getpid(), "detached from launcher");
     testFeature.must(waitFor(function () { return readPidFile(B) === d[0].pid; }, 5), "updater.pid holds daemon pid");
     testFeature.mustContain(logText(B), "updater started with pid " + d[0].pid, "log line");
-    var tmp = exec("sh", "-c", "ls " + B + "/updater.pid.tmp.* 2>/dev/null").stdout;
+    var tmp = exec("sh", "-c", "ls '" + B + "'/updater.pid.tmp.* 2>/dev/null").stdout;
     testFeature.mustEq(tmp, "", "no leftover updater.pid.tmp.* files");
 });
 
@@ -500,7 +500,7 @@ testFeature("B: 8 simultaneous first-connects race to exactly one daemon", funct
     var d = daemons(B);
     testFeature.mustEq(d.length, 1, "one daemon");
     testFeature.mustEq(readPidFile(B), d[0].pid, "pid file names the survivor");
-    var tmp = exec("sh", "-c", "ls " + B + "/updater.pid.tmp.* 2>/dev/null").stdout;
+    var tmp = exec("sh", "-c", "ls '" + B + "'/updater.pid.tmp.* 2>/dev/null").stdout;
     testFeature.mustEq(tmp, "", "no leftover tmp pid files");
 });
 

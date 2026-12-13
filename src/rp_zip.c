@@ -31,6 +31,7 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <limits.h>
+#include <dirent.h>
 
 struct rp_zip_s {
     unsigned char *zmap;
@@ -38,7 +39,19 @@ struct rp_zip_s {
     off_t          sfx_shift;
     rp_zip_entry  *entries;
     size_t         n_entries;
+    /* Directory-backed handle (rp_zip_open_dir): the "archive" is a
+       directory tree and every entry is a file in it, stored (method 0).
+       zmap is NULL.  dmap[i] is entries[i]'s file, mapped on first use and
+       kept until rp_zip_close, which is the lifetime rp_zip_h_raw_ptr
+       promises. */
+    char            *dir;
+    unsigned char  **dmap;
+    pthread_mutex_t  dlock;
 };
+
+/* The extracted directory of a bundle, when this process serves its payload
+   from one (native Windows: see rp_bundle_win.c).  Empty otherwise. */
+char rp_bundle_dir[PATH_MAX] = "";
 
 static inline uint16_t rd16(const unsigned char *p)
 {
@@ -251,9 +264,122 @@ rp_zip_t *rp_zip_open(const char *path)
     return z;
 }
 
+/* ---- directory-backed handle ---------------------------------------- */
+
+struct dirscan { rp_zip_entry *e; size_t n, cap; int err; };
+
+static int dirscan_add(struct dirscan *s, const char *name, int is_dir, const struct stat *st)
+{
+    size_t nl = strlen(name);
+    rp_zip_entry *e;
+    char *nm;
+
+    if (nl + (is_dir ? 1 : 0) > 0xFFFF) return 0;              /* a zip could not hold it either */
+    if (!is_dir && (uint64_t)st->st_size > 0xFFFFFFFEu) return 0;
+    if (s->n == s->cap)
+    {
+        size_t cap = s->cap ? s->cap * 2 : 256;
+        rp_zip_entry *ne = (rp_zip_entry *)realloc(s->e, cap * sizeof(*ne));
+        if (!ne) { s->err = 1; return -1; }
+        s->e = ne; s->cap = cap;
+    }
+    if (!(nm = (char *)malloc(nl + 2))) { s->err = 1; return -1; }
+    memcpy(nm, name, nl);
+    if (is_dir) nm[nl++] = '/';
+    nm[nl] = 0;
+    e = &s->e[s->n++];
+    memset(e, 0, sizeof(*e));
+    e->name = nm;
+    e->name_len = (uint16_t)nl;
+    e->method = 0;
+    e->comp_size = e->uncomp_size = is_dir ? 0 : (uint32_t)st->st_size;
+    e->mode = is_dir ? (S_IFDIR | 0755) : (S_IFREG | 0644);
+    e->mtime = st->st_mtime;
+    return 0;
+}
+
+/* rel is "" for the root, else "a/b" */
+static void dirscan_walk(struct dirscan *s, const char *root, const char *rel, int depth)
+{
+    char path[PATH_MAX], child[PATH_MAX];
+    DIR *d;
+    struct dirent *de;
+
+    if (depth > 64 || s->err) return;
+    if (snprintf(path, sizeof(path), "%s%s%s", root, *rel ? "/" : "", rel) >= (int)sizeof(path)) return;
+    if (!(d = opendir(path))) return;
+    while (!s->err && (de = readdir(d)))
+    {
+        struct stat st;
+        char full[PATH_MAX];
+
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        /* what the launcher put at the root beside the payload's own files */
+        if (!*rel && (!strcmp(de->d_name, RP_BUNDLE_STAMP) || !strcmp(de->d_name, RP_BUNDLE_EXE))) continue;
+        if (snprintf(child, sizeof(child), "%s%s%s", rel, *rel ? "/" : "", de->d_name) >= (int)sizeof(child)) continue;
+        if (snprintf(full, sizeof(full), "%s/%s", root, child) >= (int)sizeof(full)) continue;
+        if (stat(full, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode))
+        {
+            if (dirscan_add(s, child, 1, &st) != 0) break;
+            dirscan_walk(s, root, child, depth + 1);
+        }
+        else if (S_ISREG(st.st_mode))
+        {
+            if (dirscan_add(s, child, 0, &st) != 0) break;
+        }
+    }
+    closedir(d);
+}
+
+/* Present a directory tree through the handle API: one stored entry per
+   file, one "name/" marker per directory.  The tree is read once, here;
+   files are opened when their bytes are first asked for.  NULL on error. */
+rp_zip_t *rp_zip_open_dir(const char *dir)
+{
+    struct dirscan s = { NULL, 0, 0, 0 };
+    struct stat st;
+    rp_zip_t *z;
+    size_t i;
+
+    if (!dir || stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) return NULL;
+    dirscan_walk(&s, dir, "", 0);
+    z = s.err ? NULL : (rp_zip_t *)calloc(1, sizeof(*z));
+    if (z)
+    {
+        z->dir = strdup(dir);
+        z->dmap = (unsigned char **)calloc(s.n ? s.n : 1, sizeof(*z->dmap));
+    }
+    if (!z || !z->dir || !z->dmap)
+    {
+        for (i = 0; i < s.n; i++) free((char *)s.e[i].name);
+        free(s.e);
+        if (z) { free(z->dir); free(z->dmap); free(z); }
+        return NULL;
+    }
+    pthread_mutex_init(&z->dlock, NULL);
+    z->entries = s.e;
+    z->n_entries = s.n;
+    z->sfx_shift = 0;
+    qsort(z->entries, z->n_entries, sizeof(rp_zip_entry), cmp_entry);
+    return z;
+}
+
 void rp_zip_close(rp_zip_t *z)
 {
     if (!z) return;
+    if (z->dir)
+    {
+        size_t i;
+        for (i = 0; i < z->n_entries; i++)
+        {
+            if (z->dmap && z->dmap[i]) munmap(z->dmap[i], (size_t)z->entries[i].uncomp_size);
+            free((char *)z->entries[i].name);
+        }
+        free(z->dmap);
+        free(z->dir);
+        pthread_mutex_destroy(&z->dlock);
+    }
     if (z->entries) free(z->entries);
     if (z->zmap) munmap(z->zmap, z->zmap_len);
     free(z);
@@ -283,6 +409,48 @@ const rp_zip_entry *rp_zip_h_at(rp_zip_t *z, size_t i)
 static const unsigned char *
 rp_zip_data_ptr_h(rp_zip_t *z, const rp_zip_entry *e)
 {
+    if (z->dir)
+    {
+        static const unsigned char empty[1] = {0};
+        size_t idx = (size_t)(e - z->entries);
+        unsigned char *m;
+
+        if (idx >= z->n_entries) return NULL;
+        if (e->uncomp_size == 0) return empty;
+        pthread_mutex_lock(&z->dlock);
+        m = z->dmap[idx];
+        if (!m)
+        {
+            size_t dl = strlen(z->dir);
+            char *path = (char *)malloc(dl + 1 + e->name_len + 1);
+            if (path)
+            {
+                int fd;
+                memcpy(path, z->dir, dl);
+                path[dl] = '/';
+                memcpy(path + dl + 1, e->name, e->name_len);
+                path[dl + 1 + e->name_len] = 0;
+                fd = open(path, O_RDONLY);
+                free(path);
+                if (fd >= 0)
+                {
+                    struct stat st;
+                    /* a file that changed size since the scan is not the
+                       entry any more */
+                    if (fstat(fd, &st) == 0 && (uint64_t)st.st_size == (uint64_t)e->uncomp_size)
+                    {
+                        m = mmap(NULL, (size_t)e->uncomp_size, PROT_READ, MAP_PRIVATE, fd, 0);
+                        if (m == MAP_FAILED) m = NULL;
+                    }
+                    close(fd);
+                    z->dmap[idx] = m;
+                }
+            }
+        }
+        pthread_mutex_unlock(&z->dlock);
+        return m;
+    }
+
     off_t lfh_abs = z->sfx_shift + (off_t)e->lfh_offset;
     if (lfh_abs < 0 || lfh_abs + 30 > (off_t)z->zmap_len) return NULL;
 
@@ -485,7 +653,7 @@ int rp_zip_init(void)
 {
     if (g_payload) return 0;
     if (!rp_has_zip_payload) return -1;
-    g_payload = rp_zip_open(rampart_exec);
+    g_payload = rp_bundle_dir[0] ? rp_zip_open_dir(rp_bundle_dir) : rp_zip_open(rampart_exec);
     return g_payload ? 0 : -1;
 }
 
@@ -509,7 +677,23 @@ size_t rp_zip_count(void)
    want to slice off the original rampart binary. */
 off_t rp_zip_payload_offset(void)
 {
+    if (g_payload && g_payload->dir)
+    {
+        /* the payload is a directory: the bare binary is all of rampart_exec */
+        struct stat st;
+        return stat(rampart_exec, &st) == 0 ? (off_t)st.st_size : (off_t)-1;
+    }
     return g_payload ? g_payload->sfx_shift : (off_t)-1;
+}
+
+/* The file on disk behind a payload entry, when the payload is a directory.
+   Returns 0 and fills out, or -1 when the payload is an archive (the entry
+   has no file of its own) or the path does not fit. */
+int rp_zip_disk_path(const char *name, char *out, size_t outsz)
+{
+    if (!rp_bundle_dir[0] || !name) return -1;
+    if (snprintf(out, outsz, "%s/%s", rp_bundle_dir, name) >= (int)outsz) return -1;
+    return 0;
 }
 
 const rp_zip_entry *rp_zip_at(size_t i)

@@ -71,15 +71,29 @@ var tmpd = process.scriptPath + "/tmp-serverabort";
 if (!stat(tmpd)) mkdir(tmpd);
 var reqfile = tmpd + "/req.bin";
 
+/* bash by name, not through shell(): on native Windows shell() is cmd.exe
+   unless SHELL is set, and bash is there only with Git for Windows on PATH
+   (the tests that need it are skipped without).  There its own tools go in
+   front, as Windows has a timeout.exe of its own. */
+var tools = testFeature.unixTools();
+var bash = tools === null ? null : (tools ? tools + "/bash.exe" : "bash");
+function runbash(script) {
+    return exec(bash, "-c", (tools ? "PATH=/usr/bin:$PATH; " : "") + script);
+}
+function rawTest(name, fn) {
+    if (bash) testFeature(name, fn);
+    else testFeature.skip(name, "no bash for /dev/tcp");
+}
+
 function rawsend(bytes, waitMs) {
     fprintf(reqfile, "%s", bytes);
-    shell(sprintf(
-        "bash -c 'exec 3<>/dev/tcp/127.0.0.1/%d; cat %s >&3; sleep %.3f; exec 3<&-' 2>/dev/null",
+    runbash(sprintf(
+        "exec 3<>/dev/tcp/127.0.0.1/%d; cat \"%s\" >&3; sleep %.3f; exec 3<&-",
         sport, reqfile, waitMs / 1000));
 }
 
 function survives(name, fn) {
-    testFeature(name, function() {
+    rawTest(name, function() {
         fn();
         sleep(0.3);
         var ok = alive();
@@ -130,11 +144,11 @@ survives("many aborted proxied requests", function() {
 var outfile = tmpd + "/reply.bin";
 function rawexchange(bytes) {
     fprintf(reqfile, "%s", bytes);
-    shell(sprintf(
-        "bash -c 'exec 3<>/dev/tcp/127.0.0.1/%d; cat %s >&3; timeout 10 cat <&3 > %s; exec 3<&-' 2>/dev/null",
+    runbash(sprintf(
+        "exec 3<>/dev/tcp/127.0.0.1/%d; cat \"%s\" >&3; timeout 10 cat <&3 > \"%s\"; exec 3<&-",
         sport, reqfile, outfile));
     var s = stat(outfile) ? readFile(outfile, true) : "";
-    rmFile(outfile);
+    if (stat(outfile)) rmFile(outfile);
     return s;
 }
 function count(s, re) { var m = s.match(re); return m ? m.length : 0; }
@@ -144,20 +158,20 @@ function count(s, re) { var m = s.match(re); return m ? m.length : 0; }
    unread: two were answered only some of the time, three never. */
 var GETOK = "GET /ok HTTP/1.1\r\nHost: x\r\nX-Other: y\r\n\r\n";
 var LAST  = "GET /ok HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
-testFeature("two requests in one packet are both answered", function() {
+rawTest("two requests in one packet are both answered", function() {
     for (var i = 0; i < 5; i++) {
         var n = count(rawexchange(GETOK + LAST), /HTTP\/1\.1 200/g);
         if (n !== 2) { printf("    round %d: %d replies\n", i, n); return false; }
     }
     return true;
 });
-testFeature("ten requests in one packet are all answered", function() {
+rawTest("ten requests in one packet are all answered", function() {
     var req = ""; for (var i = 0; i < 9; i++) req += GETOK;
     var n = count(rawexchange(req + LAST), /HTTP\/1\.1 200/g);
     if (n !== 10) printf("    %d replies\n", n);
     return n === 10;
 });
-testFeature("a request with a body, then two more", function() {
+rawTest("a request with a body, then two more", function() {
     var post = "POST /ok HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello";
     var n = count(rawexchange(post + GETOK + LAST), /HTTP\/1\.1 200/g);
     if (n !== 3) printf("    %d replies\n", n);
@@ -165,13 +179,13 @@ testFeature("a request with a body, then two more", function() {
 });
 
 /* A request the parser cannot take is answered 400, not dropped unanswered */
-testFeature("a header line over the 8 KB limit gets 400", function() {
+rawTest("a header line over the 8 KB limit gets 400", function() {
     var big = ""; for (var i = 0; i < 1000; i++) big += "aaaaaaaaaa";
     var r = rawexchange("GET /ok HTTP/1.1\r\nHost: x\r\nX-Big: " + big + "\r\n\r\n");
     if (!/^HTTP\/1\.[01] 400/.test(r)) printf("    got: %J\n", r.substring(0, 60));
     return /^HTTP\/1\.[01] 400/.test(r);
 });
-testFeature("a malformed header gets 400", function() {
+rawTest("a malformed header gets 400", function() {
     var r = rawexchange("GET /ok HTTP/1.1\r\nNot A Header\r\n\r\n");
     return /^HTTP\/1\.[01] 400/.test(r);
 });

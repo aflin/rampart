@@ -242,5 +242,5 @@ testFeature("unmatched key prefix 404s", function() {
     return fget(fbase + "/staticjunk").status === 404; });
 
 kill_server(fpid);
-shell("rm -rf " + www);
+shell("rm -rf '" + www + "'");
 cleanup();

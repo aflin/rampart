@@ -4638,7 +4638,25 @@ int main(int argc, char *argv[])
 #endif
 
     /* Detect SFX-style appended zip payload before any other startup work. */
+#ifdef _WIN32
+    /* On Windows a bundle is a launcher: it writes its payload to a
+       directory and runs the rampart.exe it puts there (rp_bundle_win.c).
+       That rampart.exe is this branch's first case; the launcher is the
+       second and does not come back. */
+    {
+        extern void rp_bundle_detect_dir(void);
+        extern void rp_bundle_launch(void);
+        rp_bundle_detect_dir();
+        if (!rp_has_zip_payload)
+        {
+            rp_check_zip_payload();
+            if (rp_has_zip_payload)
+                rp_bundle_launch();
+        }
+    }
+#else
     rp_check_zip_payload();
+#endif
 
     strcpy(rampart_dir, rampart_exec);
     ptr=strrchr(rampart_dir, '/');

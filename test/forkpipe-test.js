@@ -8,7 +8,13 @@ var linux = !!stat("/proc/self/fd");
 /* native Windows: no catchable SIGTERM (kill() ends a program at once, so
    close() never needs to escalate), no /etc/passwd, and the shell is
    Git for Windows' sh, which sets HOME itself when it is missing */
-var nativeWin = /^Windows/.test(rampart.buildPlatform);
+var nativeWin = /^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
+
+/* every test here runs sh, cat or sleep */
+if (testFeature.unixTools() === null) {
+    testFeature.skip("all tests", "no sh, cat and sleep on PATH");
+    process.exit(0);
+}
 
 function sh(script, opts) {
     return rampart.utils.forkpipe("/bin/sh", opts || {}, "-c", script);
@@ -103,7 +109,9 @@ testFeature("arguments, args option, env, appendEnv and cd", function () {
     if (nativeWin) must(/^\/[a-z]?$/i.test(p.readLine(5000)), "cd");
     else mustEq(p.readLine(5000), "/", "cd");
     p = sh("echo \"$FP_A:$HOME\"", { env: { FP_A: "2" }, appendEnv: true });
-    if (nativeWin)  /* Git for Windows' sh shows C:\x as /c/x */
+    if (nativeWin && process.env.HOME === undefined)  /* as above: sh sets it itself */
+        must(/^2:/.test(p.readLine(5000)), "appended");
+    else if (nativeWin)  /* Git for Windows' sh shows C:\x as /c/x */
         mustEq(p.readLine(5000), "2:" + String(process.env.HOME).replace(/\\/g, "/")
                .replace(/^([a-z]):/i, function (m, d) { return "/" + d.toLowerCase(); }), "appended");
     else

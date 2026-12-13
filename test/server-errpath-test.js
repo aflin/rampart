@@ -23,7 +23,7 @@ function kill_server(p) {
     kill(p, 15); sleep(0.5);
     if (kill(p, 0)) { kill(p, 9); sleep(0.2); }
 }
-function cleanup() { kill_server(pid); shell("rm -rf " + dir); }
+function cleanup() { kill_server(pid); shell("rm -rf '" + dir + "'"); }
 
 /* notFound handler that throws on every request */
 function nf(req) { throw new Error("notFound handler failed on purpose"); }
@@ -67,7 +67,7 @@ var bash = find_bash();
    the timeout signal reaches the process reading the socket. */
 function oneReply(name, path) {
     if (!bash) {
-        testFeature(name, "skipping (no bash for /dev/tcp)");
+        testFeature.skip(name, "no bash for /dev/tcp");
         return;
     }
     testFeature(name, function() {

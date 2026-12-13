@@ -454,7 +454,7 @@ testModule("path", function() {
        everywhere else, as in node.  The posix checks below run on the
        posix object on every platform. */
     var dflt = require('path');
-    var onWin = /^Windows/.test(rampart.buildPlatform);
+    var onWin = /^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
     must(dflt === (onWin ? dflt.win32 : dflt.posix), "default is this platform's flavour");
     mustEq(dflt.sep, onWin ? '\\' : '/', "default sep");
     must(dflt.isAbsolute(process.cwd()), "cwd is absolute in the default flavour");

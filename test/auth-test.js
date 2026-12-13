@@ -20,7 +20,7 @@ var base = 'http://127.0.0.1:' + port;
    first server) and the tests before it included.  So there the second
    server is started by a separate run of this script that only does that
    (and whose relaunch does the same). */
-var NATIVE_WIN = /^Windows/.test(rampart.buildPlatform);
+var NATIVE_WIN = /^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
 if (NATIVE_WIN && process.argv[2] === "--windows-daemon2") {
     printf("%d\n", server.start(server2Options()));
     process.exit(0);
@@ -44,7 +44,7 @@ var pid2 = 0;
 function cleanup() {
     kill_server(pid);
     kill_server(pid2);
-    shell("rm -rf " + tmpdir);
+    shell("rm -rf '" + tmpdir + "'");
 }
 
 /* auth-test bails on first failure — a hard server start failure
@@ -55,7 +55,7 @@ var testFeature = new (require('./test-feature.js'))({
 });
 
 /* create directory structure */
-shell("rm -rf " + tmpdir);
+shell("rm -rf '" + tmpdir + "'");
 mkdir(tmpdir);
 mkdir(dbpath);
 mkdir(htmldir);

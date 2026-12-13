@@ -237,7 +237,11 @@ IF(EXISTS /dev/random)
 	SET(HAVE_DEV_RANDOM ON)
 ENDIF(EXISTS /dev/random)
 
+# (TX_CONFIG_SKIP_HEADER: set by cmake/windows/build.cmake for its first
+# inclusion of this file -- see there)
+if(NOT TX_CONFIG_SKIP_HEADER)
 configure_file(${CMAKE_CURRENT_LIST_DIR}/txcoreconfig.h.in ${TEXIS_BINARY_DIR}/txcoreconfig.h)
+endif()
 
 include_directories(${TEXIS_BINARY_DIR})
 

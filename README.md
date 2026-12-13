@@ -29,6 +29,28 @@ and installs it. Without `sudo` it installs to `~/.rampart`; for a system-wide i
 `/usr/local/rampart`, pipe to `sudo sh` instead (files stay owned by the invoking user, so
 later maintenance does not need root).
 
+On Windows (experimental), run this in PowerShell instead:
+
+```powershell
+irm https://rampart.dev/install.ps1 | iex
+```
+
+It asks where to install: `C:\Program Files\rampart` when PowerShell was opened with
+"Run as administrator", your own `%LOCALAPPDATA%\Programs\rampart` otherwise, or a
+folder you name. It adds the install's `bin` folder to your PATH (for a folder you name
+it asks first); open a new console window afterwards.
+
+A
+rep(<<'A', <<'B', "list");
+- FreeBSD 14 (experimental)
+A
+- FreeBSD 14 (experimental)
+- Windows 10 and up, x86_64 (experimental)
+
+The Windows build is native (no Cygwin or WSL needed) and passes the test suite, but it
+is new and has seen little use so far. A few things differ there: there is no `fork()`
+or `daemon()` (use `exec()`, `shell()` or `forkpipe()`), and the release notes shown at
+the end of the install list the rest. Please report anything that misbehaves.
 Pre-built binaries are available for:
 
 - Linux x86_64 (glibc 2.17+)
@@ -57,6 +79,9 @@ Where a module has hardware-specific builds, each is its own name:
 `rampart-langtools-arm8a` for a faster ARMv8-A build on a Pi 3 or newer.
 Installing one re-points `rampart-llamacpp.so`, `rampart-faiss.so` and
 `rampart-clip.so` at its builds; switch back by installing a different variant.
+(On Windows the CUDA variants are `-cu12` and `-cu13`, and the three files are replaced
+by copies, not links; `rampart --install rampart-langtools --force` goes back to the
+CPU build.)
 
 ## Hello, world
 
@@ -268,8 +293,9 @@ rather than duplicated.
 > Langtools is available on every platform Rampart ships for. Two of its modules
 > are not: `rampart-onnx` and `rampart-ocr` need glibc 2.28+, so they are absent
 > from the glibc 2.17 builds and from 32-bit ARM. GPU acceleration is CUDA on
-> Linux and Metal on Apple Silicon; the Intel Mac, FreeBSD and 32-bit ARM builds
-> are CPU-only.
+> Linux and Windows, and Metal on Apple Silicon; the Intel Mac, FreeBSD and 32-bit
+> ARM builds are CPU-only. On Windows `rampart-onnx` and `rampart-ocr` run on the
+> CPU.
 
 `rampart-llamacpp` carries its own build of llama.cpp. Embedding and reranking model
 formats change slowly, so that build stays current for what it and `rampart-sql` are

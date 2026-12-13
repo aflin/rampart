@@ -13,7 +13,7 @@ var Lmdb = require("rampart-lmdb");
    different workdir, and the tests before it run twice.  So there the
    daemons are started by a separate run of this script that only starts
    one (and its relaunch, the same): `--windows-daemon which workdir port'. */
-var NATIVE_WIN = /^Windows/.test(rampart.buildPlatform);
+var NATIVE_WIN = /^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
 if (NATIVE_WIN && process.argv[2] === "--windows-daemon") {
     var workdir = process.argv[4], port = parseInt(process.argv[5]);
     var HITS = workdir + "/token-hits";

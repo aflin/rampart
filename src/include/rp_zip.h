@@ -48,6 +48,24 @@ typedef struct rp_zip_s rp_zip_t;
    zip64, encrypted, etc.). */
 rp_zip_t *rp_zip_open(const char *path);
 
+/* Present a directory tree through the same handle API: one stored entry
+   per file (named by its path relative to dir, '/' separated) and one
+   "name/" marker per directory.  Used where a bundle's payload has been
+   extracted to a directory (native Windows). */
+rp_zip_t *rp_zip_open_dir(const char *dir);
+
+/* Names the bundle launcher adds at the root of an extracted payload; they
+   are not part of the payload and are left out of the entry list. */
+#define RP_BUNDLE_STAMP ".rampart-bundle"
+#define RP_BUNDLE_EXE   "rampart.exe"
+
+/* The extracted directory this process serves its payload from, or "". */
+extern char rp_bundle_dir[];
+
+/* The file on disk behind a payload entry, when the payload is a directory:
+   returns 0 and fills out.  -1 when the payload is an archive. */
+int rp_zip_disk_path(const char *name, char *out, size_t outsz);
+
 /* Release a handle.  Unmaps the file and frees the index. */
 void rp_zip_close(rp_zip_t *z);
 

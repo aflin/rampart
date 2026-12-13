@@ -64,6 +64,38 @@ function run(cmd, args) {
 
 function basename(p) { var i = p.lastIndexOf("/"); return i < 0 ? p : p.substring(i+1); }
 
+/* Native Windows has no rm, cp or mv to run, tar is the bsdtar that comes
+   with Windows, and temporary files go under %TEMP%.  (The description
+   that follows the platform name in rampart.buildPlatform starts with
+   "Windows".) */
+var WIN = /^Windows/.test(("" + rampart.buildPlatform).replace(/^[^;]*;\s*/, ""));
+var TAR = WIN ? String(process.env.SystemRoot || "C:/Windows").replace(/\\/g, "/") + "/System32/tar.exe"
+              : "tar";
+var TMPBASE = WIN ? String(process.env.TEMP || process.env.TMP || "C:/Windows/Temp").replace(/\\/g, "/")
+                  : "/tmp";
+function rmrf(p) {
+    if (!WIN) return run("rm", ["-rf", p]);
+    try { rampart.utils.rm(p, {recursive: true, force: true}); } catch (e) {}
+}
+function cpFile(src, dst) {
+    if (!WIN) return run("cp", ["-p", src, dst]);
+    try { rampart.utils.copyFile(src, dst, true); }
+    catch (e) { fail("could not write " + dst + ": " + e.message +
+                     "\n(a module in use by a running rampart cannot be replaced)"); }
+}
+/* An entry's `win` fields replace its own on Windows; `add` appends to
+   files (see packages.js). */
+function forPlatform(entry) {
+    if (!WIN || !entry || !entry.win) return entry;
+    var out = {}, k;
+    for (k in entry) if (k !== "win") out[k] = entry[k];
+    for (k in entry.win) {
+        if (k === "add") out.files = (out.files || []).concat(entry.win.add);
+        else out[k] = entry.win[k];
+    }
+    return out;
+}
+
 /* ---------- arg parse ---------- */
 
 var argv = process.argv;
@@ -99,14 +131,18 @@ if (!LIST && !TARGETS.length)
    default if installPath isn't usable (e.g. running from a checkout
    build/src/ with no /bin in the path). */
 if (PREFIX == null) {
-    if (process.installPath && stat(process.installPath + "/bin/rampart")) {
+    if (process.installPath && stat(process.installPath + "/bin/rampart" + (WIN ? ".exe" : ""))) {
         PREFIX = process.installPath;
+    } else if (WIN) {
+        fail("this rampart.exe is not in the bin folder of an install; say where with --prefix");
     } else {
         var uid = parseInt(_trim((exec("id","-u") || {stdout:"-1"}).stdout), 10);
         PREFIX = (uid === 0) ? "/usr/local/rampart"
                              : (process.env.HOME + "/.rampart");
     }
 }
+
+if (WIN) PREFIX = PREFIX.replace(/\\/g, "/").replace(/\/+$/, "");
 
 /* ---------- official-build gate ---------- */
 
@@ -117,7 +153,7 @@ platStr = _trim(platStr);
    platform names like "FreeBSD-14" or "raspberry_pi_os-bullseye-..."
    share the leading word but have a dash or letter next, so they
    pass the gate. */
-if (platStr === "" || /^(Linux|Darwin|FreeBSD)(\s|$)/.test(platStr)) {
+if (platStr === "" || /^(Linux|Darwin|FreeBSD|Windows)(\s|$)/.test(platStr)) {
     fail("rampart was not built for distribution (rampart.buildPlatform" +
          " is '" + rampart.buildPlatform + "').  rampart --install only" +
          " works on official builds whose platform string is hand-coded.");
@@ -138,6 +174,7 @@ if (FROM == null) {
 /* ---------- load manifest ---------- */
 
 var manifest = require(process.scriptPath + "/packages.js");
+Object.keys(manifest).forEach(function (k) { manifest[k] = forPlatform(manifest[k]); });
 
 /* An entry may carry `platforms: /regex/` -- a test against PLAT naming
    the ONLY platforms it is built for (the cuNN variants are x86_64-only,
@@ -236,7 +273,9 @@ function langtoolsPreExtract(name, newEntries) {
                       "rampart-clip.so"];
 
     /* clear or back up the unsuffixed names in the live tree */
-    unsuffixed.forEach(function (fn) {
+    /* (Windows: the unsuffixed names are plain files that the package, or
+       the copy made after it is unpacked, replaces) */
+    if (!WIN) unsuffixed.forEach(function (fn) {
         var p = PREFIX + "/modules/" + fn;
         var st;
         try { st = ut.lstat(p); } catch (e) { st = null; }
@@ -331,21 +370,66 @@ function fetchTo(src, dst, soft) {
             if (soft) return false;
             fail("artifact not found at " + src);
         }
-        run("cp", ["-p", src, dst]);
+        cpFile(src, dst);
         return true;
     }
+    /* Stream to disk: a package can be hundreds of MB (the CUDA builds),
+       too much to hold in memory, and too long to wait for in silence.
+       With a callback, fetch() still returns only when the transfer is
+       over.  Progress is plain text, one mark per 10%, so that it reads
+       the same on a terminal and in a log. */
     var curl = require("rampart-curl");
-    var r;
-    try { r = curl.fetch(src); }
-    catch (e) {
-        if (soft) return false;
-        fail("download failed: " + src + " (" + e.message + ")");
+    var PROGRESS_MIN = 8 * 1024 * 1024;
+    var r = null, fh = null, werr = null, shown = -1;
+    try {
+        curl.fetch(src, {
+            location: true,
+            returnText: false,
+            skipFinalRes: true,
+            chunkCallback: function (res) {
+                if (res.status !== 200) return;
+                try {
+                    if (!fh) fh = fopen(dst, "w+");
+                    fwrite(fh, res.body);
+                } catch (e) {
+                    werr = e.message || String(e);
+                    return curl.cancel;
+                }
+            },
+            progressCallback: function (res) {
+                var tot = res.expectedTotal;
+                if (res.status !== 200 || !(tot >= PROGRESS_MIN)) return;
+                if (shown < 0) {
+                    printf("    %.1f MB:", tot / 1048576);
+                    shown = 0;
+                }
+                var step = Math.floor(10 * res.progress / tot);
+                while (shown < step && shown < 10) {
+                    shown++;
+                    printf(" %d%%", shown * 10);
+                }
+                fflush(stdout);
+            },
+            callback: function (res) { r = res; }
+        });
+    } catch (e) {
+        r = { status: 0, errMsg: e.message };
     }
-    if (!r || r.status !== 200) {
-        if (soft) return false;
-        fail("download failed: " + src + " (status " + (r && r.status) + ")");
+    if (shown >= 0) printf("\n");
+    var ok = !werr && r && r.status === 200;
+    if (ok && !fh) {
+        /* an empty file: no chunk ever arrived */
+        try { fh = fopen(dst, "w+"); } catch (e) { werr = e.message || String(e); ok = false; }
     }
-    fwrite(dst, r.body);
+    if (fh) fclose(fh);
+    if (!ok) {
+        if (fh) rmrf(dst);
+        if (werr) fail("cannot write " + dst + " (" + werr + ")");
+        if (soft) return false;
+        var why = (r && r.status) ? "status " + r.status
+                                  : ((r && r.errMsg) || "no response");
+        fail("download failed: " + src + " (" + why + ")");
+    }
     return true;
 }
 
@@ -376,8 +460,8 @@ function installOne(name, optional) {
     var shaSrc = src + ".sha1";
 
     /* Stage downloads in a process-local tmp dir; clean up before return. */
-    var tmpdir = "/tmp/rampart-install-" + process.getpid() + "-" + name;
-    run("rm", ["-rf", tmpdir]);
+    var tmpdir = TMPBASE + "/rampart-install-" + process.getpid() + "-" + name;
+    rmrf(tmpdir);
     mkdir(tmpdir, true);
 
     /* Fetch the (cheap) sha1 first.  If it matches what installed.json
@@ -403,7 +487,7 @@ function installOne(name, optional) {
             if (prev && prev.sha1 === remoteSha) {
                 info("  already at sha1 " + remoteSha.substring(0,12) +
                      "... (use --force to reinstall)");
-                try { run("rm", ["-rf", tmpdir]); } catch (e) {}
+                rmrf(tmpdir);
                 return null;
             }
         }
@@ -417,7 +501,7 @@ function installOne(name, optional) {
            wired up here yet, say).  Naming it explicitly still fails
            loudly -- silence is only for the sweep. */
         warn(name + " is not published for " + PLAT + ", skipping");
-        try { run("rm", ["-rf", tmpdir]); } catch (e) {}
+        rmrf(tmpdir);
         return null;
     }
     if (!haveSha) warn("no sha1 file for " + aname);
@@ -449,18 +533,35 @@ function installOne(name, optional) {
         var ext = (entry.kind === "so") ? ".so" : ".js";
         var basenameOut = name + ext;
         var dst = PREFIX + "/modules/" + basenameOut;
-        run("cp", ["-p", localArtifact, dst]);
+        cpFile(localArtifact, dst);
         installedFiles.push(dst);
         info("  installed: " + dst);
     } else {
         /* tar.gz -> extract under PREFIX, list extracted entries */
-        var listOut = run("tar", ["-tzf", localArtifact]).stdout;
+        var listOut = run(TAR, ["-tzf", localArtifact]).stdout;
         var entries = listOut.split("\n").filter(function (s) { return s.length; });
         /* clear stale langtools symlinks / preserve hand-installed
            files, and hand ownership of shared files to this install
            (no-op for non-langtools packages) */
         langtoolsPreExtract(name, entries);
-        run("tar", ["-xzf", localArtifact, "-C", PREFIX]);
+        run(TAR, ["-xzf", localArtifact, "-C", PREFIX]);
+        /* Windows: what is a symbolic link elsewhere is a copy here, made
+           from the first of its targets that is installed */
+        var winCopies = [];
+        if (WIN && entry.symlinks) {
+            Object.keys(entry.symlinks).forEach(function (lpath) {
+                var cands = entry.symlinks[lpath];
+                if (typeof cands === "string") cands = [cands];
+                var dir = lpath.replace(/[^\/]*$/, "");
+                for (var ci = 0; ci < cands.length; ci++) {
+                    if (!fileExists(PREFIX + "/" + dir + cands[ci])) continue;
+                    cpFile(PREFIX + "/" + dir + cands[ci], PREFIX + "/" + lpath);
+                    info("  " + lpath + " is now a copy of " + cands[ci]);
+                    if (entries.indexOf(lpath) < 0) winCopies.push(PREFIX + "/" + lpath);
+                    break;
+                }
+            });
+        }
         if (name === "rampart-python") {
             /* Special case: the embedded Python 3.11 tree under
                modules/python/ has thousands of files (stdlib,
@@ -525,6 +626,7 @@ function installOne(name, optional) {
             }
             info("  extracted " + installedFiles.length + " files into " + PREFIX);
         }
+        installedFiles = installedFiles.concat(winCopies);
     }
 
     /* update installed.json */
@@ -539,7 +641,8 @@ function installOne(name, optional) {
             rampart_version: rampart.version,
             installed_at:    new Date().toISOString(),
             prefix:          PREFIX,
-            profile:         (PREFIX.indexOf("/usr/local") === 0) ? "system" : "user",
+            profile:         (PREFIX.indexOf("/usr/local") === 0 ||
+                              (WIN && /\/Program Files\//i.test(PREFIX))) ? "system" : "user",
             packages:        {},
             rc_files:        [],
             symlinks:        []
@@ -564,7 +667,7 @@ function installOne(name, optional) {
     info("  manifest updated: " + manifestPath);
 
     /* clean staged downloads */
-    try { run("rm", ["-rf", tmpdir]); } catch (e) {}
+    rmrf(tmpdir);
 
     return installedFiles;
 }
@@ -662,9 +765,12 @@ if (LIST) {
    NB: the literal is split so mkrp's `sed s|@@FROM_URL@@|...|g` cannot
    rewrite this comparison too. */
 if (FROM === "@@" + "FROM_URL" + "@@") {
-    fail("rampart was installed from a tarball.  To use the --install " +
-         "feature, please re-install via " +
-         "'curl -fsSL https://get.rampart.dev/ | sh'");
+    fail(WIN ? "rampart was not installed by its installer.  To use the --install " +
+               "feature, say where the packages are with --from <folder or URL>, " +
+               "or re-install with rampart-install-<version>-" + PLAT + ".exe"
+             : "rampart was installed from a tarball.  To use the --install " +
+               "feature, please re-install via " +
+               "'curl -fsSL https://get.rampart.dev/ | sh'");
 }
 
 /* "all" expands to every installable package (skips in_bundle entries

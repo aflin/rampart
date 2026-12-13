@@ -21,7 +21,7 @@ if (!stat(tmpdir)) mkdir(tmpdir);
 function cleanup() {
     var dbpath = tmpdir+"/lmdb-test-db";
     if (_hasShell) {
-        shell("rm -rf " + dbpath);
+        shell("rm -rf '" + dbpath + "'");
     } else {
         /* remove lmdb files manually when no shell available */
         try { rmFile(dbpath+"/data.mdb"); } catch(e) {}

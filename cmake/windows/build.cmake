@@ -7,6 +7,8 @@
 #
 #   cmake -S . -B build-win -G Ninja
 #   cmake --build build-win
+#   cmake --install build-win      (elevated: %ProgramFiles%\rampart, and its
+#                                   bin on PATH -- see install.cmake)
 #
 # POSIX calls go through the compatibility layer in src/compat/win (see
 # src/compat/win/include/rp_compat.h), which is force-included into every
@@ -24,9 +26,25 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
 endif()
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
-    set(CMAKE_INSTALL_PREFIX "C:/Program Files/rampart" CACHE PATH "" FORCE)
+    # %ProgramFiles%\\rampart (ProgramW6432: the 64-bit one, whatever runs cmake)
+    set(_rp_pf "$ENV{ProgramW6432}")
+    if(NOT _rp_pf)
+        set(_rp_pf "$ENV{ProgramFiles}")
+    endif()
+    if(NOT _rp_pf)
+        set(_rp_pf "C:/Program Files")
+    endif()
+    file(TO_CMAKE_PATH "${_rp_pf}" _rp_pf)
+    set(CMAKE_INSTALL_PREFIX "${_rp_pf}/rampart" CACHE PATH "" FORCE)
 endif()
 message("install = ${CMAKE_INSTALL_PREFIX}")
+
+# Link the toolchain's runtime (libc++, libunwind, winpthreads) into every
+# image; none of it is shipped as a DLL.  rampart.exe has to start with
+# nothing beside it (a bundle is one file), and a module has to load without
+# the toolchain's DLLs being findable.  Modules get the pthread API from
+# rampart.exe, not from a copy of their own: see rampart-pthread.def below.
+add_link_options(-static)
 
 set(RP_SRC        ${CMAKE_SOURCE_DIR}/src)
 set(RP_EXTERN     ${CMAKE_SOURCE_DIR}/extern)
@@ -137,7 +155,13 @@ set(CMAKE_REQUIRED_FLAGS "-I${RP_COMPAT_INC} -include${RP_COMPAT_INC}/rp_compat.
 # Checks that link a program cannot see the compat layer's functions (it is
 # not built yet at configure time); preset those it provides:
 set(HAVE_GETPWUID_5 1 CACHE INTERNAL "getpwuid_r, 5 arguments (compat layer)")
+# (texisapi includes txconfig.cmake again, in its own scope, and that pass
+# writes txcoreconfig.h.  If this pass wrote it too -- with other text, as its
+# variables differ -- the header changed twice per configure and everything
+# that includes it was recompiled after every configure)
+set(TX_CONFIG_SKIP_HEADER ON)
 include(${TEXIS_SOURCE_DIR}/texisapi/txconfig.cmake)
+unset(TX_CONFIG_SKIP_HEADER)
 # txconfig.cmake normally runs in texisapi's own directory scope; included
 # here, its check settings would leak into every later check (oniguruma's
 # size checks then failed, which made its hash keys 32-bit -- a crash)
@@ -156,6 +180,26 @@ target_include_directories(sizes PRIVATE ${TEXIS_SOURCE_DIR}/include)
 
 string(TIMESTAMP RP_TIMESTAMP UTC)
 set(RP_BUILD_PLATFORM "Windows ${CMAKE_SYSTEM_VERSION} ${CMAKE_SYSTEM_PROCESSOR} (llvm-mingw clang ${CMAKE_C_COMPILER_VERSION})")
+# A build made for distribution carries its platform name in front, as
+# "NAME; description": `rampart --install' and the packaging scripts take
+# the part before the semicolon (windows-x86_64) as the directory its
+# packages are published under, and refuse a build without one.  As on the
+# other platforms (/usr/local/rampart-build there) the name comes from a
+# marker file on the build machine, here %ProgramData%\rampart-build, or
+# from -DRP_BUILD_NAME=<name>.  Read at configure time.
+set(RP_BUILD_NAME "" CACHE STRING "Distribution platform name (overrides %ProgramData%\\rampart-build)")
+set(RP_BUILD_NAME_USED "${RP_BUILD_NAME}")
+if(NOT RP_BUILD_NAME_USED AND DEFINED ENV{ProgramData})
+    file(TO_CMAKE_PATH "$ENV{ProgramData}/rampart-build" _rp_marker)
+    if(EXISTS "${_rp_marker}")
+        file(READ "${_rp_marker}" RP_BUILD_NAME_USED)
+        string(REGEX REPLACE ";.*" "" RP_BUILD_NAME_USED "${RP_BUILD_NAME_USED}")
+        string(STRIP "${RP_BUILD_NAME_USED}" RP_BUILD_NAME_USED)
+    endif()
+endif()
+if(RP_BUILD_NAME_USED)
+    set(RP_BUILD_PLATFORM "${RP_BUILD_NAME_USED}; ${RP_BUILD_PLATFORM}")
+endif()
 file(WRITE ${CMAKE_BINARY_DIR}/include/rampart_timestamp.h
 "#ifndef TIMESTAMP_H
 #define TIMESTAMP_H
@@ -199,6 +243,7 @@ add_executable(rampart
     ${RP_SRC}/version.c
     ${RP_SRC}/cmdline.c
     ${RP_SRC}/rp_zip.c
+    ${RP_SRC}/rp_bundle_win.c
     ${CMAKE_CURRENT_LIST_DIR}/rampart.rc       # manifest: UTF-8, long paths
 )
 add_dependencies(rampart sizes)
@@ -244,6 +289,34 @@ set_target_properties(rampart PROPERTIES
     ENABLE_EXPORTS ON
     LINKER_LANGUAGE CXX)
 target_link_options(rampart PRIVATE -Wl,--export-all-symbols)
+
+# One copy of winpthreads for the whole process.  Its state (the thread
+# table, keys, once-flags) lives in whichever image it is linked into, so a
+# module with a copy of its own would not know the threads rampart made.
+# Modules therefore take the pthread API from rampart.exe, like the rest of
+# rampart's API.  The linker's automatic export leaves out symbols that come
+# from the toolchain's own libraries, so they are named here: everything
+# libwinpthread-1.dll exports, read from its import library.
+get_filename_component(_rp_cc_dir0 ${CMAKE_C_COMPILER} DIRECTORY)
+find_program(RP_LLVM_NM NAMES llvm-nm nm HINTS ${_rp_cc_dir0} REQUIRED)
+find_file(RP_WINPTHREAD_IMPLIB libwinpthread.dll.a
+    HINTS ${_rp_cc_dir0}/../x86_64-w64-mingw32/lib ${_rp_cc_dir0}/../lib REQUIRED)
+execute_process(COMMAND ${RP_LLVM_NM} --extern-only ${RP_WINPTHREAD_IMPLIB}
+    OUTPUT_VARIABLE _rp_pth_nm ERROR_QUIET)
+string(REGEX MATCHALL "__imp_[A-Za-z0-9_]+" _rp_pth_syms "${_rp_pth_nm}")
+list(REMOVE_DUPLICATES _rp_pth_syms)
+list(SORT _rp_pth_syms)
+set(_rp_pth_def "EXPORTS\n")
+foreach(_s ${_rp_pth_syms})
+    string(REGEX REPLACE "^__imp_" "" _s "${_s}")
+    string(APPEND _rp_pth_def "    ${_s}\n")
+endforeach()
+list(LENGTH _rp_pth_syms _rp_pth_n)
+if(_rp_pth_n LESS 50)
+    message(FATAL_ERROR "could not read the winpthreads API from ${RP_WINPTHREAD_IMPLIB}")
+endif()
+file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/rampart-pthread.def CONTENT "${_rp_pth_def}")
+target_sources(rampart PRIVATE ${CMAKE_BINARY_DIR}/rampart-pthread.def)
 target_link_libraries(rampart PRIVATE
     -Wl,--whole-archive rp_deflate rp_vecdist rp_compat -Wl,--no-whole-archive
     rp_treesitter
@@ -255,12 +328,12 @@ target_link_libraries(rampart PRIVATE
     ws2_32 iphlpapi bcrypt advapi32 shell32
 )
 
-# rampart.exe needs the llvm-mingw runtime DLLs (winpthreads, libc++,
-# libunwind) beside it.
+# The one runtime DLL still shipped: libomp (see below).  libc++, libunwind
+# and winpthreads are linked in.
 get_filename_component(_rp_cc_dir ${CMAKE_C_COMPILER} DIRECTORY)
 set(RP_RUNTIME_DLLS)
 # (and libomp, OpenMP for FAISS in rampart-sql, from the target's bin/)
-foreach(_dll libwinpthread-1.dll libc++.dll libunwind.dll libomp.dll)
+foreach(_dll libomp.dll)
     foreach(_d ${_rp_cc_dir} ${_rp_cc_dir}/../x86_64-w64-mingw32/bin)
         if(EXISTS ${_d}/${_dll})
             get_filename_component(_p ${_d}/${_dll} ABSOLUTE)
@@ -278,3 +351,8 @@ endif()
 # the modules
 
 include(${CMAKE_CURRENT_LIST_DIR}/modules.cmake)
+
+# ---------------------------------------------------------------------------
+# cmake --install
+
+include(${CMAKE_CURRENT_LIST_DIR}/install.cmake)

@@ -5,6 +5,13 @@ REM This file will be placed in the install directory and can be run from there.
 
 cd /d "%~dp0"
 
+REM The native build (no Cygwin or MSYS runtime in bin) has one runner, run_tests.ps1.
+if exist "%~dp0bin\cygwin1.dll" goto :cygwin
+if exist "%~dp0bin\msys-2.0.dll" goto :cygwin
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0run_tests.ps1"
+exit /b %errorlevel%
+:cygwin
+
 REM Check for dev\shm directory (required by Cygwin runtime)
 if not exist "%~dp0..\dev\shm" (
     echo The directory "%~dp0..\dev\shm" is required by the Cygwin runtime but does not exist.

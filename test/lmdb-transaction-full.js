@@ -1032,7 +1032,7 @@ if (process.argv[2] === "scenario") {
 
     names.forEach(function (name) {
         /* native Windows has no fork(): rampart.utils.fork() throws there */
-        if (/^fork-/.test(name) && /^Windows/.test(rampart.buildPlatform)) {
+        if (/^fork-/.test(name) && /^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform)) {
             testFeature.skip(name, "no fork() on Windows");
             return;
         }

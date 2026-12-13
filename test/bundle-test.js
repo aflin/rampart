@@ -50,7 +50,7 @@ function which_zip() {
     for (var i = 0; i < p.length; i++) if (stat(p[i])) return p[i];
     return '';
 }
-var NATIVE_WIN = /^Windows/.test(rampart.buildPlatform);
+var NATIVE_WIN = /^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
 var ZIP = which_zip();
 var ZIP_IS_TAR = false;
 if (!ZIP && NATIVE_WIN) {
@@ -116,8 +116,27 @@ var entry_src =
     /* include() into the bundle */
     'rampart.include(":zip:/inc.js");\n' +
     'printf("RESULT include=%s\\n", typeof __included === "string" ? __included : "missing");\n' +
+    /* a C module that is in the payload, by its bare name and by path */
+    'var cm = "none", cmz = "none";\n' +
+    'if (pl["rampart-robots.so"]) {\n' +
+    '  try { cm  = typeof require("rampart-robots").isAllowed; } catch(e) { cm = e.message; }\n' +
+    '  try { cmz = typeof require(":zip:/rampart-robots.so").isAllowed; } catch(e) { cmz = e.message; }\n' +
+    '}\n' +
+    'printf("RESULT cmodule=%s\\n", cm);\n' +
+    'printf("RESULT cmoduleZip=%s\\n", cmz);\n' +
     'process.exit(0);\n';
 fprintf(stage + '/entry_script.js', "%s", entry_src);
+
+/* a C module in the payload.  (A bundle runs on a machine with no rampart
+   installed, so its C modules come out of the payload too.) */
+var HAVE_CMOD = false;
+try {
+    copyFile(process.modulesPath + '/rampart-robots.so', stage + '/rampart-robots.so');
+    HAVE_CMOD = true;
+} catch (e) {}
+
+/* a script that only sets an exit code */
+fprintf(stage + '/admin/exit.js', "%s", 'process.exit(42);\n');
 
 /* a small require()-able module inside the bundle */
 fprintf(stage + '/lib/mod.js', "%s",
@@ -143,8 +162,11 @@ fprintf(stage + '/admin/run.js', "%s", admin_src);
 
 /* tar would store "." entries as "./name": list the top-level names instead */
 var r = ZIP_IS_TAR
-    ? exec(ZIP, "-a", "-cf", zipfile, "entry_script.js", "data.txt", "inc.js", "lib", "admin",
-           { changeDirectory: stage })
+    ? (HAVE_CMOD
+        ? exec(ZIP, "-a", "-cf", zipfile, "entry_script.js", "data.txt", "inc.js", "lib", "admin", "rampart-robots.so",
+               { changeDirectory: stage })
+        : exec(ZIP, "-a", "-cf", zipfile, "entry_script.js", "data.txt", "inc.js", "lib", "admin",
+               { changeDirectory: stage }))
     : exec(ZIP, "-qr", zipfile, ".", { changeDirectory: stage });
 if (r.exitStatus !== 0) {
     fprintf(stderr, "bundle-test: zip failed: %J\n", r);
@@ -201,6 +223,29 @@ check("payloadList contains expected names",
       results.payloadHas === "yes");
 check("rampart.include(:zip:/inc.js)",
       results.include === "INC-OK");
+if (HAVE_CMOD) {
+    check("C module in the payload: require('rampart-robots')",
+          results.cmodule === "function");
+    check("C module in the payload: require(':zip:/rampart-robots.so')",
+          results.cmoduleZip === "function");
+}
+if (NATIVE_WIN) {
+    /* Windows: the bundle is a launcher.  It writes its payload and a
+       rampart.exe to a directory named after itself and runs that. */
+    var xdir = bundle.replace(/\.exe$/, '');
+    check("windows: payload extracted beside the bundle",
+          !!stat(xdir + '/rampart.exe') && !!stat(xdir + '/.rampart-bundle') && !!stat(xdir + '/lib/mod.js'));
+    check("windows: readdir(:zip:) hides the launcher's own files",
+          results.readdirRoot.indexOf("rampart.exe") === -1 && results.readdirRoot.indexOf(".rampart-bundle") === -1);
+    var before = stat(xdir + '/data.txt').mtime.getTime(), exeBefore = stat(xdir + '/rampart.exe').mtime.getTime();
+    exec(bundle);
+    check("windows: a second run does not extract again",
+          stat(xdir + '/rampart.exe').mtime.getTime() === exeBefore && stat(xdir + '/data.txt').mtime.getTime() === before);
+}
+
+/* the script's exit code is the bundle's */
+got = exec(bundle, ":zip:/admin/exit.js");
+check("exit code passes through", got.exitStatus === 42);
 
 /* ---- run #2: explicit ':zip:/admin/run.js' positional arg ------- */
 
@@ -240,6 +285,12 @@ function cleanup()
     rmrf(stage);
     try { rmFile(zipfile); } catch(e) {}
     try { rmFile(bundle);  } catch(e) {}
+    if (NATIVE_WIN) {
+        /* the launcher's extraction (readdir does not list the dot file) */
+        var xd = bundle.replace(/\.exe$/, "");
+        try { rmFile(xd + "/.rampart-bundle"); } catch(e) {}
+        rmrf(xd);
+    }
     try { rmdir(work);     } catch(e) {}
 }
 

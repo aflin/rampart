@@ -18,10 +18,10 @@
  */
 rampart.globalize(rampart.utils);
 
-var isWindows = /MSYS_NT|^Windows/.test(rampart.buildPlatform);
+var isWindows = /MSYS_NT|^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
 /* the native build (llvm-mingw, not MSYS): files have no POSIX mode bits
    beyond read-only, and paths start with a drive letter */
-var isNativeWindows = /^Windows/.test(rampart.buildPlatform);
+var isNativeWindows = /^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
 var _hasShell = !!stat('/bin/bash');
 var _isRoot   = _hasShell ? (trim(shell("whoami").stdout) === "root") : false;
 

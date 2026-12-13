@@ -1,10 +1,10 @@
 //first line
 rampart.globalize(rampart.utils);
 
-var isWindows = /MSYS_NT|^Windows/.test(rampart.buildPlatform);
+var isWindows = /MSYS_NT|^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
 /* native Windows: no pid 1 (the System process is pid 4), and a process
    name is its exe file name ("sleep.exe") */
-var isNativeWindows = /^Windows/.test(rampart.buildPlatform);
+var isNativeWindows = /^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
 var initPid = isNativeWindows ? 4 : 1;
 var sleepName = isNativeWindows ? "sleep.exe" : "sleep";
 var _hasShell = !!stat('/bin/bash');
@@ -1190,36 +1190,42 @@ testFeature("deepCopy - Error inside Map value", function() {
 });
 
 /* checkProc: a known child process, pid 1 (another user's unless root), and bad input */
-var cpChild = exec("sleep", "37", {background: true}).pid;
-sleep(0.2);
+/* the child is a sleep, which native Windows has only with Git for Windows on PATH */
+var cpHasSleep = testFeature.unixTools() !== null;
+var cpChild = cpHasSleep ? exec("sleep", "37", {background: true}).pid : 0;
+if (cpHasSleep) sleep(0.2);
+function cpTest(name, fn) {
+    if (cpHasSleep) testFeature(name, fn);
+    else testFeature.skip(name, "no sleep on PATH");
+}
 
-testFeature("checkProc - name and pid of a running process", function() {
+cpTest("checkProc - name and pid of a running process", function() {
     return checkProc("sleep", cpChild) === true &&
            checkProc({name: "sleep", pid: cpChild}) === true &&
            checkProc("nosuchprogram", cpChild) === false;
 });
 
-testFeature("checkProc - RegExp tests the command line", function() {
+cpTest("checkProc - RegExp tests the command line", function() {
     var re = /sleep 37/g;
     return checkProc(re, cpChild) === true &&
            checkProc(re, cpChild) === true &&   /* lastIndex reset */
            checkProc(/sleep 38/, cpChild) === false;
 });
 
-testFeature("checkProc - pid alone, including another user's process", function() {
+cpTest("checkProc - pid alone, including another user's process", function() {
     return checkProc(null, cpChild) === true &&
            checkProc({pid: initPid}) === true &&
            checkProc(null, process.getpid()) === true;
 });
 
-testFeature("checkProc - sameUser", function() {
+cpTest("checkProc - sameUser", function() {
     var mine = checkProc({name: "sleep", pid: cpChild, sameUser: true});
     var pid1 = checkProc({pid: initPid, sameUser: true});
     var root = trim(exec("id", "-u").stdout) === "0";
     return mine === true && pid1 === root;
 });
 
-testFeature("checkProc - list by name, without this process", function() {
+cpTest("checkProc - list by name, without this process", function() {
     var l = checkProc("sleep"), all = checkProc();
     var me = all.some(function(p) { return p.pid === process.getpid(); });
     var hit = l.filter(function(p) { return p.pid === cpChild; })[0];
@@ -1228,7 +1234,7 @@ testFeature("checkProc - list by name, without this process", function() {
            typeof hit.uid === "number";
 });
 
-testFeature("checkProc - a killed process is not running", function() {
+cpTest("checkProc - a killed process is not running", function() {
     kill(cpChild, "SIGKILL");
     for (var i = 0; i < 50 && checkProc(null, cpChild); i++) sleep(0.05);
     return checkProc(null, cpChild) === false && checkProc("sleep", cpChild) === false;

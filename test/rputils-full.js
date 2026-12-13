@@ -15,7 +15,7 @@ var TMP = "/tmp/rputils-full-work";
 
 /* Native Windows (rampart built without MSYS/Cygwin): no Unix permission
    bits (a file is read-only or not), no fork(), no zip program. */
-var NATIVE_WIN = /^Windows/.test(rampart.buildPlatform);
+var NATIVE_WIN = /^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
 var WIN_MODES = "Windows has a read-only flag, not Unix permission bits";
 /* a test that cannot apply on native Windows: skipped there, with why */
 function tw(name, why, fn) {

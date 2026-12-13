@@ -36,11 +36,14 @@ pid = server.start({
 });
 testFeature.waitServer(base + "/ok");
 
-var nativeWin = /^Windows/.test(rampart.buildPlatform);
+var nativeWin = /^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
 
 function find_bash() {
     var paths = ["/bin/bash", "/usr/local/bin/bash", "/usr/bin/bash"], i;
-    if (nativeWin) return "bash";          /* Git for Windows', from PATH */
+    if (nativeWin) {                       /* Git for Windows', when on PATH */
+        var tools = testFeature.unixTools();
+        return tools === null ? null : tools + "/bash.exe";
+    }
     for (i = 0; i < paths.length; i++)
         if (stat(paths[i])) return paths[i];
     return null;
@@ -56,8 +59,9 @@ var bash = find_bash();
 function raw(send, cap) {
     var t = Date.now(), r;
     var line = "exec 3<>/dev/tcp/127.0.0.1/" + port + "; printf \"" + send + "\" >&3; ";
-    if (nativeWin)   /* as before there: bounded by Git for Windows' timeout */
-        r = exec(bash, "-c", "timeout " + cap + " bash -c '" + line + "cat <&3'");
+    if (nativeWin)   /* as before there: bounded by Git for Windows' timeout,
+                        not the timeout.exe Windows has */
+        r = exec(bash, "-c", "PATH=/usr/bin:$PATH; timeout " + cap + " bash -c '" + line + "cat <&3'");
     else
         r = exec(bash, "-c", line + "exec cat <&3", {timeout: cap * 1000});
     return {secs: (Date.now() - t) / 1000, out: r.stdout};
@@ -65,7 +69,8 @@ function raw(send, cap) {
 
 /* a test that needs raw(); skipped where there is no bash for /dev/tcp */
 function rawTest(name, fn) {
-    testFeature(name, bash ? fn : "skipping (no bash for /dev/tcp)");
+    if (bash) testFeature(name, fn);
+    else testFeature.skip(name, "no bash for /dev/tcp");
 }
 
 testFeature("handler slower than connectTimeout still replies", function() {

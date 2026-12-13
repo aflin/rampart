@@ -1002,7 +1002,7 @@ testJS("require: .json files + directory index resolution", function() {
     var scratch = process.scriptPath + '/tmp-test';
     if (!u.stat(scratch)) u.mkdir(scratch);
     var base = scratch + '/jsext_require';
-    u.shell("rm -rf " + base);
+    u.shell("rm -rf '" + base + "'");
     u.mkdir(base);
 
     try {
@@ -1049,7 +1049,7 @@ testJS("require: .json files + directory index resolution", function() {
         var b = require(base + '/data.json');
         must(a === b, "require .json is cached (identity stable)");
     } finally {
-        u.shell("rm -rf " + base);
+        u.shell("rm -rf '" + base + "'");
     }
 });
 

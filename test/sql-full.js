@@ -66,7 +66,7 @@ if (process.argv[2] == "--child") {
 } else {
 
 var tmpdir = process.scriptPath + '/tmp-sqlfull';
-function rm_rf(p){ try { shell("rm -rf " + p); } catch(e){} }
+function rm_rf(p){ try { shell("rm -rf '" + p + "'"); } catch(e){} }
 rm_rf(tmpdir);
 mkdir(tmpdir);
 
@@ -799,7 +799,7 @@ function rlook(c){
 
 /* Windows refuses to rename a directory while a file in it is open, which
    these need (the connection holds its database files) */
-var NATIVE_WIN = /^Windows/.test(rampart.buildPlatform);
+var NATIVE_WIN = /^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
 var tswap = NATIVE_WIN ? function (n) { t.skip(n, "Windows cannot rename a directory with open files"); } : t;
 tswap("replaced database - open connection follows a directory swapped in (old kept)", function(){
     var d = tmpdir + "/swapdb";

@@ -183,7 +183,7 @@ function sanitizeToCName(name) {
 
 /* native Windows (not MSYS2/Cygwin): built with llvm-mingw against the compat
    layer (src/compat/win) -- see the iswin branches below */
-var iswin = !!rampart.buildPlatform.match(/^Windows/);
+var iswin = !!rampart.buildPlatform.match(/^(?:[^;]*; *)?Windows/);
 
 function findRampartHeader(hint){
     var ret=null;

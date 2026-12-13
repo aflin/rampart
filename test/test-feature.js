@@ -169,6 +169,30 @@ testFeature.exit = function() {
     if (typeof process !== 'undefined' && process.exit) process.exit(0);
 };
 
+/* Some tests run bash, sh, cat or sleep.  Those are a given everywhere but
+   on native Windows, where they come with Git for Windows and only when it
+   is on PATH.  Returns "" where they are a given, the directory that has
+   them on Windows, and null when Windows has none: such tests are skipped.
+   All four must sit in one directory, which keeps WSL's bash.exe launcher
+   in System32 from counting. */
+var _unixToolsDir;
+function _unixTools() {
+    if (_unixToolsDir !== undefined) return _unixToolsDir;
+    _unixToolsDir = "";
+    if (typeof rampart === 'undefined' || !/^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform))
+        return _unixToolsDir;
+    _unixToolsDir = null;
+    var dirs = String(process.env.PATH || "").split(";"), need = ["bash", "sh", "cat", "sleep"];
+    for (var i = 0; i < dirs.length; i++) {
+        var d = dirs[i].replace(/\\/g, "/").replace(/\/+$/, ""), n = 0;
+        if (!d.length) continue;
+        while (n < need.length && rampart.utils.stat(d + "/" + need[n] + ".exe")) n++;
+        if (n === need.length) { _unixToolsDir = d; break; }
+    }
+    return _unixToolsDir;
+}
+testFeature.unixTools = _unixTools;
+
 /* Constructor.  Initializes `global._tfState` and `global.testFeature`
    (so child threads inherit both via thread.exec's globals copy). */
 function TestFeature(opts) {
@@ -254,6 +278,7 @@ function TestFeature(opts) {
 /* Also expose on the constructor so `require('./test-feature.js').waitServer(...)`
    works for callers that have no testFeature instance handy. */
 TestFeature.waitServer = _waitServer;
+TestFeature.unixTools = _unixTools;
 
 module.exports = TestFeature;
 //lastline

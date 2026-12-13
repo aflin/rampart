@@ -43,7 +43,7 @@ if (process.argv[2] === "case") {
                 var path = base + "-" + (++n);
                 var r = exec(process.argv[0], process.argv[1], "case", c[0], c[1], form, path,
                              { timeout: 20000 });
-                shell("rm -f " + path + "/data.mdb " + path + "/lock.mdb; rmdir " + path);
+                shell("rm -f '" + path + "/data.mdb' '" + path + "/lock.mdb'; rmdir '" + path + "'");
                 var m = String(r.stdout).match(/RESULT (.*)/);
                 must(!r.timedOut, "the next put hung");
                 must(!!m, "the process died, exit status " + r.exitStatus);
@@ -76,7 +76,7 @@ if (process.argv[2] === "case") {
         t.commit();
         mustEq(db.getCount("d"), 3, "after the transaction");
         db.close();
-        shell("rm -f " + path + "/data.mdb " + path + "/lock.mdb; rmdir " + path);
+        shell("rm -f '" + path + "/data.mdb' '" + path + "/lock.mdb'; rmdir '" + path + "'");
     });
 
     testFeature.exit();

@@ -57,8 +57,8 @@ function cleanup() {
     if(stat(tmpdir + '/coutput')) rmFile(tmpdir + '/coutput');
     if(stat(tmpdir + '/sample-cert.pem')) rmFile(tmpdir + '/sample-cert.pem');
     if(stat(tmpdir + '/sample-key.pem')) rmFile(tmpdir + '/sample-key.pem');
-    if(stat(smodPath)) shell("rm -rf " + smodPath);
-    if(stat(tmpdir)) shell("rm -rf " + tmpdir);
+    if(stat(smodPath)) shell("rm -rf '" + smodPath + "'");
+    if(stat(tmpdir)) shell("rm -rf '" + tmpdir + "'");
 }
 
 var testFeature = new (require('./test-feature.js'))({
