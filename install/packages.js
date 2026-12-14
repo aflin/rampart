@@ -348,6 +348,14 @@ module.exports = {
                 "modules/rampart-clip_cpu.so",
                 "modules/rampart-clip_arm6.so",
                 "modules/rampart-clip.so",
+                /* the shared llama.cpp beside the modules (langtools
+                   LT_SHARED_GGML, linux x86_64/arm64): libllama/libggml/
+                   libmtmd, the dlopen'd libggml-cpu-<isa>.so tiers and
+                   llama-server, used by rampart-llamacpp_cpu.so and
+                   rampart-clip_cpu.so.  Trailing / -> whole dir with its
+                   soname symlinks.  Skip-missing drops it on armv7, mac
+                   and freebsd, which still link ggml statically. */
+                "modules/llamacpp-cpu/",
                 "modules/rampart-sentencepiece.so",
                 /* rampart-onnx: ONE CPU-floor module (static ONNX
                    Runtime) + its JS model catalog.  Not variant-
@@ -443,6 +451,9 @@ module.exports = {
         files: ["modules/rampart-faiss_cu11.so",
                 "modules/rampart-llamacpp_cu11.so",
                 "modules/rampart-clip_cu11.so",
+                /* shared llama.cpp incl. libggml-cuda.so + llama-server
+                   (see the CPU entry) */
+                "modules/llamacpp-cu11/",
                 "modules/rampart-sentencepiece.so",
                 "modules/rampart-onnx.so",
                 "modules/rampart-models.js",
@@ -460,7 +471,10 @@ module.exports = {
            JetPack ever shipped 11.8 (JP4=10.2, JP5=11.4, JP6=12.6 ->
            cu12, JP7=13 -> cu13), so its driver floor can never be met on
            the only hardware it targets.  ARM GPU boxes use cu12/cu13. */
-        platforms: /^linux-[^-]+-x86_64$/,
+        /* 2_28 only: the 2_17 tier no longer gets CUDA builds (an old
+           2_17 cu11 build may still be installed there; it is not
+           packaged).  cu11 is being phased out altogether. */
+        platforms: /^linux-2_28-x86_64$/,
         symlinks: {
             "modules/rampart-faiss.so":    "rampart-faiss_cu11.so",
             "modules/rampart-llamacpp.so": "rampart-llamacpp_cu11.so",
@@ -485,6 +499,10 @@ module.exports = {
                 "modules/rampart-onnx.so",
                 "modules/rampart-models.js",
                 "modules/onnx-cu12/",
+                /* shared llama.cpp incl. libggml-cuda.so + llama-server:
+                   ONE copy of the CUDA kernels for llamacpp, clip and the
+                   server (see the CPU entry) */
+                "modules/llamacpp-cu12/",
                 "modules/rampart-ocr.so",
                 "test/llamacpp-test.js",
                 "test/faiss-test.js",
@@ -548,6 +566,7 @@ module.exports = {
                 "modules/rampart-onnx.so",
                 "modules/rampart-models.js",
                 "modules/onnx-cu13/",
+                "modules/llamacpp-cu13/",   /* shared llama.cpp, see cu12 */
                 "modules/rampart-ocr.so",
                 "test/llamacpp-test.js",
                 "test/faiss-test.js",

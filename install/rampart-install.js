@@ -269,6 +269,23 @@ function langtoolsPreExtract(name, newEntries) {
     if (!LANGTOOLS_VARIANT_RE.test(name)) return;
     var ut = rampart.utils;
 
+    /* The shared llama.cpp dir(s) this package ships (modules/llamacpp-<v>/)
+       are REPLACED, not extracted over: ggml dlopens every libggml-cpu-*.so
+       it finds there, so a CPU tier left by an older version would load
+       against the new libggml-base.  Same rule as the langtools CMake
+       install.  Only names of that exact form are ever removed. */
+    var gdirs = {};
+    (newEntries || []).forEach(function (e) {
+        var m = /^modules\/(llamacpp-[A-Za-z0-9_]+)\//.exec(e);
+        if (m) gdirs[m[1]] = 1;
+    });
+    Object.keys(gdirs).forEach(function (d) {
+        var p = PREFIX + "/modules/" + d;
+        if (!fileExists(p)) return;
+        run("rm", ["-rf", p]);
+        info("  replacing modules/" + d + "/");
+    });
+
     var unsuffixed = ["rampart-llamacpp.so", "rampart-faiss.so",
                       "rampart-clip.so"];
 

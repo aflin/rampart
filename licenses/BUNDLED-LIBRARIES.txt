@@ -67,8 +67,48 @@ rampart-faiss.so + rampart-llamacpp.so + rampart-sentencepiece.so
 + rampart-clip.so + rampart-ocr.so.
 These .so's are built with RPATH "$ORIGIN/../lib" so they pick up
 the install bundle's libopenblas / libgfortran / libgomp / libquadmath
-(see the first section of this file for their licenses).  No additional
-runtime libraries are bundled inside the langtools package itself.
+(see the first section of this file for their licenses).
+
+llama.cpp.  On linux x86_64 and arm64 the llama.cpp engine is NOT
+compiled into rampart-llamacpp.so / rampart-clip.so: each variant
+REDISTRIBUTES it as shared libraries in a directory beside the modules,
+
+  <prefix>/modules/llamacpp-cpu/   (llamacpp-cu11/, -cu12/, -cu13/ in the
+                                    CUDA variants)
+      libggml-base, libggml, libllama, libllama-common, libmtmd
+                                   (.so.1 + symlinks)
+      libggml-cpu-<isa>.so         CPU kernels, one per instruction-set
+                                   tier; the best one is loaded at runtime
+      libggml-cuda.so              CUDA kernels (CUDA variants only)
+      libllama-server-impl.so, llama-server
+                                   llama.cpp's OpenAI-compatible HTTP
+                                   server, runnable on its own.  Built
+                                   API-only: llama.cpp's embedded chat
+                                   web UI (and its JavaScript) is not
+                                   included
+
+On macOS, FreeBSD, 32-bit ARM and Windows the same code is compiled
+statically into the modules instead.  Either way it is llama.cpp (which
+includes ggml) plus the third-party sources llama.cpp vendors:
+
+  llama.cpp / ggml                          -> llama.cpp-license.txt  (MIT)
+  nlohmann/json   JSON (libllama-common)    -> nlohmann-json-license.txt  (MIT)
+  cpp-httplib     HTTP (libllama-common,    -> cpp-httplib-license.txt  (MIT)
+                  llama-server)
+  Wuffs           image decoding (libmtmd)  -> wuffs-license.txt
+                                               (MIT and Apache-2.0)
+  miniaudio       audio decoding (libmtmd)  -> miniaudio-license.txt
+                                               (public domain or MIT-0)
+  subprocess.h    (sheredom; libmtmd,       -> sheredom-subprocess-license.txt
+                  libllama-common)             (public domain / Unlicense)
+  xxHash          hashing (libmtmd,         -> xxhash-license.txt  (BSD-2-Clause)
+                  llama-server)
+  rotate-bits     (with xxHash)             -> rotate-bits-license.txt  (MIT)
+  sha1, sha256    hashing (libmtmd,            public domain, no notice
+                  llama-server)                required
+
+llama.cpp is built with LLAMA_OPENSSL off, so no OpenSSL / BoringSSL /
+LibreSSL is linked into any of these.
 
 rampart-clip.so statically compiles in two additional third-party
 sources (neither adds a runtime .so of its own):

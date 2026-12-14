@@ -326,6 +326,23 @@ function buildTarball(name, entry) {
         }
     }
 
+    /* shared llama.cpp: on linux x86_64/arm64 a rampart-llamacpp_<v>.so links
+       libllama.so.1 from modules/llamacpp-<v>/ beside it (langtools
+       LT_SHARED_GGML).  skip-missing would happily package the module
+       without that directory -- and every install of it would fail at
+       require().  Refuse instead.  Static builds (mac, freebsd, armv7,
+       windows) don't reference libllama.so.1 and need no directory. */
+    for (var li = 0; li < staged.length; li++) {
+        var lm = /^modules\/rampart-llamacpp_([A-Za-z0-9_]+)\.so$/.exec(staged[li]);
+        if (!lm) continue;
+        var ldir = "modules/llamacpp-" + lm[1];
+        if (staged.indexOf(ldir) >= 0) continue;
+        var g = exec("grep", "-q", "-a", "libllama.so.1", SOURCE + "/" + staged[li]);
+        if (g && g.exitStatus === 0)
+            fail(name + ": " + staged[li] + " needs " + ldir + "/ (shared llama.cpp), which " +
+                 (fileExists(SOURCE + "/" + ldir) ? "the package entry does not list" : "is missing from " + SOURCE));
+    }
+
     /* symlinks
      *
      * A value is either a target name or an ARRAY of candidate targets
