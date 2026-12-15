@@ -87,8 +87,17 @@ REDISTRIBUTES it as shared libraries in a directory beside the modules,
                                    web UI (and its JavaScript) is not
                                    included
 
-On macOS, FreeBSD, 32-bit ARM and Windows the same code is compiled
-statically into the modules instead.  Either way it is llama.cpp (which
+The Windows CUDA variants (cu12, cu13) redistribute it the same way, as
+DLLs built with Microsoft Visual C++:
+
+  <prefix>/modules/llamacpp-cu12/, llamacpp-cu13/
+      ggml-base.dll, ggml.dll, llama.dll, llama-common.dll, mtmd.dll,
+      ggml-cpu-<isa>.dll, ggml-cuda.dll,
+      llama-server-impl.dll, llama-server.exe (API-only, as above)
+      langtools-engine-cuNN.dll    rampart-langtools' own glue code
+
+On macOS, FreeBSD, 32-bit ARM and in the Windows CPU variant the same
+code is compiled statically into the modules instead.  Either way it is llama.cpp (which
 includes ggml) plus the third-party sources llama.cpp vendors:
 
   llama.cpp / ggml                          -> llama.cpp-license.txt  (MIT)

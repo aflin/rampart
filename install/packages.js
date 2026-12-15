@@ -525,15 +525,19 @@ module.exports = {
             "modules/rampart-llamacpp.so": "rampart-llamacpp_cu12.so",
             "modules/rampart-clip.so":     "rampart-clip_cu12.so"
         },
-        /* Windows: the three small modules load the CUDA engine DLLs
-           beside them; the unsuffixed names become copies of them at
-           install time.  onnx stays the CPU one (no GPU runtime dir). */
+        /* Windows: the three small modules load the CUDA code from DLLs:
+           faiss from langtools-faiss-cuNN.dll beside them, llamacpp and
+           clip from the shared llama.cpp in modules/llamacpp-cuNN/ (as
+           on linux: llama.dll, ggml*.dll, ggml-cuda.dll, llama-server.exe,
+           plus langtools-engine-cuNN.dll, the C++ shims).  The unsuffixed
+           names become copies of the modules at install time.  onnx
+           stays the CPU one (no GPU runtime dir). */
         win: {
             platforms: /^windows-x86_64$/,
             files: ["modules/rampart-faiss_cu12.so",
                     "modules/rampart-llamacpp_cu12.so",
                     "modules/rampart-clip_cu12.so",
-                    "modules/langtools-engine-cu12.dll",
+                    "modules/llamacpp-cu12/",
                     "modules/langtools-faiss-cu12.dll",
                     "modules/rampart-sentencepiece.so",
                     "modules/rampart-onnx.so",
@@ -582,15 +586,19 @@ module.exports = {
             "modules/rampart-llamacpp.so": "rampart-llamacpp_cu13.so",
             "modules/rampart-clip.so":     "rampart-clip_cu13.so"
         },
-        /* Windows: the three small modules load the CUDA engine DLLs
-           beside them; the unsuffixed names become copies of them at
-           install time.  onnx stays the CPU one (no GPU runtime dir). */
+        /* Windows: the three small modules load the CUDA code from DLLs:
+           faiss from langtools-faiss-cuNN.dll beside them, llamacpp and
+           clip from the shared llama.cpp in modules/llamacpp-cuNN/ (as
+           on linux: llama.dll, ggml*.dll, ggml-cuda.dll, llama-server.exe,
+           plus langtools-engine-cuNN.dll, the C++ shims).  The unsuffixed
+           names become copies of the modules at install time.  onnx
+           stays the CPU one (no GPU runtime dir). */
         win: {
             platforms: /^windows-x86_64$/,
             files: ["modules/rampart-faiss_cu13.so",
                     "modules/rampart-llamacpp_cu13.so",
                     "modules/rampart-clip_cu13.so",
-                    "modules/langtools-engine-cu13.dll",
+                    "modules/llamacpp-cu13/",
                     "modules/langtools-faiss-cu13.dll",
                     "modules/rampart-sentencepiece.so",
                     "modules/rampart-onnx.so",

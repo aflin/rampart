@@ -282,7 +282,7 @@ function langtoolsPreExtract(name, newEntries) {
     Object.keys(gdirs).forEach(function (d) {
         var p = PREFIX + "/modules/" + d;
         if (!fileExists(p)) return;
-        run("rm", ["-rf", p]);
+        rmrf(p);
         info("  replacing modules/" + d + "/");
     });
 
