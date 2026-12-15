@@ -269,14 +269,15 @@ function langtoolsPreExtract(name, newEntries) {
     if (!LANGTOOLS_VARIANT_RE.test(name)) return;
     var ut = rampart.utils;
 
-    /* The shared llama.cpp dir(s) this package ships (modules/llamacpp-<v>/)
-       are REPLACED, not extracted over: ggml dlopens every libggml-cpu-*.so
-       it finds there, so a CPU tier left by an older version would load
-       against the new libggml-base.  Same rule as the langtools CMake
-       install.  Only names of that exact form are ever removed. */
+    /* The shared llama.cpp dirs this package ships -- modules/llamacpp/ (the
+       core) and modules/llamacpp-<v>/ (a GPU backend; on Windows a variant's
+       DLLs) -- are REPLACED, not extracted over: ggml dlopens every
+       libggml-cpu-*.so it finds in the core, so a CPU tier left by an older
+       version would load against the new libggml-base.  Same rule as the
+       langtools CMake install.  Only names of that exact form are removed. */
     var gdirs = {};
     (newEntries || []).forEach(function (e) {
-        var m = /^modules\/(llamacpp-[A-Za-z0-9_]+)\//.exec(e);
+        var m = /^modules\/(llamacpp(?:-[A-Za-z0-9_]+)?)\//.exec(e);
         if (m) gdirs[m[1]] = 1;
     });
     Object.keys(gdirs).forEach(function (d) {
@@ -285,6 +286,28 @@ function langtoolsPreExtract(name, newEntries) {
         rmrf(p);
         info("  replacing modules/" + d + "/");
     });
+
+    /* A package that ships the core (linux x86_64/arm64: ONE rampart-llamacpp.so
+       and rampart-clip.so over modules/llamacpp/) supersedes the older
+       per-variant layout: its rampart-{llamacpp,clip}_<v>.so modules and the
+       llamacpp-cpu/ dir they used are dead weight -- and the _cuNN ones would
+       load a llamacpp-cuNN/ that now holds only a GPU backend.  Remove them.
+       (Windows and armv7 packages don't ship modules/llamacpp/: untouched.) */
+    if (gdirs["llamacpp"] && !WIN) {
+        if (!gdirs["llamacpp-cpu"] && fileExists(PREFIX + "/modules/llamacpp-cpu")) {
+            rmrf(PREFIX + "/modules/llamacpp-cpu");
+            info("  removed old modules/llamacpp-cpu/");
+        }
+        ["llamacpp", "clip"].forEach(function (m) {
+            ["cpu", "cu11", "cu12", "cu13"].forEach(function (v) {
+                var f = PREFIX + "/modules/rampart-" + m + "_" + v + ".so";
+                if (fileExists(f)) {
+                    run("rm", ["-f", f]);
+                    info("  removed old modules/rampart-" + m + "_" + v + ".so");
+                }
+            });
+        });
+    }
 
     var unsuffixed = ["rampart-llamacpp.so", "rampart-faiss.so",
                       "rampart-clip.so"];
@@ -300,6 +323,12 @@ function langtoolsPreExtract(name, newEntries) {
         if (st.isSymbolicLink) {
             run("rm", ["-f", p]);
             info("  cleared stale symlink: modules/" + fn);
+            return;
+        }
+        /* the package ships this very file (the single shared-build module):
+           it is ours from a prior install, not a hand-installed one */
+        if ((newEntries || []).indexOf("modules/" + fn) >= 0) {
+            run("rm", ["-f", p]);
             return;
         }
         var bak = p + ".bak";

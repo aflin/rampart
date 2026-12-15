@@ -348,14 +348,15 @@ module.exports = {
                 "modules/rampart-clip_cpu.so",
                 "modules/rampart-clip_arm6.so",
                 "modules/rampart-clip.so",
-                /* the shared llama.cpp beside the modules (langtools
-                   LT_SHARED_GGML, linux x86_64/arm64): libllama/libggml/
-                   libmtmd, the dlopen'd libggml-cpu-<isa>.so tiers and
-                   llama-server, used by rampart-llamacpp_cpu.so and
-                   rampart-clip_cpu.so.  Trailing / -> whole dir with its
+                /* linux x86_64/arm64: the shared llama.cpp core THE one
+                   rampart-llamacpp.so / rampart-clip.so link (langtools
+                   LT_SHARED_GGML): libllama/libggml/libmtmd, the dlopen'd
+                   libggml-cpu-<isa>.so tiers and llama-server.  The cuNN
+                   packages add only a modules/llamacpp-cuNN/ GPU backend,
+                   picked at runtime.  Trailing / -> whole dir with its
                    soname symlinks.  Skip-missing drops it on armv7, mac
                    and freebsd, which still link ggml statically. */
-                "modules/llamacpp-cpu/",
+                "modules/llamacpp/",
                 "modules/rampart-sentencepiece.so",
                 /* rampart-onnx: ONE CPU-floor module (static ONNX
                    Runtime) + its JS model catalog.  Not variant-
@@ -449,11 +450,12 @@ module.exports = {
            rampart-onnx.so (+ models.js) so a lone --install of this
            variant is self-contained; onnx just runs on CPU here. */
         files: ["modules/rampart-faiss_cu11.so",
-                "modules/rampart-llamacpp_cu11.so",
-                "modules/rampart-clip_cu11.so",
-                /* shared llama.cpp incl. libggml-cuda.so + llama-server
-                   (see the CPU entry) */
-                "modules/llamacpp-cu11/",
+                /* linux: THE one module + the shared core (see the CPU
+                   entry), so this package is complete on its own */
+                "modules/rampart-llamacpp.so",
+                "modules/rampart-clip.so",
+                "modules/llamacpp/",
+                "modules/llamacpp-cu11/",   /* GPU backend, see cu12 */
                 "modules/rampart-sentencepiece.so",
                 "modules/rampart-onnx.so",
                 "modules/rampart-models.js",
@@ -493,15 +495,19 @@ module.exports = {
            system CUDA 12 toolkit + cuDNN 9.  Skip-missing drops the dir
            on tiers that didn't build it. */
         files: ["modules/rampart-faiss_cu12.so",
-                "modules/rampart-llamacpp_cu12.so",
-                "modules/rampart-clip_cu12.so",
+                /* linux: THE one module + the shared core (see the CPU
+                   entry), so this package is complete on its own */
+                "modules/rampart-llamacpp.so",
+                "modules/rampart-clip.so",
+                "modules/llamacpp/",
                 "modules/rampart-sentencepiece.so",
                 "modules/rampart-onnx.so",
                 "modules/rampart-models.js",
                 "modules/onnx-cu12/",
-                /* shared llama.cpp incl. libggml-cuda.so + llama-server:
-                   ONE copy of the CUDA kernels for llamacpp, clip and the
-                   server (see the CPU entry) */
+                /* linux: this CUDA runtime's ggml backend --
+                   libggml-cuda.so + sm.list -- which rampart-llamacpp.so,
+                   rampart-clip.so and llama-server load at runtime when the
+                   driver and GPU fit (like onnx-cuNN/) */
                 "modules/llamacpp-cu12/",
                 "modules/rampart-ocr.so",
                 "test/llamacpp-test.js",
@@ -522,6 +528,8 @@ module.exports = {
         platforms: /^linux-2_28-(x86_64|arm64)$/,
         symlinks: {
             "modules/rampart-faiss.so":    "rampart-faiss_cu12.so",
+            /* linux ships the module itself (no _cu12 is staged, so these
+               two are skipped there); Windows copies its _cu12 modules */
             "modules/rampart-llamacpp.so": "rampart-llamacpp_cu12.so",
             "modules/rampart-clip.so":     "rampart-clip_cu12.so"
         },
@@ -564,13 +572,16 @@ module.exports = {
            NVIDIA CUDA libs bundled (needs system CUDA 13 + cuDNN 9).
            See the cu12 entry. */
         files: ["modules/rampart-faiss_cu13.so",
-                "modules/rampart-llamacpp_cu13.so",
-                "modules/rampart-clip_cu13.so",
+                /* linux: THE one module + the shared core (see the CPU
+                   entry), so this package is complete on its own */
+                "modules/rampart-llamacpp.so",
+                "modules/rampart-clip.so",
+                "modules/llamacpp/",
                 "modules/rampart-sentencepiece.so",
                 "modules/rampart-onnx.so",
                 "modules/rampart-models.js",
                 "modules/onnx-cu13/",
-                "modules/llamacpp-cu13/",   /* shared llama.cpp, see cu12 */
+                "modules/llamacpp-cu13/",   /* GPU backend, see cu12 */
                 "modules/rampart-ocr.so",
                 "test/llamacpp-test.js",
                 "test/faiss-test.js",

@@ -333,9 +333,11 @@ function buildTarball(name, entry) {
        require().  Refuse instead.  Static builds (mac, freebsd, armv7,
        windows) don't reference libllama.so.1 and need no directory. */
     for (var li = 0; li < staged.length; li++) {
-        var lm = /^modules\/rampart-llamacpp_([A-Za-z0-9_]+)\.so$/.exec(staged[li]);
+        /* the single module (rampart-llamacpp.so) needs modules/llamacpp/; an
+           older per-variant rampart-llamacpp_<v>.so needed modules/llamacpp-<v>/ */
+        var lm = /^modules\/rampart-llamacpp(_[A-Za-z0-9_]+)?\.so$/.exec(staged[li]);
         if (!lm) continue;
-        var ldir = "modules/llamacpp-" + lm[1];
+        var ldir = lm[1] ? "modules/llamacpp-" + lm[1].substring(1) : "modules/llamacpp";
         if (staged.indexOf(ldir) >= 0) continue;
         var g = exec("grep", "-q", "-a", "libllama.so.1", SOURCE + "/" + staged[li]);
         if (g && g.exitStatus === 0)
@@ -377,6 +379,18 @@ function buildTarball(name, entry) {
                 info("    skip symlink (no candidate staged): " + lpath +
                      " -> " + cands.join(" | "));
                 continue;
+            }
+            /* ...except over THE shared-build module: on linux x86_64/arm64
+               rampart-llamacpp.so / rampart-clip.so are the one real module
+               (they link libllama.so.1 from modules/llamacpp/), not a stand-in
+               for a variant -- a leftover old _cpu/_cuNN file must not
+               replace it. */
+            if (staged.indexOf(lpath) >= 0) {
+                var sg = exec("grep", "-q", "-a", "libllama.so.1", dst);
+                if (sg && sg.exitStatus === 0) {
+                    info("    skip symlink (" + lpath + " is the shared-build module): -> " + target);
+                    continue;
+                }
             }
             run("mkdir", ["-p", parent]);
             /* `ln -sfn target dst` -- -s symlink, -f force, -n don't
