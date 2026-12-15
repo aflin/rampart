@@ -270,8 +270,8 @@ function langtoolsPreExtract(name, newEntries) {
     var ut = rampart.utils;
 
     /* The shared llama.cpp dirs this package ships -- modules/llamacpp/ (the
-       core) and modules/llamacpp-<v>/ (a GPU backend; on Windows a variant's
-       DLLs) -- are REPLACED, not extracted over: ggml dlopens every
+       core) and modules/llamacpp-<v>/ (a GPU backend; ggml-cuda + sm.list) --
+       are REPLACED, not extracted over: ggml dlopens every
        libggml-cpu-*.so it finds in the core, so a CPU tier left by an older
        version would load against the new libggml-base.  Same rule as the
        langtools CMake install.  Only names of that exact form are removed. */
@@ -287,13 +287,14 @@ function langtoolsPreExtract(name, newEntries) {
         info("  replacing modules/" + d + "/");
     });
 
-    /* A package that ships the core (linux x86_64/arm64: ONE rampart-llamacpp.so
+    /* A package that ships the core (linux x86_64/arm64, Windows: ONE rampart-llamacpp.so
        and rampart-clip.so over modules/llamacpp/) supersedes the older
        per-variant layout: its rampart-{llamacpp,clip}_<v>.so modules and the
        llamacpp-cpu/ dir they used are dead weight -- and the _cuNN ones would
-       load a llamacpp-cuNN/ that now holds only a GPU backend.  Remove them.
-       (Windows and armv7 packages don't ship modules/llamacpp/: untouched.) */
-    if (gdirs["llamacpp"] && !WIN) {
+       load a llamacpp-cuNN/ that now holds only a GPU backend.  Remove them,
+       and on Windows the langtools-engine-<v>.dll of the first layout there.
+       (armv7 packages don't ship modules/llamacpp/: untouched.) */
+    if (gdirs["llamacpp"]) {
         if (!gdirs["llamacpp-cpu"] && fileExists(PREFIX + "/modules/llamacpp-cpu")) {
             rmrf(PREFIX + "/modules/llamacpp-cpu");
             info("  removed old modules/llamacpp-cpu/");
@@ -302,10 +303,17 @@ function langtoolsPreExtract(name, newEntries) {
             ["cpu", "cu11", "cu12", "cu13"].forEach(function (v) {
                 var f = PREFIX + "/modules/rampart-" + m + "_" + v + ".so";
                 if (fileExists(f)) {
-                    run("rm", ["-f", f]);
+                    rmrf(f);
                     info("  removed old modules/rampart-" + m + "_" + v + ".so");
                 }
             });
+        });
+        if (WIN) ["cu12", "cu13"].forEach(function (v) {
+            var f = PREFIX + "/modules/langtools-engine-" + v + ".dll";
+            if (fileExists(f)) {
+                rmrf(f);
+                info("  removed old modules/langtools-engine-" + v + ".dll");
+            }
         });
     }
 

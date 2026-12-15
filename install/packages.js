@@ -528,23 +528,26 @@ module.exports = {
         platforms: /^linux-2_28-(x86_64|arm64)$/,
         symlinks: {
             "modules/rampart-faiss.so":    "rampart-faiss_cu12.so",
-            /* linux ships the module itself (no _cu12 is staged, so these
-               two are skipped there); Windows copies its _cu12 modules */
+            /* the module itself is shipped where llama.cpp is shared (linux
+               x86_64/arm64, Windows): no _cu12 is staged there, so these
+               two are skipped */
             "modules/rampart-llamacpp.so": "rampart-llamacpp_cu12.so",
             "modules/rampart-clip.so":     "rampart-clip_cu12.so"
         },
-        /* Windows: the three small modules load the CUDA code from DLLs:
-           faiss from langtools-faiss-cuNN.dll beside them, llamacpp and
-           clip from the shared llama.cpp in modules/llamacpp-cuNN/ (as
-           on linux: llama.dll, ggml*.dll, ggml-cuda.dll, llama-server.exe,
-           plus langtools-engine-cuNN.dll, the C++ shims).  The unsuffixed
-           names become copies of the modules at install time.  onnx
+        /* Windows: as on linux, THE one rampart-llamacpp.so /
+           rampart-clip.so and the core, modules/llamacpp/ (llama.dll,
+           ggml*.dll, the ggml-cpu-<isa>.dll tiers, llama-server.exe),
+           plus this CUDA runtime's backend, modules/llamacpp-cuNN/
+           (ggml-cuda.dll + sm.list).  faiss loads its CUDA code from
+           langtools-faiss-cuNN.dll beside the modules; its unsuffixed
+           name becomes a copy of the module at install time.  onnx
            stays the CPU one (no GPU runtime dir). */
         win: {
             platforms: /^windows-x86_64$/,
             files: ["modules/rampart-faiss_cu12.so",
-                    "modules/rampart-llamacpp_cu12.so",
-                    "modules/rampart-clip_cu12.so",
+                    "modules/rampart-llamacpp.so",
+                    "modules/rampart-clip.so",
+                    "modules/llamacpp/",
                     "modules/llamacpp-cu12/",
                     "modules/langtools-faiss-cu12.dll",
                     "modules/rampart-sentencepiece.so",
@@ -597,18 +600,20 @@ module.exports = {
             "modules/rampart-llamacpp.so": "rampart-llamacpp_cu13.so",
             "modules/rampart-clip.so":     "rampart-clip_cu13.so"
         },
-        /* Windows: the three small modules load the CUDA code from DLLs:
-           faiss from langtools-faiss-cuNN.dll beside them, llamacpp and
-           clip from the shared llama.cpp in modules/llamacpp-cuNN/ (as
-           on linux: llama.dll, ggml*.dll, ggml-cuda.dll, llama-server.exe,
-           plus langtools-engine-cuNN.dll, the C++ shims).  The unsuffixed
-           names become copies of the modules at install time.  onnx
+        /* Windows: as on linux, THE one rampart-llamacpp.so /
+           rampart-clip.so and the core, modules/llamacpp/ (llama.dll,
+           ggml*.dll, the ggml-cpu-<isa>.dll tiers, llama-server.exe),
+           plus this CUDA runtime's backend, modules/llamacpp-cuNN/
+           (ggml-cuda.dll + sm.list).  faiss loads its CUDA code from
+           langtools-faiss-cuNN.dll beside the modules; its unsuffixed
+           name becomes a copy of the module at install time.  onnx
            stays the CPU one (no GPU runtime dir). */
         win: {
             platforms: /^windows-x86_64$/,
             files: ["modules/rampart-faiss_cu13.so",
-                    "modules/rampart-llamacpp_cu13.so",
-                    "modules/rampart-clip_cu13.so",
+                    "modules/rampart-llamacpp.so",
+                    "modules/rampart-clip.so",
+                    "modules/llamacpp/",
                     "modules/llamacpp-cu13/",
                     "modules/langtools-faiss-cu13.dll",
                     "modules/rampart-sentencepiece.so",
