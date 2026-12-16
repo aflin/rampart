@@ -354,8 +354,10 @@ module.exports = {
                    libggml-cpu-<isa>.so tiers and llama-server.  The cuNN
                    packages add only a modules/llamacpp-cuNN/ GPU backend,
                    picked at runtime.  Trailing / -> whole dir with its
-                   soname symlinks.  Skip-missing drops it on armv7, mac
-                   and freebsd, which still link ggml statically. */
+                   soname symlinks.  macOS and FreeBSD (static ggml) ship only
+                   a static llama-server here (langtools LT_STATIC_SERVER).
+                   armv7 has none (by choice); skip-missing drops the dir
+                   there. */
                 "modules/llamacpp/",
                 "modules/rampart-sentencepiece.so",
                 /* rampart-onnx: ONE CPU-floor module (static ONNX
