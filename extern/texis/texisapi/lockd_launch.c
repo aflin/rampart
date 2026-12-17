@@ -22,12 +22,13 @@ tx_lockd_resolver_t tx_lockd_resolver_hook = NULL;
  * Run lock daemon
  *
  * @param ddic Handle to data dictionary
+ * @param lockServerAddr Where it is to listen: see TXlockServerParse()
 
  * @return pid of lock daemon, or -1 on error
  **/
 
 PID_T
-TXrunlockdaemon(DDIC *ddic)
+TXrunlockdaemon(DDIC *ddic, const char *lockServerAddr)
 {
 	char *thepath = NULL;
 	int	i;
@@ -91,6 +92,8 @@ TXrunlockdaemon(DDIC *ddic)
 
 		nargs = 0;
 		args[nargs++] = thepath;
+		args[nargs++] = "-a";
+		args[nargs++] = (char *)lockServerAddr;
 		if (hook_used) {
 			if (hook_idle_secs > 0) {
 				htsnpf(idle_arg, sizeof(idle_arg), "%d", hook_idle_secs);
@@ -117,6 +120,8 @@ TXrunlockdaemon(DDIC *ddic)
 				chdir("/");	/* don't sit on NFS */
 				nargs = 0;
 				args[nargs++] = thepath;
+				args[nargs++] = "-a";
+				args[nargs++] = (char *)lockServerAddr;
 				if (hook_used) {
 					if (hook_idle_secs > 0) {
 						htsnpf(idle_arg, sizeof(idle_arg), "%d", hook_idle_secs);

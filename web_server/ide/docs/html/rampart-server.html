@@ -486,8 +486,9 @@ options object.</li>
 <p><strong>Bind and listener</strong></p>
 <ul>
 <li><p class="first"><code class="docutils literal notranslate"><span class="pre">bind</span></code> <em>(per-listener)</em> - An <span class="green">Array</span> of <span class="green">Strings</span>, with
-each <span class="green">String</span> representing an ip address and port.  A single
-<span class="green">String</span> is also accepted, and is equivalent to an
+each <span class="green">String</span> representing an ip address and port, a unix socket
+or an inherited socket (see <a class="reference internal" href="#unix-sockets-and-inherited-sockets">Unix sockets and inherited sockets</a> below).
+A single <span class="green">String</span> is also accepted, and is equivalent to an
 <span class="green">Array</span> of one.  If not
 specified, the server will bind to port 8088 on the loopback device
 (i.e. 127.0.0.1, which is only accessible from the same machine), using
@@ -506,6 +507,50 @@ schema, allowed/rejected keys, and inheritance rules.  Mutually
 exclusive with top-level <code class="docutils literal notranslate"><span class="pre">bind:</span></code>.</p>
 </li>
 </ul>
+<p id="unix-sockets-and-inherited-sockets"><strong>Unix sockets and inherited sockets</strong></p>
+<p>Besides an ip address and port, <code class="docutils literal notranslate"><span class="pre">bind</span></code> accepts these two forms, alone, in
+an <span class="green">Array</span> with other addresses, or in a <code class="docutils literal notranslate"><span class="pre">listen:</span></code> block:</p>
+<ul>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">&quot;unix:/path/to/socket&quot;</span></code> - listen on a unix socket.  The path must be
+absolute, and is limited by the operating system to about 100 bytes.</p>
+<p>The socket file remains when the server stops.  At the next start it is
+replaced if nothing is listening on it.  If a server is, or if the file
+is not a socket, <code class="docutils literal notranslate"><span class="pre">server.start()</span></code> throws an error.</p>
+<p>The file is created with the permissions allowed by the process’s umask.
+A client needs write permission on it to connect.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">&quot;fd:N&quot;</span></code> - listen on a socket which is already open as file descriptor
+<code class="docutils literal notranslate"><span class="pre">N</span></code> (<code class="docutils literal notranslate"><span class="pre">3</span></code> or higher), inherited from the program that started Rampart.
+It must be a stream socket (TCP or unix) that is bound to an address; it
+may be listening already.  This lets a process serve a port that it is
+not itself allowed to open, for example in a sandbox, or with a service
+manager that opens the socket (systemd passes the first one as <code class="docutils literal notranslate"><span class="pre">fd:3</span></code>).</p>
+</li>
+</ul>
+<p>For example, a script can be started with a listening socket as file
+descriptor 3 by this Python launcher:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span> <span class="nn">os</span><span class="o">,</span> <span class="nn">socket</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">socket</span><span class="o">.</span><span class="n">create_server</span><span class="p">((</span><span class="s2">&quot;127.0.0.1&quot;</span><span class="p">,</span> <span class="mi">8088</span><span class="p">))</span>
+<span class="n">os</span><span class="o">.</span><span class="n">dup2</span><span class="p">(</span><span class="n">s</span><span class="o">.</span><span class="n">fileno</span><span class="p">(),</span> <span class="mi">3</span><span class="p">)</span>          <span class="c1"># 3 is inherited by the new program</span>
+<span class="n">os</span><span class="o">.</span><span class="n">set_inheritable</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="bp">True</span><span class="p">)</span>
+<span class="n">os</span><span class="o">.</span><span class="n">execvp</span><span class="p">(</span><span class="s2">&quot;rampart&quot;</span><span class="p">,</span> <span class="p">[</span><span class="s2">&quot;rampart&quot;</span><span class="p">,</span> <span class="s2">&quot;myserver.js&quot;</span><span class="p">])</span>
+</pre></div>
+</div>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="cm">/* myserver.js */</span>
+<span class="nx">server</span><span class="p">.</span><span class="nx">start</span><span class="p">({</span>
+    <span class="nx">bind</span><span class="o">:</span> <span class="p">[</span><span class="s2">&quot;fd:3&quot;</span><span class="p">,</span> <span class="s2">&quot;unix:/tmp/myserver.sock&quot;</span><span class="p">],</span>
+    <span class="nx">map</span><span class="o">:</span>  <span class="p">{</span> <span class="s2">&quot;/&quot;</span><span class="o">:</span> <span class="s2">&quot;/var/www/html&quot;</span> <span class="p">}</span>
+<span class="p">});</span>
+</pre></div>
+</div>
+<p>A client connected through a unix socket has no ip address.  Its <code class="docutils literal notranslate"><span class="pre">req.ip</span></code>
+is <code class="docutils literal notranslate"><span class="pre">&quot;unix:&quot;</span></code> and its <code class="docutils literal notranslate"><span class="pre">req.port</span></code> is <code class="docutils literal notranslate"><span class="pre">0</span></code>, and <code class="docutils literal notranslate"><span class="pre">&quot;unix:&quot;</span></code> is also what
+appears in the access log and in a proxied request’s <code class="docutils literal notranslate"><span class="pre">X-Forwarded-For</span></code>.
+All such clients therefore share one limit under <code class="docutils literal notranslate"><span class="pre">rateLimit</span></code> with
+<code class="docutils literal notranslate"><span class="pre">key:</span> <span class="pre">&quot;ip&quot;</span></code>.</p>
+<p>Neither form can be used for <code class="docutils literal notranslate"><span class="pre">httpRedirect</span></code>, and neither is available on
+Windows.</p>
 <p id="tls-certificates"><strong>TLS / certificates</strong></p>
 <ul>
 <li><p class="first"><code class="docutils literal notranslate"><span class="pre">secure</span></code> <em>(per-listener)</em> - A <span class="green">Boolean</span>, whether to use SSL/TLS
@@ -628,25 +673,36 @@ apply while a handler runs (see <code class="docutils literal notranslate"><span
 timeout/unlimited.</li>
 </ul>
 <p><strong>Process lifecycle</strong></p>
-<ul class="simple">
-<li><code class="docutils literal notranslate"><span class="pre">daemon</span></code> <em>(top-level)</em> - A <span class="green">Boolean</span>, whether to fork and
+<ul>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">daemon</span></code> <em>(top-level)</em> - A <span class="green">Boolean</span>, whether to fork and
 detach from the controlling terminal.  If <code class="docutils literal notranslate"><span class="pre">true</span></code>, the <code class="docutils literal notranslate"><span class="pre">start()</span></code>
 function will return the pid of the server.  Otherwise the pid of
-the current process is returned.  The default is <code class="docutils literal notranslate"><span class="pre">false</span></code>.</li>
-<li><code class="docutils literal notranslate"><span class="pre">user</span></code> <em>(top-level)</em> - A <span class="green">String</span>, the user account which
+the current process is returned.  The default is <code class="docutils literal notranslate"><span class="pre">false</span></code>.</p>
+<p>On Windows, which cannot fork, the daemon is a new, detached
+<code class="docutils literal notranslate"><span class="pre">rampart</span></code> process which runs the same script with the same
+arguments, and <code class="docutils literal notranslate"><span class="pre">start()</span></code> returns once it is listening.  The script
+therefore runs a second time, in the daemon, as far as its
+<code class="docutils literal notranslate"><span class="pre">server.start()</span></code> call: whatever it does before that point is done
+twice.  A script may start several daemon servers, but a daemon
+cannot itself start another.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">user</span></code> <em>(top-level)</em> - A <span class="green">String</span>, the user account which
 the server will switch to after binding to the specified ip address
 and port.  Only valid if server is started as <code class="docutils literal notranslate"><span class="pre">root</span></code>.  This setting
 is used for binding to privileged ports as <code class="docutils literal notranslate"><span class="pre">root</span></code> and then dropping
-privileges.  If the server is started as root, <code class="docutils literal notranslate"><span class="pre">user</span></code> must be set.</li>
-<li><code class="docutils literal notranslate"><span class="pre">appendProcTitle</span></code> <em>(top-level)</em> - A <span class="green">Boolean</span>.  Whether to
+privileges.  If the server is started as root, <code class="docutils literal notranslate"><span class="pre">user</span></code> must be set.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">appendProcTitle</span></code> <em>(top-level)</em> - A <span class="green">Boolean</span>.  Whether to
 append the process title (as seen in utilities like <code class="docutils literal notranslate"><span class="pre">ps</span></code>) with the
 ip address and port number of the server.  The default if not
-specified is <code class="docutils literal notranslate"><span class="pre">false</span></code>.</li>
-<li><code class="docutils literal notranslate"><span class="pre">postForkFunc</span></code> <em>(top-level)</em> - A <span class="green">Function</span>.  Function to be
+specified is <code class="docutils literal notranslate"><span class="pre">false</span></code>.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">postForkFunc</span></code> <em>(top-level)</em> - A <span class="green">Function</span>.  Function to be
 executed after the server forks but before server threads are created,
 if <code class="docutils literal notranslate"><span class="pre">daemon</span></code> is <code class="docutils literal notranslate"><span class="pre">true</span></code>.  It runs <em>before</em> privileges are dropped, so
-when started as <code class="docutils literal notranslate"><span class="pre">root</span></code> it runs as <code class="docutils literal notranslate"><span class="pre">root</span></code>.</li>
-<li><code class="docutils literal notranslate"><span class="pre">preThreadFunc</span></code> <em>(top-level)</em> - A <span class="green">Function</span>.  Function to be
+when started as <code class="docutils literal notranslate"><span class="pre">root</span></code> it runs as <code class="docutils literal notranslate"><span class="pre">root</span></code>.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">preThreadFunc</span></code> <em>(top-level)</em> - A <span class="green">Function</span>.  Function to be
 executed after privileges are dropped (see <code class="docutils literal notranslate"><span class="pre">user</span></code>) but before the
 server threads are created.  It runs in the main script context, so any
 global variables it sets are copied into every server thread (and are
@@ -655,7 +711,8 @@ which runs as <code class="docutils literal notranslate"><span class="pre">root<
 unprivileged <code class="docutils literal notranslate"><span class="pre">user</span></code> - use it for initialization that must not run as
 <code class="docutils literal notranslate"><span class="pre">root</span></code> (for example, loading a model whose GPU/Metal driver is
 unavailable to <code class="docutils literal notranslate"><span class="pre">root</span></code>, or opening files that should be owned by
-<code class="docutils literal notranslate"><span class="pre">user</span></code>).  Runs in both <code class="docutils literal notranslate"><span class="pre">daemon</span></code> and non-daemon mode.</li>
+<code class="docutils literal notranslate"><span class="pre">user</span></code>).  Runs in both <code class="docutils literal notranslate"><span class="pre">daemon</span></code> and non-daemon mode.</p>
+</li>
 </ul>
 <p><strong>Routing and request hooks</strong></p>
 <ul>
@@ -2030,6 +2087,8 @@ buffer.</p>
 <span class="cm">        ipv6 format: [2001:db8::1111:2222]:80</span>
 <span class="cm">        ipv4 format: 127.0.0.1:80</span>
 <span class="cm">        spaces are ignored (i.e. &quot; [ 2001:db8::1111:2222 ] : 80&quot; is ok)</span>
+<span class="cm">        unix socket: unix:/path/to/socket</span>
+<span class="cm">        inherited socket: fd:3</span>
 <span class="cm">    */</span>
     <span class="cm">/* bind to all */</span>
     <span class="nx">bind</span><span class="o">:</span> <span class="p">[</span> <span class="s2">&quot;[::]:8088&quot;</span><span class="p">,</span> <span class="s2">&quot;0.0.0.0:8088&quot;</span> <span class="p">],</span>

@@ -150,6 +150,10 @@ Usage:
 |        |                  | * ``noUpdater`` - :green:`Boolean` - if true, do  |
 |        |                  |   not check for or launch the index monitor       |
 |        |                  |   process.  See `scheduleUpdate()`_ below.        |
+|        |                  | * ``lockServerPort`` - :green:`Number` or         |
+|        |                  |   :green:`String` - The port, or                  |
+|        |                  |   ``"unix:/path"``, of the lock server to use.    |
+|        |                  |   See `The lock server`_ below.                   |
 |        |                  | * **DO NOT USE** the sql command ``GRANT``, and/or|
 |        |                  |   ``user`` and ``pass`` above to implement        |
 |        |                  |   security for your application.                  |
@@ -208,6 +212,94 @@ Example:
 
 	/* create database if it does not exist */
 	var sql = Sql.connect("/path/to/my/db", true);
+
+
+The lock server
+'''''''''''''''
+
+Processes which use the same database coordinate their locks through a
+small daemon, ``texislockd``.  It is started automatically when it is needed
+and exits after 60 seconds with no connections.  Normally nothing needs to
+be configured.
+
+**By default** the lock server is on a port of ``127.0.0.1``.  A new
+connection looks for a running one on ports 40713 down to 40700 and uses the
+first it finds.  If there is none, one is started on the first of those ports
+that is free.  It is usually on 40713, and on a lower port only if
+another program had that one.
+
+**To use a different one**, give its address in either of these:
+
+* The ``lockServerPort`` option of `connection() constructor`_.
+
+* The environment variable ``TEXIS_LOCK_SERVER``, which is also read by
+  ``tsql`` and the other command line utilities.  It is used by connections
+  made without ``lockServerPort``.
+
+The address is a port number on ``127.0.0.1`` (``40800``) or the absolute
+path of a unix socket (``"unix:/path/to/socket"``; not available on
+Windows).  Anything else is an error.
+
+.. code-block:: javascript
+
+	var Sql = require("rampart-sql");
+
+	var sql = new Sql.connection({
+	    path: "/path/to/my/db",
+	    lockServerPort: "unix:/path/to/my/lock.sock"
+	});
+
+or, for a whole script:
+
+.. code-block:: bash
+
+	TEXIS_LOCK_SERVER=40800 rampart myscript.js
+
+If there is no lock server at that address, one is started there, and it is
+started again whenever it is next needed.  If it cannot be reached or
+started, for example because another program is using the port, the connection
+fails with an error.  Another port is not tried.
+
+This is of use where processes must be kept apart, as in a sandbox which
+allows only a particular port or only a unix socket.
+
+.. warning::
+
+    Every process that uses a database must use the same lock server.
+    Processes which use different ones do not see each other's locks, and
+    can corrupt the database.  This is not detected.
+
+Details:
+
+* The address is fixed when the connection is made.  Use of the connection in
+  a :ref:`thread <rampart-thread:Thread Functions>`, and the index monitor it
+  starts (see `scheduleUpdate()`_), use the same one.  A later change to
+  ``TEXIS_LOCK_SERVER`` affects new connections only.
+
+* When set by either method, the address is in the ``lockServer`` property of
+  the connection.
+
+* Choose a port outside 40700 to 40713.  A lock server started inside that range
+  may be found and used by processes which use the default.
+
+* A lock server started by a connection has the privileges of the process
+  that started it.  In a sandbox, that process must be allowed to run
+  ``texislockd`` and to listen on and connect to the address.  For a unix
+  socket it must also be able to create ``<path>.lock`` beside it.
+
+* Alternatively, start the lock server separately.  ``-i 0`` keeps it running
+  when there are no connections:
+
+  .. code-block:: bash
+
+	texislockd -a 40800 -i 0
+	texislockd -a unix:/path/to/my/lock.sock -i 0
+
+* If a program accepts connections on one of the ports but does not answer,
+  the connection fails after 10 seconds rather than going on to the next
+  port, because it may be a lock server that has been suspended.
+
+* Versions of Rampart before this feature use only port 40713.
 
 
 init() constructor

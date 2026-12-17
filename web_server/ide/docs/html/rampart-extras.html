@@ -134,6 +134,7 @@
 <li class="toctree-l3"><a class="reference internal" href="#use-with-the-web-server">Use With the Web Server</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#pre-compiled-caches">Pre-Compiled Caches</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#native-modules-and-daemons">Native Modules and Daemons</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#bundles-on-windows">Bundles on Windows</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#what-is-not-supported">What Is Not Supported</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#running-a-specific-script-from-the-bundle">Running a Specific Script From the Bundle</a></li>
 </ul>
@@ -722,7 +723,8 @@ application by appending a zip archive to it.  Scripts, <code class="docutils li
 JavaScript and native modules, web-server static assets, configuration files
 and any other read-only resources can be packaged inside the zip and loaded
 by the runtime through a virtual <code class="docutils literal notranslate"><span class="pre">:zip:/</span></code> namespace.</p>
-<p>The resulting binary is a normal executable on Linux, macOS and FreeBSD.
+<p>The resulting binary is a normal executable on Linux, macOS and FreeBSD
+(for Windows see “Bundles on Windows” below).
 It can be copied or renamed, and runs without an installer or external
 files (other than what the application itself requires from disk at
 runtime, such as databases or log files).</p>
@@ -1013,6 +1015,53 @@ process and shared by all worker threads.</p>
 lock daemon) when needed: the bundled binary is extracted, <code class="docutils literal notranslate"><span class="pre">exec</span></code>ed
 with a self-unlink flag, and removes its own on-disk file once running.
 Like any <code class="docutils literal notranslate"><span class="pre">texislockd</span></code>, it exits after 60 seconds with no connections.</p>
+</div>
+<div class="section" id="bundles-on-windows">
+<h3>Bundles on Windows<a class="headerlink" href="#bundles-on-windows" title="Permalink to this headline">¶</a></h3>
+<p>A bundle is built the same way on Windows, and is still one file to hand
+out:</p>
+<div class="highlight-bat notranslate"><div class="highlight"><pre><span></span><span class="c1">rem tar.exe ships with Windows 10 and 11 and writes zip archives</span>
+<span class="k">cd</span> mybundle
+tar -a -c -f ..\payload.zip *
+<span class="k">cd</span> ..
+<span class="k">copy</span> /b C:\path\to\rampart.exe + payload.zip myapp.exe
+</pre></div>
+</div>
+<p>It runs differently.  On Windows a native module is tied by name to the
+program that loads it, and a module may bring DLLs of its own that must sit
+beside it, so the payload cannot be used from inside the executable.
+Instead the bundle is a launcher:</p>
+<ul class="simple">
+<li>The first time <code class="docutils literal notranslate"><span class="pre">myapp.exe</span></code> runs, it writes its payload, and a
+<code class="docutils literal notranslate"><span class="pre">rampart.exe</span></code>, to a directory named after itself: <code class="docutils literal notranslate"><span class="pre">myapp\</span></code> beside
+<code class="docutils literal notranslate"><span class="pre">myapp.exe</span></code>.</li>
+<li>It then starts <code class="docutils literal notranslate"><span class="pre">myapp\rampart.exe</span></code> with the same command line, input and
+output, waits for it, and exits with its exit code.  Later runs skip the
+first step.</li>
+<li>When <code class="docutils literal notranslate"><span class="pre">myapp.exe</span></code> is replaced by a newer one, the directory is replaced
+on the next run.</li>
+</ul>
+<p>For the script nothing changes.  <code class="docutils literal notranslate"><span class="pre">:zip:/</span></code> paths, <code class="docutils literal notranslate"><span class="pre">require()</span></code>,
+<code class="docutils literal notranslate"><span class="pre">process.scriptPath</span></code> (<code class="docutils literal notranslate"><span class="pre">:zip:</span></code>), <code class="docutils literal notranslate"><span class="pre">payloadList()</span></code> and the entry-script
+rules above all behave as on the other platforms; the files are read from
+the directory and are still read-only through <code class="docutils literal notranslate"><span class="pre">:zip:/</span></code>.  A bundle written
+for Linux runs unchanged.</p>
+<p>Details:</p>
+<ul class="simple">
+<li>If <code class="docutils literal notranslate"><span class="pre">myapp.exe</span></code> is somewhere its user cannot write (<code class="docutils literal notranslate"><span class="pre">C:\Program</span> <span class="pre">Files</span></code>,
+a read-only share), or a file or folder named <code class="docutils literal notranslate"><span class="pre">myapp</span></code> is already there
+and was not made by the bundle, the payload goes to
+<code class="docutils literal notranslate"><span class="pre">%LOCALAPPDATA%\rampart\bundles\myapp-&lt;hash&gt;\</span></code> instead.  The launcher
+never replaces or removes a directory it did not create.</li>
+<li>The directory stays until it is deleted.  Deleting it is harmless: it is
+written again on the next run.</li>
+<li>Put a module’s own DLLs in the payload beside the module
+(<code class="docutils literal notranslate"><span class="pre">onnxruntime.dll</span></code> with <code class="docutils literal notranslate"><span class="pre">rampart-onnx.so</span></code>, for example), and
+<code class="docutils literal notranslate"><span class="pre">texislockd.exe</span></code> at the root if the bundle uses <code class="docutils literal notranslate"><span class="pre">rampart-sql</span></code>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">rampart.exe</span></code> and the modules need nothing else from the build machine:
+the compiler’s runtime is linked into them.</li>
+<li>Each run is two processes.  The second is ended if the first is.</li>
+</ul>
 </div>
 <div class="section" id="what-is-not-supported">
 <h3>What Is Not Supported<a class="headerlink" href="#what-is-not-supported" title="Permalink to this headline">¶</a></h3>

@@ -923,27 +923,55 @@ the <code class="docutils literal notranslate"><span class="pre">txn</span></cod
 <dd><p class="first">This can be used to have <a class="reference internal" href="rampart-server.html#the-rampart-server-http-module"><span class="std std-ref">The rampart-server HTTP module</span></a>
 serve content directly from the disk with no copies. In order to do so,
 the <code class="docutils literal notranslate"><span class="pre">txn</span></code> variable must stay in scope until the content is served.</p>
-<p class="last">In the following example, <code class="docutils literal notranslate"><span class="pre">setTimeout</span></code> is used to keep the <code class="docutils literal notranslate"><span class="pre">txn</span></code>
-object in scope until after the http transaction is complete.  Otherwise
-the transaction would be automatically closed upon the return of the
-function and the contents of the buffer would be invalid and reset to
-zero length.</p>
+<p>In the following example, <code class="docutils literal notranslate"><span class="pre">setTimeout</span></code> is used to keep the <code class="docutils literal notranslate"><span class="pre">txn</span></code>
+object in scope after the callback returns.  Otherwise the transaction
+would be automatically closed upon the return of the function and the
+contents of the buffer would be invalid and reset to zero length.</p>
+<p>Two rules apply:</p>
+<ul class="last simple">
+<li>A thread can have one transaction open on an environment.  The timer
+does not always run before the same server thread is given its next
+request (two connections that are ready in the same pass of the event
+loop are both served before any timer), and that request would then
+fail with “this thread has a transaction open”.  So the callback
+first commits the transaction its previous request left open.  A
+variable outside the callback is separate for each server thread.</li>
+<li>The reply is sent from the mapped file, and sending can continue
+after the transaction is committed.  The bytes stay correct for as
+long as the stored value is not replaced or deleted.  Do not serve a
+value in this way while other code may be writing it.</li>
+</ul>
 </dd>
 </dl>
-<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="cm">/* callback function for the rampart-server module */</span>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="cm">/* one per server thread */</span>
+<span class="kd">var</span> <span class="nx">lastTxn</span><span class="p">;</span>
+
+<span class="kd">function</span> <span class="nx">endTxn</span><span class="p">(</span><span class="nx">txn</span><span class="p">)</span>
+<span class="p">{</span>
+    <span class="k">if</span> <span class="p">(</span><span class="nx">lastTxn</span> <span class="o">===</span> <span class="nx">txn</span><span class="p">)</span>
+    <span class="p">{</span>
+        <span class="nx">lastTxn</span> <span class="o">=</span> <span class="kc">undefined</span><span class="p">;</span>
+        <span class="nx">txn</span><span class="p">.</span><span class="nx">commit</span><span class="p">();</span>
+    <span class="p">}</span>
+<span class="p">}</span>
+
+<span class="cm">/* callback function for the rampart-server module */</span>
 <span class="kd">function</span> <span class="nx">cb</span> <span class="p">(</span><span class="nx">req</span><span class="p">)</span>
 <span class="p">{</span>
-    <span class="kd">var</span> <span class="nx">txn</span> <span class="o">=</span> <span class="k">new</span> <span class="nx">lmdb</span><span class="p">.</span><span class="nx">transaction</span><span class="p">(</span><span class="kc">false</span><span class="p">);</span>
+    <span class="cm">/* the timer of this thread&#39;s last request may not have run yet */</span>
+    <span class="k">if</span> <span class="p">(</span><span class="nx">lastTxn</span><span class="p">)</span>
+        <span class="nx">endTxn</span><span class="p">(</span><span class="nx">lastTxn</span><span class="p">);</span>
+
+    <span class="kd">var</span> <span class="nx">txn</span> <span class="o">=</span> <span class="nx">lastTxn</span> <span class="o">=</span> <span class="k">new</span> <span class="nx">lmdb</span><span class="p">.</span><span class="nx">transaction</span><span class="p">(</span><span class="kc">false</span><span class="p">);</span>
     <span class="cm">/* get a mmap backed reference to our data */</span>
     <span class="kd">var</span> <span class="nx">refbuf</span> <span class="o">=</span> <span class="nx">txn</span><span class="p">.</span><span class="nx">getRef</span><span class="p">(</span><span class="s2">&quot;myjpg&quot;</span><span class="p">);</span>
 
-    <span class="cm">/* close transaction after http request is served. *</span>
-<span class="cm">     * The setTimeout function is inserted into the    *</span>
-<span class="cm">     * event loop and will be run after the http reply *</span>
-<span class="cm">     * is sent to the client.                          */</span>
+    <span class="cm">/* Close the transaction after this callback returns. *</span>
+<span class="cm">     * The setTimeout function is inserted into the event *</span>
+<span class="cm">     * loop of this thread.                               */</span>
     <span class="nx">setTimeout</span><span class="p">(</span>
         <span class="kd">function</span><span class="p">()</span> <span class="p">{</span>
-            <span class="nx">txn</span><span class="p">.</span><span class="nx">commit</span><span class="p">();</span>
+            <span class="nx">endTxn</span><span class="p">(</span><span class="nx">txn</span><span class="p">);</span>
         <span class="p">},</span>
         <span class="mi">0</span>
     <span class="p">);</span>

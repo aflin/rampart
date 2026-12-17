@@ -566,6 +566,11 @@ Installing Python Packages
     * ``python3r`` - the bundled Python interpreter, with the same module
       search path as `python.import()`_.
 
+    On Windows these are ``pip3r.cmd`` and ``python3r.cmd``, and are used
+    in the same way (``pip3r install numpy``).  The Python there is the
+    standard CPython for 64-bit Windows, so packages are installed from
+    the ordinary ``win_amd64`` wheels.
+
     Where packages are installed depends on whether the rampart
     installation is writable:
 
@@ -573,7 +578,9 @@ Installing Python Packages
       in your home directory, or pip3r is run as root), packages are
       installed system-wide inside the rampart installation.
     * Otherwise pip falls back to a per-user installation in
-      ``~/.rampart/modules/python3-lib``.
+      ``~/.rampart/modules/python3-lib`` (on Windows,
+      ``%USERPROFILE%\.rampart\modules\python3-lib``, or under ``%HOME%``
+      if that is set).
 
     Both locations are automatically included in the module search path of
     the embedded interpreter, with per-user packages taking precedence.

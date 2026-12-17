@@ -40,6 +40,10 @@
 #include <netinet/in.h>
 #endif
 
+#if !defined(NO_SYS_UN) && !defined(_WIN32)
+#include <sys/un.h>
+#endif
+
 #include <pwd.h>
 
 #include "evhtp/evhtp.h"
@@ -858,12 +862,15 @@ static int compress_resp(evhtp_request_t *req, int level, void **outbuf)
     return outlen;
 }
 
+/* A client on a unix socket has no address: "unix:", as nginx has it */
 void sa_to_string(void *sa, char *buf, size_t bufsz)
 {
     if (((struct sockaddr *)sa)->sa_family == AF_INET6)
         inet_ntop(AF_INET6, &((struct sockaddr_in6 *)sa)->sin6_addr, buf, bufsz);
-    else
+    else if (((struct sockaddr *)sa)->sa_family == AF_INET)
         inet_ntop(AF_INET, &((struct sockaddr_in *)sa)->sin_addr, buf, bufsz);
+    else
+        snprintf(buf, bufsz, "unix:");
 }
 
 #define printerr(args...) do {\
@@ -8115,8 +8122,15 @@ static void http_callback(evhtp_request_t *req, void *arg)
    so any ordering drift fails loudly instead of attaching the wrong socket.
    Only the legacy bind: path uses this for now -- listen mode and httpRedirect
    get -1 from prebind_take() and fall back to a live evhtp_bind_socket(). */
+
+/* Holds any bind address: "1.2.3.4", "ipv6:::1", "fd:3", or "unix:/path",
+   whose path can be about 108 bytes at most. */
+#define BINDADDRSZ 256
+#define BIND_IS_UNIX(a) (!strncmp((a), "unix:", 5))
+#define BIND_IS_FD(a)   (!strncmp((a), "fd:", 3))
+
 typedef struct {
-    char            ipport[INET6_ADDRSTRLEN + 8];
+    char            ipport[BINDADDRSZ];
     uint16_t        port;
     evutil_socket_t fd;
 } rp_prebound_t;
@@ -8128,8 +8142,7 @@ static int            rp_prebound_used = 0;
 static void prebind_push(const char *ip, uint16_t port, evutil_socket_t fd)
 {
     REMALLOC(rp_prebound, sizeof(rp_prebound_t) * (rp_prebound_n + 1));
-    strncpy(rp_prebound[rp_prebound_n].ipport, ip, INET6_ADDRSTRLEN + 7);
-    rp_prebound[rp_prebound_n].ipport[INET6_ADDRSTRLEN + 7] = '\0';
+    snprintf(rp_prebound[rp_prebound_n].ipport, BINDADDRSZ, "%s", ip);
     rp_prebound[rp_prebound_n].port = port;
     rp_prebound[rp_prebound_n].fd   = fd;
     rp_prebound_n++;
@@ -8157,6 +8170,117 @@ static evutil_socket_t prebind_take(const char *ip, uint16_t port)
     return p->fd;
 }
 
+/* "unix:/path".  The file stays when the server ends (by a signal, usually),
+   so one that nothing answers on is replaced; one in use is not. */
+static evutil_socket_t prebind_unix(const char *baddr)
+{
+#if defined(NO_SYS_UN) || defined(_WIN32)
+    errno = EAFNOSUPPORT;
+    return -1;
+#else
+    const char *path = baddr + 5;
+    struct sockaddr_un sun;
+    struct stat st;
+    evutil_socket_t fd;
+    int r;
+
+    if (strlen(path) >= sizeof(sun.sun_path))
+    {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    if (lstat(path, &st) == 0)
+    {
+        if (!S_ISSOCK(st.st_mode))
+        {
+            errno = EEXIST;
+            return -1;
+        }
+        memset(&sun, 0, sizeof(sun));
+        sun.sun_family = AF_UNIX;
+        strcpy(sun.sun_path, path);
+        if ((fd = socket(AF_UNIX, SOCK_STREAM, 0)) == -1)
+            return -1;
+        evutil_make_socket_nonblocking(fd);     /* a full queue is also in use */
+        r = connect(fd, (struct sockaddr *)&sun, sizeof(sun)) == 0 ? EADDRINUSE : errno;
+        if (r == EAGAIN || r == EINPROGRESS)
+            r = EADDRINUSE;
+        close(fd);
+        if (r != ECONNREFUSED)
+        {
+            errno = r;
+            return -1;
+        }
+        if (unlink(path) == -1)
+            return -1;
+    }
+    return evhtp_prebind_socket(baddr, 0);
+#endif
+}
+
+/* "fd:N": a socket made by whatever started us, and bound if not listening */
+static evutil_socket_t prebind_fd(const char *baddr)
+{
+#ifdef _WIN32
+    errno = EOPNOTSUPP;
+    return -1;
+#else
+    struct sockaddr_storage ss;
+    socklen_t len = sizeof(int);
+    int type = 0, i, fd = atoi(baddr + 3);
+
+    for (i = 0; i < rp_prebound_n; i++)
+        if (rp_prebound[i].fd == fd)        /* named twice, or one of ours */
+        {
+            errno = EADDRINUSE;
+            return -1;
+        }
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) == -1)
+        return -1;                          /* EBADF, ENOTSOCK */
+    memset(&ss, 0, sizeof(ss));
+    len = sizeof(ss);
+    if (type != SOCK_STREAM || getsockname(fd, (struct sockaddr *)&ss, &len) == -1 ||
+        (ss.ss_family == AF_INET  && !((struct sockaddr_in *)&ss)->sin_port) ||
+        (ss.ss_family == AF_INET6 && !((struct sockaddr_in6 *)&ss)->sin6_port))
+    {
+        errno = EINVAL;                     /* not a bound stream socket */
+        return -1;
+    }
+    len = sizeof(ss);
+    if (getpeername(fd, (struct sockaddr *)&ss, &len) == 0)
+    {
+        errno = EISCONN;                    /* a connection, not a listener */
+        return -1;
+    }
+    signal(SIGPIPE, SIG_IGN);               /* as evhtp does when it binds */
+    evutil_make_socket_closeonexec(fd);
+    evutil_make_socket_nonblocking(fd);
+    return fd;
+#endif
+}
+
+static evutil_socket_t prebind(const char *ip, uint16_t port)
+{
+    if (BIND_IS_UNIX(ip))
+        return prebind_unix(ip);
+    if (BIND_IS_FD(ip))
+        return prebind_fd(ip);
+    return evhtp_prebind_socket(ip, port);
+}
+
+/* For messages: "1.2.3.4 port 80", "[::1] port 80", "unix:/path", "fd:3" */
+static const char *bind_desc(const char *ip, uint16_t port, char *buf, size_t bufsz)
+{
+    if (BIND_IS_UNIX(ip) || BIND_IS_FD(ip))
+        snprintf(buf, bufsz, "%s", ip);
+    else if (!strncmp("ipv6:", ip, 5))
+        snprintf(buf, bufsz, "[%s] port %d", ip + 5, (int)port);
+    else
+        snprintf(buf, bufsz, "%s port %d", ip, (int)port);
+    return buf;
+}
+#define BINDDESC(ip, port) bind_desc((ip), (port), (char [BINDADDRSZ + 16]){0}, BINDADDRSZ + 16)
+
 /* bind to addr and port.  Return mallocd string of addr, which
    in the case of ipv6 may differ from ip passed to function */
 
@@ -8176,8 +8300,19 @@ char *bind_sock_port(evhtp_t *htp, const char *ip, uint16_t port, int backlog)
             return NULL;
         }
     }
+    else if (BIND_IS_UNIX(ip) || BIND_IS_FD(ip))
+        return NULL;        /* always bound up front */
     else if (evhtp_bind_socket(htp, ip, port, backlog) != 0)
         return NULL;
+
+    if (BIND_IS_UNIX(ip) || BIND_IS_FD(ip))
+    {
+        if (port)
+            fprintf(access_fh, "binding to %s port %d\n", ip, port);
+        else
+            fprintf(access_fh, "binding to %s\n", ip);
+        return strdup(ip);
+    }
 
     if (getsockname(
             evconnlistener_get_fd(htp->servers[htp->nservers-1]),
@@ -8979,46 +9114,85 @@ static void proc_mimes(duk_context *ctx)
     */
 }
 
-#define getipport(sfn) do {\
-     if(!sfn) RP_THROW(ctx, "Invalid ip/port specification\n");\
-     char *p, *e;\
-     char ibuf[INET6_ADDRSTRLEN]={0};\
-     char *s=(char*)(sfn);\
-     memset(ipany,0,INET6_ADDRSTRLEN + 5);\
-     p=ibuf;\
-     while(*s) {\
-         if(!isspace(*s)) {*p=*s;p++;}\
-         s++;\
-     }\
-     s=ibuf;\
-     if(*s == '['){\
-         s++;\
-         strcpy(ipany,"ipv6:");\
-         e=p=strchr(s,']');\
-         if(!p)\
-             RP_THROW(ctx,"server.start() - invalid ipv6 address for option bind. Brackets required.");\
-         strncpy(&ipany[5], s, e-s );\
-         *(ipany + 5 + ( e - s ))='\0';\
-         p++;\
-         if(*p != ':')\
-             RP_THROW(ctx,"server.start() - option bind value must be in format \"ip:port\"");\
-         p++;\
-         if(!isdigit(*p))\
-             RP_THROW(ctx,"server.start() - option bind value must be in format \"ip:port\"");\
-         port=(uint16_t)strtol(p, NULL, 10);\
-     } else {\
-         e=p=strrchr(s,':');\
-         if(!p)\
-             RP_THROW(ctx,"server.start() - option bind value must be in format \"ip:port\"");\
-         strncpy(ipany, s, e-s );\
-         *(ipany + ( e - s ))='\0';\
-         p++;\
-         if(!isdigit(*s))\
-             RP_THROW(ctx,"server.start() - option bind value must be in format \"ip:port\"");\
-         port=(uint16_t)strtol(p, NULL, 10);\
-     }\
-     if(!strlen(ipany)) RP_THROW(ctx, "Error parsing ip address from %s", sfn);\
-} while(0)
+/* Parse a bind address: "ip:port", "[ipv6]:port", "unix:/path" or "fd:N".
+   Sets ipany (BINDADDRSZ bytes) to "ip", "ipv6:ip", "unix:/path" or "fd:N",
+   and *port to the port; 0 for unix:, and for an fd: that is a unix socket. */
+static void parse_bind(duk_context *ctx, const char *str, char *ipany, uint16_t *port)
+{
+    char buf[BINDADDRSZ], *s = buf, *p, *e;
+    const char *in;
+    long n;
+
+    if (!str)
+        RP_THROW(ctx, "Invalid ip/port specification\n");
+
+    for (in = str; isspace((unsigned char)*in); in++);
+    if (BIND_IS_UNIX(in))
+    {
+        if (in[5] != '/')
+            RP_THROW(ctx, "server.start() - option bind: \"unix:\" needs an absolute path, as in \"unix:/path/to/socket\"");
+        if (strlen(in) >= BINDADDRSZ)
+            RP_THROW(ctx, "server.start() - option bind: socket path too long: %s", in + 5);
+        strcpy(ipany, in);
+        *port = 0;
+        return;
+    }
+
+    /* white space is ignored anywhere */
+    for (p = buf; *in && p < buf + sizeof(buf) - 1; in++)
+        if (!isspace((unsigned char)*in))
+            *p++ = *in;
+    *p = '\0';
+
+    if (BIND_IS_FD(s))
+    {
+        struct sockaddr_storage ss;
+        socklen_t len = sizeof(ss);
+
+        n = strtol(s + 3, &e, 10);
+        if (!isdigit((unsigned char)s[3]) || *e || n < 3 || n > INT_MAX)
+            RP_THROW(ctx, "server.start() - option bind: \"fd:\" needs the number (3 or more) of an open socket, as in \"fd:3\"");
+        snprintf(ipany, BINDADDRSZ, "fd:%ld", n);
+        *port = 0;
+        memset(&ss, 0, sizeof(ss));
+        if (getsockname((int)n, (struct sockaddr *)&ss, &len) == 0)
+        {
+            if (ss.ss_family == AF_INET)
+                *port = ntohs(((struct sockaddr_in *)&ss)->sin_port);
+            else if (ss.ss_family == AF_INET6)
+                *port = ntohs(((struct sockaddr_in6 *)&ss)->sin6_port);
+        }
+        return;
+    }
+
+    if (*s == '[')
+    {
+        s++;
+        e = strchr(s, ']');
+        if (!e)
+            RP_THROW(ctx, "server.start() - invalid ipv6 address for option bind. Brackets required.");
+        *e = '\0';
+        p = e + 1;
+        snprintf(ipany, BINDADDRSZ, "ipv6:%.200s", s);
+        if (*p != ':')
+            RP_THROW(ctx, "server.start() - option bind value must be in format \"ip:port\", \"unix:/path\" or \"fd:N\"");
+        p++;
+    }
+    else
+    {
+        p = strrchr(s, ':');
+        if (!p || !isdigit((unsigned char)*s))
+            RP_THROW(ctx, "server.start() - option bind value must be in format \"ip:port\", \"unix:/path\" or \"fd:N\"");
+        *p++ = '\0';
+        strcpy(ipany, s);
+    }
+    if (!isdigit((unsigned char)*p))
+        RP_THROW(ctx, "server.start() - option bind value must be in format \"ip:port\", \"unix:/path\" or \"fd:N\"");
+    *port = (uint16_t)strtol(p, NULL, 10);
+    if (!strlen(ipany))
+        RP_THROW(ctx, "Error parsing ip address from %s", str);
+}
+#define getipport(sfn) parse_bind(ctx, (sfn), ipany, &port)
 
 #define DIRLISTFUNC \
 "    function (req) {\n"\
@@ -9326,13 +9500,13 @@ static void listen_bind_block_to_htp_(duk_context *ctx, evhtp_t *htp,
     /* Bind entries. */
     duk_get_prop_string(ctx, -1, "bind");
     if (duk_is_string(ctx, -1)) {
-        char ipany[INET6_ADDRSTRLEN + 5] = {0};
+        char ipany[BINDADDRSZ] = {0};
         uint16_t port = 0;
         char *ip_addr = NULL;
         getipport(duk_get_string(ctx, -1));
         if (!(ip_addr = bind_sock_port(htp, ipany, port, SOCKBACKLOG))) {
-            RP_THROW(ctx, "server.start: listen[%d]: could not bind to %s port %d",
-                     block_idx, ipany, port);
+            RP_THROW(ctx, "server.start: listen[%d]: could not bind to %s",
+                     block_idx, BINDDESC(ipany, port));
         }
         free(ip_addr);
     } else {
@@ -9340,13 +9514,13 @@ static void listen_bind_block_to_htp_(duk_context *ctx, evhtp_t *htp,
         duk_size_t n = duk_get_length(ctx, -1);
         for (duk_uarridx_t i = 0; i < (duk_uarridx_t)n; i++) {
             duk_get_prop_index(ctx, -1, i);
-            char ipany[INET6_ADDRSTRLEN + 5] = {0};
+            char ipany[BINDADDRSZ] = {0};
             uint16_t port = 0;
             char *ip_addr = NULL;
             getipport(duk_get_string(ctx, -1));
             if (!(ip_addr = bind_sock_port(htp, ipany, port, SOCKBACKLOG))) {
-                RP_THROW(ctx, "server.start: listen[%d].bind[%u]: could not bind to %s port %d",
-                         block_idx, (unsigned)i, ipany, port);
+                RP_THROW(ctx, "server.start: listen[%d].bind[%u]: could not bind to %s",
+                         block_idx, (unsigned)i, BINDDESC(ipany, port));
             }
             free(ip_addr);
             duk_pop(ctx);
@@ -9365,23 +9539,23 @@ static void listen_prebind_block_(duk_context *ctx, duk_idx_t listen_idx, int bl
     duk_get_prop_index(ctx, listen_idx, (duk_uarridx_t)block_idx);
     duk_get_prop_string(ctx, -1, "bind");
     if (duk_is_string(ctx, -1)) {
-        char ipany[INET6_ADDRSTRLEN + 5] = {0};
+        char ipany[BINDADDRSZ] = {0};
         uint16_t port = 0;
         evutil_socket_t fd;
         getipport(duk_get_string(ctx, -1));
-        if ((fd = evhtp_prebind_socket(ipany, port)) == -1)
-            RP_THROW(ctx, "server.start: listen[%d]: could not bind to %s port %d", block_idx, ipany, port);
+        if ((fd = prebind(ipany, port)) == -1)
+            RP_THROW(ctx, "server.start: listen[%d]: could not bind to %s: %s", block_idx, BINDDESC(ipany, port), strerror(errno));
         prebind_push(ipany, port, fd);
     } else {
         duk_size_t n = duk_get_length(ctx, -1);
         for (duk_uarridx_t i = 0; i < (duk_uarridx_t)n; i++) {
             duk_get_prop_index(ctx, -1, i);
-            char ipany[INET6_ADDRSTRLEN + 5] = {0};
+            char ipany[BINDADDRSZ] = {0};
             uint16_t port = 0;
             evutil_socket_t fd;
             getipport(duk_get_string(ctx, -1));
-            if ((fd = evhtp_prebind_socket(ipany, port)) == -1)
-                RP_THROW(ctx, "server.start: listen[%d].bind[%u]: could not bind to %s port %d", block_idx, (unsigned)i, ipany, port);
+            if ((fd = prebind(ipany, port)) == -1)
+                RP_THROW(ctx, "server.start: listen[%d].bind[%u]: could not bind to %s: %s", block_idx, (unsigned)i, BINDDESC(ipany, port), strerror(errno));
             prebind_push(ipany, port, fd);
             duk_pop(ctx);
         }
@@ -9605,7 +9779,7 @@ duk_ret_t duk_server_start(duk_context *ctx)
     duk_idx_t ob_idx = -1;
     char *ipv6 = "ipv6:::1";
     char *ipv4 = "127.0.0.1";
-    char ipany[INET6_ADDRSTRLEN + 5]={0};
+    char ipany[BINDADDRSZ]={0};
     char *ip_addr = NULL;
     uint16_t port = 8088;
     int nthr=0, mapsort=1;
@@ -9996,7 +10170,12 @@ duk_ret_t duk_server_start(duk_context *ctx)
             duk_pop(ctx);
 
             if(settitle)
-                setproctitle("rampart %s %s:%d", RP_script, ipany, port);
+            {
+                if (BIND_IS_UNIX(ipany) || BIND_IS_FD(ipany))
+                    setproctitle("rampart %s %s", RP_script, ipany);
+                else
+                    setproctitle("rampart %s %s:%d", RP_script, ipany, port);
+            }
             else
                 setproctitle("%s %s", rampart_argv[0], RP_script); //full path of script
 
@@ -10261,6 +10440,8 @@ duk_ret_t duk_server_start(duk_context *ctx)
                 /* getipport writes into the function's own ipany[] + port locals,
                    so snapshot afterwards. */
                 getipport(duk_get_string(ctx, -1));
+                if (BIND_IS_UNIX(ipany) || BIND_IS_FD(ipany))
+                    RP_THROW(ctx, "server.start: httpRedirect must be a port number or an 'ip:port' string");
                 http_redirect_port = port;
                 http_redirect_bind_ip = strdup(ipany);
             } else if (duk_is_object(ctx, -1) && !duk_is_array(ctx, -1) && !duk_is_function(ctx, -1)) {
@@ -10281,6 +10462,8 @@ duk_ret_t duk_server_start(duk_context *ctx)
                         if (!duk_is_string(ctx, -1))
                             RP_THROW(ctx, "server.start: httpRedirect.bind must be an 'ip:port' string");
                         getipport(duk_get_string(ctx, -1));
+                        if (BIND_IS_UNIX(ipany) || BIND_IS_FD(ipany))
+                            RP_THROW(ctx, "server.start: httpRedirect.bind must be an 'ip:port' string");
                         http_redirect_port = port;
                         http_redirect_bind_ip = strdup(ipany);
                         got_port = 1;
@@ -10389,7 +10572,7 @@ duk_ret_t duk_server_start(duk_context *ctx)
     if (listen_block_count == 0)
     {
         uint16_t saved_port = port;
-        char     saved_ipany[INET6_ADDRSTRLEN + 5];
+        char     saved_ipany[BINDADDRSZ];
         memcpy(saved_ipany, ipany, sizeof saved_ipany);
 
         if (duk_rp_GPS_icase(ctx, ob_idx, "bind"))
@@ -10398,8 +10581,8 @@ duk_ret_t duk_server_start(duk_context *ctx)
             {
                 evutil_socket_t fd;
                 getipport(duk_get_string(ctx, -1));
-                if ((fd = evhtp_prebind_socket(ipany, port)) == -1)
-                    RP_THROW(ctx, "server.start: could not bind to %s port %d", ipany, port);
+                if ((fd = prebind(ipany, port)) == -1)
+                    RP_THROW(ctx, "server.start: could not bind to %s: %s", BINDDESC(ipany, port), strerror(errno));
                 prebind_push(ipany, port, fd);
             }
             else if (duk_is_array(ctx, -1))
@@ -10411,8 +10594,8 @@ duk_ret_t duk_server_start(duk_context *ctx)
                     {
                         evutil_socket_t fd;
                         getipport(duk_get_string(ctx, -1));
-                        if ((fd = evhtp_prebind_socket(ipany, port)) == -1)
-                            RP_THROW(ctx, "server.start: could not bind to %s port %d", ipany, port);
+                        if ((fd = prebind(ipany, port)) == -1)
+                            RP_THROW(ctx, "server.start: could not bind to %s: %s", BINDDESC(ipany, port), strerror(errno));
                         prebind_push(ipany, port, fd);
                     }
                     duk_pop(ctx);
@@ -12108,16 +12291,7 @@ duk_ret_t duk_server_start(duk_context *ctx)
             {
                 getipport(duk_get_string(ctx,-1));
                 if (!(ip_addr = bind_sock_port(htp, ipany, port, SOCKBACKLOG)))
-                {
-                    if (!strncmp("ipv6:",ipany,5))
-                    {
-                        RP_THROW(ctx, "server.start: could not bind to [%s] port %d", ipany+5, port);
-                    }
-                    else
-                    {
-                        RP_THROW(ctx, "server.start: could not bind to %s port %d", ipany, port);
-                    }
-                }
+                    RP_THROW(ctx, "server.start: could not bind to %s", BINDDESC(ipany, port));
                 free(ip_addr);
                 ip_addr=NULL;
             }
@@ -12130,16 +12304,7 @@ duk_ret_t duk_server_start(duk_context *ctx)
                     {
                         getipport(duk_get_string(ctx,-1));
                         if (!(ip_addr = bind_sock_port(htp, ipany, port, SOCKBACKLOG)))
-                        {
-                            if (!strncmp("ipv6:",ipany,5))
-                            {
-                                RP_THROW(ctx, "server.start: could not bind to [%s] port %d", ipany+5, port);
-                            }
-                            else
-                            {
-                                RP_THROW(ctx, "server.start: could not bind to %s port %d", ipany, port);
-                            }
-                        }
+                            RP_THROW(ctx, "server.start: could not bind to %s", BINDDESC(ipany, port));
                         free(ip_addr);
                         ip_addr=NULL;
                     }

@@ -3448,7 +3448,10 @@ htp__accept_cb_(struct evconnlistener * serv, int fd, struct sockaddr * s, int s
 
     log_debug("fd = %d, conn = %p", fd, connection);
 
-    connection->saddr = htp__malloc_(sl);
+    /* rampart: room for any address type, zeroed: a client on a unix socket
+     * has a 2 byte address, or none, and readers look past that */
+    connection->saddr = htp__calloc_(1, sl > (int)sizeof(struct sockaddr_storage) ?
+                                     (size_t)sl : sizeof(struct sockaddr_storage));
 
     if (evhtp_unlikely(connection->saddr == NULL)) {
         /* should probably start doing error callbacks */

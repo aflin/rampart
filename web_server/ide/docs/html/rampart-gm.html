@@ -250,6 +250,14 @@ in order to use this module.</p>
 <li>Debian/Ubuntu: <code class="docutils literal notranslate"><span class="pre">sudo</span> <span class="pre">apt</span> <span class="pre">install</span> <span class="pre">libgraphicsmagick-q16-3</span></code></li>
 <li>macOS: <code class="docutils literal notranslate"><span class="pre">brew</span> <span class="pre">install</span> <span class="pre">graphicsmagick</span></code></li>
 <li>FreeBSD: <code class="docutils literal notranslate"><span class="pre">pkg</span> <span class="pre">install</span> <span class="pre">GraphicsMagick</span></code></li>
+<li>Windows: install the official 64-bit Q16 DLL build,
+<code class="docutils literal notranslate"><span class="pre">GraphicsMagick-&lt;version&gt;-Q16-win64-dll.exe</span></code>, from the
+<a class="reference external" href="https://sourceforge.net/projects/graphicsmagick/files/graphicsmagick-binaries/">GraphicsMagick binaries page</a>
+(the Q8 build does not work with Rampart).  Leave “Update executable
+search path” selected in its installer, then start <code class="docutils literal notranslate"><span class="pre">rampart</span></code> from a
+new console window.  If the module still does not load, install the
+<a class="reference external" href="https://aka.ms/vs/17/release/vc_redist.x64.exe">Microsoft Visual C++ Redistributable (x64)</a>,
+which GraphicsMagick itself needs.</li>
 </ul>
 </div>
 </div>

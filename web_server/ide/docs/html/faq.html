@@ -288,6 +288,24 @@ install to <code class="docutils literal notranslate"><span class="pre">/usr/loc
 <p>The files are still left owned by the user who invoked <code class="docutils literal notranslate"><span class="pre">sudo</span></code>, not by
 root, so ongoing maintenance — including <code class="docutils literal notranslate"><span class="pre">rampart</span> <span class="pre">--install</span></code> below —
 does not need <code class="docutils literal notranslate"><span class="pre">sudo</span></code> afterwards.</p>
+<p><strong>Windows (experimental).</strong>  There is a native build for 64-bit Windows 10
+and newer (x86_64).  It is new, and should be considered experimental.  To
+install it, run this in PowerShell:</p>
+<div class="highlight-powershell notranslate"><div class="highlight"><pre><span></span>irm https://rampart.dev/install.ps1 | iex
+</pre></div>
+</div>
+<p>This downloads the installer
+(<code class="docutils literal notranslate"><span class="pre">rampart-install-&lt;version&gt;-windows-x86_64.exe</span></code>), verifies its checksum
+and runs it.  The installer asks where to put the files —
+<code class="docutils literal notranslate"><span class="pre">C:\Program</span> <span class="pre">Files\rampart</span></code> (offered when it is run from an elevated
+prompt), <code class="docutils literal notranslate"><span class="pre">%LOCALAPPDATA%\Programs\rampart</span></code> for the current user only, or
+a folder of your choosing — and whether to add its <code class="docutils literal notranslate"><span class="pre">bin</span></code> folder to your
+<code class="docutils literal notranslate"><span class="pre">PATH</span></code>.  Open a new console window afterwards to pick up the changed
+<code class="docutils literal notranslate"><span class="pre">PATH</span></code>.  The <code class="docutils literal notranslate"><span class="pre">curl</span></code> command above, run from Git Bash, hands over to the
+same installer.  To remove the install, run <code class="docutils literal notranslate"><span class="pre">bin\rampart-uninstall.cmd</span></code>
+from the install folder.</p>
+<p>See <a class="reference internal" href="rampart-main.html#rampart-on-windows"><span class="std std-ref">Rampart on Windows</span></a> for what
+is different there.</p>
 <p>To place the files yourself instead, download a <code class="docutils literal notranslate"><span class="pre">.tar.gz</span></code> for your
 platform from
 <a class="reference external" href="https://rampart.dev/downloads/latest/">rampart.dev/downloads/latest/</a>
@@ -314,6 +332,11 @@ and <code class="docutils literal notranslate"><span class="pre">rampart-langtoo
 newer.  Installing one re-points <code class="docutils literal notranslate"><span class="pre">rampart-llamacpp.so</span></code>,
 <code class="docutils literal notranslate"><span class="pre">rampart-faiss.so</span></code> and <code class="docutils literal notranslate"><span class="pre">rampart-clip.so</span></code> at its builds; switch back by
 installing a different variant.</p>
+<p>On Windows the CUDA builds are <code class="docutils literal notranslate"><span class="pre">rampart-langtools-cu12</span></code> and <code class="docutils literal notranslate"><span class="pre">-cu13</span></code>
+(there is no <code class="docutils literal notranslate"><span class="pre">-cu11</span></code>).  Installing one replaces the three module files
+with copies of its builds, rather than re-pointing links at them.  To
+return to the CPU builds, run
+<code class="docutils literal notranslate"><span class="pre">rampart</span> <span class="pre">--install</span> <span class="pre">rampart-langtools</span> <span class="pre">--force</span></code>.</p>
 <p>Note that <code class="docutils literal notranslate"><span class="pre">--install</span></code> works only on official builds — the ones the
 install script and the download page provide.  A Rampart you compiled
 yourself will refuse, since the distribution packages are not
@@ -2296,9 +2319,12 @@ provides automatic type conversion between JavaScript and Python:</p>
 </tbody>
 </table>
 <p>Note: Due to the Python GIL, Python code running in separate Rampart
-threads will execute in separate processes rather than true threads.</p>
+threads will execute in separate processes rather than true threads.
+This is so on Windows as well, where each such thread is served by a
+helper process which Rampart starts for it.</p>
 <p>The Rampart distribution also includes <code class="docutils literal notranslate"><span class="pre">python3r</span></code> and <code class="docutils literal notranslate"><span class="pre">pip3r</span></code> in its
-<code class="docutils literal notranslate"><span class="pre">bin/</span></code> directory.  These are standalone Python and pip executables that
+<code class="docutils literal notranslate"><span class="pre">bin/</span></code> directory (<code class="docutils literal notranslate"><span class="pre">python3r.cmd</span></code> and <code class="docutils literal notranslate"><span class="pre">pip3r.cmd</span></code> on Windows).  These
+are standalone Python and pip executables that
 share the same <code class="docutils literal notranslate"><span class="pre">site-packages</span></code> and library paths as the embedded Python
 in <code class="docutils literal notranslate"><span class="pre">rampart-python</span></code>.  Use <code class="docutils literal notranslate"><span class="pre">pip3r</span></code> to install packages that will be
 available to both <code class="docutils literal notranslate"><span class="pre">python3r</span></code> and <code class="docutils literal notranslate"><span class="pre">rampart-python</span></code>:</p>

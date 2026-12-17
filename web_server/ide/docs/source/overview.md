@@ -314,6 +314,8 @@ server.start({
     }
 });
 ```
+`bind` also takes `"unix:/path"` (a unix socket) and `"fd:3"` (a listening
+socket inherited from the launcher).
 A key without a trailing `/` matches that path exactly.
 
 ### The request object

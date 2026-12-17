@@ -97,6 +97,7 @@
 </ul>
 </li>
 <li class="toctree-l2"><a class="reference internal" href="#rampart-philosophy">Rampart philosophy</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#rampart-on-windows">Rampart on Windows</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#rampart-global-variable-and-functions">Rampart Global Variable and Functions</a><ul>
 <li class="toctree-l3"><a class="reference internal" href="#rampart-globalize">rampart.globalize</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#rampart-localize">rampart.localize</a></li>
@@ -116,6 +117,7 @@
 <li class="toctree-l4"><a class="reference internal" href="#csv">csv</a></li>
 </ul>
 </li>
+<li class="toctree-l3"><a class="reference internal" href="#version-and-build-information">Version and Build Information</a></li>
 </ul>
 </li>
 <li class="toctree-l2"><a class="reference internal" href="#process-global-variable-and-functions">Process Global Variable and Functions</a><ul>
@@ -420,6 +422,56 @@ a viable alternative to stacks such as
 <a class="reference external" href="https://en.wikipedia.org/wiki/Node.js">Node</a>/<a class="reference external" href="https://en.wikipedia.org/wiki/Express.js">Express</a>
 application paired with a separate search engine, while consuming
 considerably fewer resources than any of them.</p>
+</div>
+<div class="section" id="rampart-on-windows">
+<h2>Rampart on Windows<a class="headerlink" href="#rampart-on-windows" title="Permalink to this headline">¶</a></h2>
+<p>Rampart has a native build for 64-bit Windows 10 and newer (x86_64).  It
+is new and should be considered <strong>experimental</strong>: it passes the test
+suite, but has seen very little use compared with the other platforms.
+See <a class="reference internal" href="faq.html#how-do-i-install-rampart"><span class="std std-ref">How do I install Rampart?</span></a> for
+installation.</p>
+<p>Scripts written for the other platforms generally run unchanged.  The
+differences are:</p>
+<ul class="simple">
+<li><strong>No fork.</strong>  Windows cannot fork a process.
+<a class="reference internal" href="rampart-utils.html#fork"><span class="std std-ref">rampart.utils.fork()</span></a> and
+<a class="reference internal" href="rampart-utils.html#daemon"><span class="std std-ref">rampart.utils.daemon()</span></a> throw an error.
+Use <a class="reference internal" href="rampart-utils.html#exec"><span class="std std-ref">exec()</span></a>,
+<a class="reference internal" href="rampart-utils.html#shell"><span class="std std-ref">shell()</span></a> or
+<a class="reference internal" href="rampart-utils.html#forkpipe"><span class="std std-ref">forkpipe()</span></a> to run a separate program, and
+<a class="reference internal" href="rampart-thread.html#thread-functions"><span class="std std-ref">rampart.thread</span></a> for parallel
+work.  The <code class="docutils literal notranslate"><span class="pre">daemon</span></code> option of the
+<a class="reference internal" href="rampart-server.html#the-rampart-server-http-module"><span class="std std-ref">server</span></a> does work,
+by other means; see its description.</li>
+<li><strong>Paths.</strong>  Both <code class="docutils literal notranslate"><span class="pre">/</span></code> and <code class="docutils literal notranslate"><span class="pre">\</span></code> are accepted as separators, and a drive
+letter is given in the usual way (<code class="docutils literal notranslate"><span class="pre">C:/data/my.db</span></code>).  Paths which
+Rampart reports, such as <code class="docutils literal notranslate"><span class="pre">process.scriptPath</span></code> or the result of
+<code class="docutils literal notranslate"><span class="pre">realPath()</span></code>, use forward slashes.  The path <code class="docutils literal notranslate"><span class="pre">/tmp</span></code> names the
+user’s temporary folder (<code class="docutils literal notranslate"><span class="pre">%TEMP%</span></code>), so scripts which write there need
+no change.  The home directory (<code class="docutils literal notranslate"><span class="pre">~/.rampart</span></code> in the
+<a class="reference internal" href="#module-search-path">Module Search Path</a>) is taken from <code class="docutils literal notranslate"><span class="pre">%HOME%</span></code> if set, otherwise from
+<code class="docutils literal notranslate"><span class="pre">%USERPROFILE%</span></code>.</li>
+<li><strong>Module file names.</strong>  Native modules keep the <code class="docutils literal notranslate"><span class="pre">.so</span></code> extension
+(<code class="docutils literal notranslate"><span class="pre">rampart-sql.so</span></code> and so on), although they are Windows DLLs, so
+<code class="docutils literal notranslate"><span class="pre">require()</span></code> calls are the same on every platform.</li>
+<li><strong>Shell commands.</strong>  <code class="docutils literal notranslate"><span class="pre">shell()</span></code> and scripts which call programs such as
+<code class="docutils literal notranslate"><span class="pre">bash</span></code>, <code class="docutils literal notranslate"><span class="pre">cat</span></code> or <code class="docutils literal notranslate"><span class="pre">sleep</span></code> find them only if they are installed and
+in the <code class="docutils literal notranslate"><span class="pre">PATH</span></code> (they are, for example, in a Git for Windows install).</li>
+<li><strong>Speed.</strong>  Computation runs at about the same speed as on Linux.  File
+work is slower, above all the creation and removal of many small files,
+as is starting a process.  This is a property of Windows and not of
+Rampart.  Excluding the install and data folders from antivirus
+real-time scanning helps.</li>
+<li><strong>Optional modules.</strong>  See
+<a class="reference internal" href="rampart-langtools.html#platform-availability"><span class="std std-ref">rampart-langtools</span></a> for
+the CUDA builds, <a class="reference internal" href="rampart-gm.html#prerequisites"><span class="std std-ref">rampart-gm</span></a> for
+GraphicsMagick, <a class="reference internal" href="rampart-python.html#installing-python-packages"><span class="std std-ref">rampart-python</span></a>
+for <code class="docutils literal notranslate"><span class="pre">pip3r</span></code> and <a class="reference internal" href="rampart-webview.html#preface"><span class="std std-ref">rampart-webview</span></a> for
+the functions which are available.</li>
+<li><strong>Single-file bundles</strong> unpack beside themselves when run; see
+<a class="reference internal" href="rampart-extras.html#bundles-on-windows"><span class="std std-ref">Bundles on Windows</span></a>.</li>
+</ul>
+<p>Notes on individual functions are given with their descriptions.</p>
 </div>
 <div class="section" id="rampart-global-variable-and-functions">
 <h2>Rampart Global Variable and Functions<a class="headerlink" href="#rampart-global-variable-and-functions" title="Permalink to this headline">¶</a></h2>
@@ -935,6 +987,42 @@ the csv data is passed as a parameter.</p>
 </div>
 </div>
 </div>
+<div class="section" id="version-and-build-information">
+<h3>Version and Build Information<a class="headerlink" href="#version-and-build-information" title="Permalink to this headline">¶</a></h3>
+<p>The <code class="docutils literal notranslate"><span class="pre">rampart</span></code> global carries the following read-only values which
+describe the running executable:</p>
+<ul class="simple">
+<li><code class="docutils literal notranslate"><span class="pre">rampart.version</span></code> - a <span class="green">String</span>, the version (e.g. <code class="docutils literal notranslate"><span class="pre">&quot;0.7.8&quot;</span></code>).</li>
+<li><code class="docutils literal notranslate"><span class="pre">rampart.versionNumber</span></code> - a <span class="green">Number</span>, the same version as
+<code class="docutils literal notranslate"><span class="pre">major</span> <span class="pre">*</span> <span class="pre">10000</span> <span class="pre">+</span> <span class="pre">minor</span> <span class="pre">*</span> <span class="pre">100</span> <span class="pre">+</span> <span class="pre">patch</span></code> (e.g. <code class="docutils literal notranslate"><span class="pre">708</span></code>), convenient for
+comparisons.</li>
+<li><code class="docutils literal notranslate"><span class="pre">rampart.versionBits</span></code> - a <span class="green">Number</span>, <code class="docutils literal notranslate"><span class="pre">64</span></code> or <code class="docutils literal notranslate"><span class="pre">32</span></code>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">rampart.versionDate</span></code> - a <span class="green">Date</span>, when the executable was
+built.</li>
+<li><code class="docutils literal notranslate"><span class="pre">rampart.versionBuild</span></code> - a <span class="green">String</span> combining the above (e.g.
+<code class="docutils literal notranslate"><span class="pre">&quot;0.7.8_64bit+2026-12-13T09:54:45Z&quot;</span></code>).</li>
+<li><code class="docutils literal notranslate"><span class="pre">rampart.buildCC</span></code> - a <span class="green">String</span>, the C compiler the executable
+was built with.</li>
+<li><code class="docutils literal notranslate"><span class="pre">rampart.buildPlatform</span></code> - a <span class="green">String</span> describing the system the
+executable was built on and for.  In a build you compile yourself it is
+the description alone: the output of <code class="docutils literal notranslate"><span class="pre">uname</span> <span class="pre">-a</span></code> on the Unix-like
+platforms, and the Windows version, architecture and compiler on
+Windows.  In an official build (one from the install script or the
+download page) it begins with the name of the distribution platform,
+followed by a semicolon:</li>
+</ul>
+<div class="highlight-none notranslate"><div class="highlight"><pre><span></span>linux-2_17-x86_64; Linux 6.1.0-17-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.69-1 (2023-12-30) x86_64
+windows-x86_64; Windows 10.0.19045 AMD64 (llvm-mingw clang 23.1.7)
+</pre></div>
+</div>
+<p>The name before the semicolon is what <code class="docutils literal notranslate"><span class="pre">rampart</span> <span class="pre">--install</span></code> uses to pick
+packages, and its absence is how it recognises a build which is not an
+official one.  A script which needs to know whether it is running on
+Windows must allow for the name:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">isWindows</span> <span class="o">=</span> <span class="sr">/^(?:[^;]*; *)?Windows/</span><span class="p">.</span><span class="nx">test</span><span class="p">(</span><span class="nx">rampart</span><span class="p">.</span><span class="nx">buildPlatform</span><span class="p">);</span>
+</pre></div>
+</div>
+</div>
 </div>
 <div class="section" id="process-global-variable-and-functions">
 <h2>Process Global Variable and Functions<a class="headerlink" href="#process-global-variable-and-functions" title="Permalink to this headline">¶</a></h2>
@@ -976,6 +1064,9 @@ not end in <code class="docutils literal notranslate"><span class="pre">bin/</sp
 will be the location of the executable (and the same as <code class="docutils literal notranslate"><span class="pre">installPathBin</span></code>
 below).  <code class="docutils literal notranslate"><span class="pre">process.installPath</span></code> is used internally to locate modules
 and other files used by rampart. See <a class="reference internal" href="#module-search-path">Module Search Path</a> below.</p>
+<p>On Windows these paths are given with forward slashes: for
+<code class="docutils literal notranslate"><span class="pre">C:\Program</span> <span class="pre">Files\rampart\bin\rampart.exe</span></code>, <code class="docutils literal notranslate"><span class="pre">process.installPath</span></code> is
+<code class="docutils literal notranslate"><span class="pre">C:/Program</span> <span class="pre">Files/rampart</span></code>.</p>
 </div>
 <div class="section" id="installpathbin">
 <h3>installPathBin<a class="headerlink" href="#installpathbin" title="Permalink to this headline">¶</a></h3>
@@ -1073,7 +1164,8 @@ at startup; not affected by subsequent CPU hot-plug events.</p>
 <dd><span class="green">Number</span>. Total physical memory in MB.</dd>
 </dl>
 <p>Implementation: <code class="docutils literal notranslate"><span class="pre">sysinfo(2)</span></code> on Linux, <code class="docutils literal notranslate"><span class="pre">sysctl</span> <span class="pre">HW_MEMSIZE</span></code> on
-macOS, <code class="docutils literal notranslate"><span class="pre">sysctl</span> <span class="pre">HW_PHYSMEM</span></code> on FreeBSD.</p>
+macOS, <code class="docutils literal notranslate"><span class="pre">sysctl</span> <span class="pre">HW_PHYSMEM</span></code> on FreeBSD, <code class="docutils literal notranslate"><span class="pre">GlobalMemoryStatusEx()</span></code> on
+Windows.</p>
 </div>
 <div class="section" id="getfreemem">
 <h3>getFreeMem<a class="headerlink" href="#getfreemem" title="Permalink to this headline">¶</a></h3>
@@ -1091,7 +1183,8 @@ megabytes.</p>
 <code class="docutils literal notranslate"><span class="pre">inactive</span></code> + <code class="docutils literal notranslate"><span class="pre">speculative</span></code> pages from <code class="docutils literal notranslate"><span class="pre">host_statistics64(</span>
 <span class="pre">HOST_VM_INFO64)</span></code> — matching node’s convention, since macOS aggressively
 keeps reusable pages in the inactive list.  On FreeBSD, uses
-<code class="docutils literal notranslate"><span class="pre">sysctlbyname(&quot;vm.stats.vm.v_free_count&quot;)</span></code>.</p>
+<code class="docutils literal notranslate"><span class="pre">sysctlbyname(&quot;vm.stats.vm.v_free_count&quot;)</span></code>.  On Windows, the available
+physical memory from <code class="docutils literal notranslate"><span class="pre">GlobalMemoryStatusEx()</span></code>.</p>
 </div>
 <div class="section" id="uptime">
 <h3>uptime<a class="headerlink" href="#uptime" title="Permalink to this headline">¶</a></h3>
@@ -1129,7 +1222,8 @@ name), see <a class="reference internal" href="#systemuptime">systemUptime</a>.<
 <dd><span class="green">Number</span>. Seconds since system boot.</dd>
 </dl>
 <p>Implementation: <code class="docutils literal notranslate"><span class="pre">sysinfo(2)</span></code> on Linux, <code class="docutils literal notranslate"><span class="pre">sysctl</span> <span class="pre">KERN_BOOTTIME</span></code>
-(boot <code class="docutils literal notranslate"><span class="pre">timeval</span></code> subtracted from wall-clock now) on macOS / *BSD.
+(boot <code class="docutils literal notranslate"><span class="pre">timeval</span></code> subtracted from wall-clock now) on macOS / *BSD,
+<code class="docutils literal notranslate"><span class="pre">GetTickCount64()</span></code> on Windows.
 Falls back to <code class="docutils literal notranslate"><span class="pre">CLOCK_MONOTONIC</span></code> if the platform-native call fails.</p>
 <p>Equivalent to node’s <code class="docutils literal notranslate"><span class="pre">os.uptime()</span></code> (rampart’s nodeshim <code class="docutils literal notranslate"><span class="pre">os</span></code>
 module delegates here).</p>
@@ -1162,6 +1256,9 @@ returns.</p>
 <code class="docutils literal notranslate"><span class="pre">speed</span></code> will be <code class="docutils literal notranslate"><span class="pre">0</span></code> — matching node/libuv’s behavior.  On macOS,
 <code class="docutils literal notranslate"><span class="pre">nice</span></code> and <code class="docutils literal notranslate"><span class="pre">irq</span></code> are always <code class="docutils literal notranslate"><span class="pre">0</span></code> (the platform does not separate
 them from <code class="docutils literal notranslate"><span class="pre">sys</span></code>/<code class="docutils literal notranslate"><span class="pre">user</span></code>).</p>
+<p>On Windows the per-core details are not read: the array has one entry
+for each logical CPU, so its length is correct, but in every entry
+<code class="docutils literal notranslate"><span class="pre">model</span></code> is <code class="docutils literal notranslate"><span class="pre">&quot;unknown&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">speed</span></code> and all the <code class="docutils literal notranslate"><span class="pre">times</span></code> are <code class="docutils literal notranslate"><span class="pre">0</span></code>.</p>
 </div>
 <div class="section" id="setmaxmem">
 <h3>setMaxMem<a class="headerlink" href="#setmaxmem" title="Permalink to this headline">¶</a></h3>
@@ -1188,8 +1285,9 @@ push the process over this limit fail.</p>
 <code class="docutils literal notranslate"><span class="pre">RLIMIT_AS</span></code> is accepted by <code class="docutils literal notranslate"><span class="pre">setrlimit</span></code> but <strong>not enforced</strong> by the
 kernel — the call returns success and <code class="docutils literal notranslate"><span class="pre">getTotalMem</span></code>/<code class="docutils literal notranslate"><span class="pre">getFreeMem</span></code>
 report unchanged values, but allocations above the limit will still
-succeed.  Effective on Linux and FreeBSD.  Cannot be raised above
-any system-imposed hard limit.</p>
+succeed.  The same is true on Windows, which has no such limit: the
+call returns the amount asked for and nothing is enforced.  Effective on
+Linux and FreeBSD.  Cannot be raised above any system-imposed hard limit.</p>
 <p>Note also that the limit is applied to both the soft <strong>and</strong> hard
 <code class="docutils literal notranslate"><span class="pre">RLIMIT_AS</span></code>.  Since a hard limit can only ever be lowered by an
 unprivileged process, a later call with a larger <code class="docutils literal notranslate"><span class="pre">amount</span></code> will fail
@@ -1333,6 +1431,16 @@ contains functions and/or other JavaScript variables.</p>
 <p><code class="docutils literal notranslate"><span class="pre">cc</span> <span class="pre">-I/usr/local/rampart/include</span> <span class="pre">-fPIC</span> <span class="pre">-shared</span> <span class="pre">-Wl,-soname,times3.so</span> <span class="pre">-o</span> <span class="pre">times3.so</span> <span class="pre">times3.c</span></code></p>
 <p>On MacOs, the following might be used:</p>
 <p><code class="docutils literal notranslate"><span class="pre">cc</span> <span class="pre">-I/usr/local/rampart/include</span> <span class="pre">-dynamiclib</span> <span class="pre">-undefined</span> <span class="pre">dynamic_lookup</span> <span class="pre">-install_name</span> <span class="pre">times3.so</span> <span class="pre">-o</span> <span class="pre">times3.so</span> <span class="pre">times3.c</span></code></p>
+<p>On Windows a module is a DLL which takes Rampart’s functions from
+<code class="docutils literal notranslate"><span class="pre">rampart.exe</span></code>, and it must be compiled as Rampart itself is, with clang
+from <a class="reference external" href="https://github.com/mstorsjo/llvm-mingw">llvm-mingw</a> and with
+Rampart’s compatibility header.  The files needed
+(<code class="docutils literal notranslate"><span class="pre">lib/librampart.dll.a</span></code> and the headers under <code class="docutils literal notranslate"><span class="pre">include/</span></code>) come with
+<code class="docutils literal notranslate"><span class="pre">rampart</span> <span class="pre">--install</span> <span class="pre">rampart-cmodule</span></code>.  Run from the install folder, the
+command is:</p>
+<p><code class="docutils literal notranslate"><span class="pre">clang</span> <span class="pre">-shared</span> <span class="pre">-Iinclude</span> <span class="pre">-Iinclude/compat</span> <span class="pre">-include</span> <span class="pre">include/compat/rp_compat.h</span> <span class="pre">-o</span> <span class="pre">times3.so</span> <span class="pre">times3.c</span> <span class="pre">-Llib</span> <span class="pre">-lrampart</span></code></p>
+<p>The <a class="reference internal" href="rampart-extras.html#rampart-cmodule"><span class="std std-ref">rampart-cmodule</span></a> helper
+mentioned below does this for you.</p>
 <p>The module could then be imported using the <code class="docutils literal notranslate"><span class="pre">require()</span></code> function.</p>
 <div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">x3</span> <span class="o">=</span> <span class="nx">require</span><span class="p">(</span><span class="s2">&quot;times3&quot;</span><span class="p">);</span>
 
@@ -1366,7 +1474,8 @@ location: the module name at the zip root, then in the zip’s
 <code class="docutils literal notranslate"><span class="pre">~/.rampart/</span></code> (i.e. <code class="docutils literal notranslate"><span class="pre">~/.rampart/modules/</span></code> and
 <code class="docutils literal notranslate"><span class="pre">~/.rampart/lib/rampart_modules/</span></code>), where <code class="docutils literal notranslate"><span class="pre">~</span></code> is the current user’s
 home directory from the <code class="docutils literal notranslate"><span class="pre">$HOME</span></code> environment variable.  If <code class="docutils literal notranslate"><span class="pre">$HOME</span></code>
-is unset or unreadable, <code class="docutils literal notranslate"><span class="pre">/tmp</span></code> is used.</li>
+is unset or unreadable, <code class="docutils literal notranslate"><span class="pre">/tmp</span></code> is used.  (On Windows,
+<code class="docutils literal notranslate"><span class="pre">%USERPROFILE%</span></code> is used if <code class="docutils literal notranslate"><span class="pre">%HOME%</span></code> is not set.)</li>
 <li>If set, in the directory given by the <code class="docutils literal notranslate"><span class="pre">$RAMPART_PATH</span></code> environment
 variable.</li>
 <li>In <a class="reference internal" href="#installpath"><span class="std std-ref">process.installPath</span></a>, then in its

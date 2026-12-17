@@ -77,6 +77,19 @@ new rampart.thread()
         * ``keepOpen`` - a :green:`Boolean`, equivalent to the ``persist``
           argument above.
 
+        * ``unref`` - a :green:`Boolean`.  When ``true``, listeners that the
+          thread registers with ``rampart.event.on()`` do not, alone, keep
+          the thread open.  Normally a thread with a listener stays open
+          (and so does the process) until the listener is removed or the
+          thread is closed, because another thread may still trigger the
+          event.  An ``unref`` thread is closed once nobody is left who
+          could: the main thread has finished and has no pending events,
+          and every other thread still open is an ``unref`` thread too.
+          Use it for a helper thread that serves requests from other
+          threads, so that a script which does not close the helper can
+          still exit.  Pending timers and I/O in the thread keep it open as
+          usual.
+
         * ``bare`` - a :green:`Boolean`.  When ``true``, the new thread is
           created with a **minimal** JavaScript heap: only ECMAScript
           primordials (``Math``, ``JSON``, ``Array``, ``Object``,
@@ -126,6 +139,14 @@ new rampart.thread()
 
         /* Both options together are supported. */
         var thr4 = new rampart.thread({ bare: true, keepOpen: true });
+
+        /* A helper that answers events and does not keep the script running. */
+        var thr5 = new rampart.thread({ unref: true });
+        thr5.exec(function() {
+            rampart.event.on("ask", "answer", function(uservar, req) {
+                rampart.thread.put("answer_" + req.id, req.n * 2);
+            });
+        });
 
     Return Value:
         An :green:`Object` with the functions `thr.exec()`_, `thr.close()`_,

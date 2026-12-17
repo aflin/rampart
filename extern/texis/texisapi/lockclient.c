@@ -2,9 +2,11 @@
 #ifdef LOCK_SERVER
 
 #include <unistd.h>       /* getpid() */
+#include <limits.h>
 #include <jansson.h>
 #include "texint.h"
 #include "lockrequest.h"
+#include "lockserver.h"
 
 int TXInLockBlock = 0;           /* depth of read batches in progress */
 
@@ -113,18 +115,39 @@ txLockBatchCovers(DDIC *ddic, const char *tname)
 /* set when a lock request fails even after reconnecting */
 static int txLockServerLost = 0;
 
-static TXEZsockbuf *
-txLockConnect(DDIC *ddic, long replaces, long *idp)
-/* Opens a lock server connection for `ddic''s database, starting the
- * lock server if it is not running, and announces the database and our
- * pid.  `replaces' (if > 0) is our previous connection's id: the server
- * drops it and its locks.  Sets `*idp' to the new connection's id (0 if
- * the server does not give one).  Returns NULL if that fails. */
+#define TX_LOCK_START_SECS	5.0	/* for a lock server we started to listen */
+
+static char *txLockServerAddr = NULL;
+
+int
+TXlockServerSet(const char *addr)
+/* The lock server for databases opened after this: an address as for
+ * TXlockServerParse(), or NULL for the environment's (the initial state).
+ * Returns -1 if it is not valid. */
 {
-  TXLockRequest *request = NULL, *response = NULL;
-  json_t *t = NULL, *t2 = NULL;
+  int port;
+  char path[PATH_MAX];
+
+  if(addr && TXlockServerParse(addr, &port, path, sizeof(path)) != 0)
+    return -1;
+  if(txLockServerAddr) free(txLockServerAddr);
+  txLockServerAddr = addr ? strdup(addr) : NULL;
+  return 0;
+}
+
+static TXEZsockbuf *
+txLockConnect(DDIC *ddic, const char *addr, long replaces, long *idp)
+/* Opens a connection to the lock server at `addr' for `ddic''s database,
+ * starting the lock server if it is not running, and announces the database
+ * and our pid.  `replaces' (if > 0) is our previous connection's id: the
+ * server drops it and its locks.  Sets `*idp' to the new connection's id (0
+ * if the server does not give one).  Returns NULL if that fails. */
+{
+  json_t *hello, *t, *reply = NULL;
   TXEZsockbuf *ezsb = NULL;
-  int tries;
+  int port, at, skt = -1, r, started = 0;
+  char path[PATH_MAX];
+  double giveUp = 0.0;
 
     /* For debugging on port 40712
 
@@ -132,44 +155,56 @@ txLockConnect(DDIC *ddic, long replaces, long *idp)
     ncat -o logfile -l 40712 0<2way | ncat localhost 40713 1>2way
 
     */
-  ezsb = TXEZsockbuf_client("localhost", 40713, TXPMBUF_SUPPRESS);
-  if(!ezsb) {
-    /* Not running (it exits when idle): start it, and give it up to 2s
-     * to listen -- a single short wait failed the open on a slow start */
-    TXrunlockdaemon(ddic);
-    for(tries = 0; tries < 40 && !ezsb; tries++) {
-      TXsleepmsec(50, 1);
-      ezsb = TXEZsockbuf_client("localhost", 40713,
-                                tries == 39 ? TXPMBUFPN : TXPMBUF_SUPPRESS);
-    }
-  }
   *idp = 0;
-  if(!ezsb) goto done;
+  if(TXlockServerParse(addr, &port, path, sizeof(path)) != 0) {
+    txpmbuf_putmsg(ddic->pmbuf, MERR + UGE, __FUNCTION__,
+                   "Invalid lock server address `%s': need a port number or unix:/path", addr);
+    return NULL;
+  }
   t = json_object();
   json_object_set_new(t, "database", json_string(ddic->pname));
   json_object_set_new(t, "pid", json_integer((json_int_t)getpid()));
   if(replaces > 0)
     json_object_set_new(t, "replaces", json_integer((json_int_t)replaces));
-  t2 = json_object();
-  json_object_set_new(t2, "connect", t);
-  request = TXlockRequest_CreateJson(t2);   /* owns t2 now */
-  t2 = NULL;
-  response = TXlockRequest(ezsb, request);
-  if(response) {
-    json_t *jid;
+  hello = json_object();
+  json_object_set_new(hello, "connect", t);
 
-    t2 = TXlockRequest_GetJson(response);
-    t = json_object_get(t2, "success");
-    jid = json_object_get(t2, "id");
-    if(json_is_integer(jid))
-      *idp = (long)json_integer_value(jid);
+  for(;;) {
+    r = TXlockServerConnect(path, port, hello, &at, &skt, &reply);
+    if(r != TXLS_NONE) break;
+    /* Not running (it exits when idle): start it, and wait for it to
+     * listen -- a single short wait failed the open on a slow start */
+    if(!started) {
+      TXrunlockdaemon(ddic, addr);
+      started = 1;
+      giveUp = TXgettimeofday() + TX_LOCK_START_SECS;
+    } else if(TXgettimeofday() > giveUp)
+      break;
+    TXsleepmsec(50, 1);
   }
-  if(!response || !json_is_true(t))
-    ezsb = TXEZsockbuf_close(ezsb);
-done:
-  if(t2) json_decref(t2);
-  if(request) TXlockRequest_Close(request);
-  if(response) TXlockRequest_Close(response);
+  if(r == TXLS_OK) {
+    t = json_object_get(reply, "id");
+    if(json_is_integer(t))
+      *idp = (long)json_integer_value(t);
+    json_decref(reply);
+    ezsb = (TXEZsockbuf *)TXcalloc(ddic->pmbuf, __FUNCTION__, 1, sizeof(TXEZsockbuf));
+    if(ezsb) ezsb->socket = skt;
+    else close(skt);
+  } else {
+    char where[PATH_MAX + 32];
+
+    if(*path) htsnpf(where, sizeof(where), "unix:%s", path);
+    else if(port || r == TXLS_SILENT) htsnpf(where, sizeof(where), "port %d", at);
+    else htsnpf(where, sizeof(where), "ports %d to %d", TX_LOCK_PORT_HI, TX_LOCK_PORT_LO);
+    if(r == TXLS_SILENT)
+      txpmbuf_putmsg(ddic->pmbuf, MERR, __FUNCTION__,
+                     "No answer from %s, which may be a stopped lock server (texislockd). If it is another program, set %s to a different port",
+                     where, TX_LOCK_SERVER_ENV);
+    else
+      txpmbuf_putmsg(ddic->pmbuf, MERR, __FUNCTION__,
+                     "Cannot reach or start the lock server (texislockd) at %s", where);
+  }
+  json_decref(hello);
   return ezsb;
 }
 
@@ -183,7 +218,13 @@ opendblock(DDIC *ddic)
   }
   dblock = (DBLOCK *)TXcalloc(ddic->pmbuf, __FUNCTION__, 1, sizeof(DBLOCK));
   if(dblock) {
-    dblock->lockServerSocket = txLockConnect(ddic, 0, &dblock->lockServerId);
+    const char *addr = txLockServerAddr ? txLockServerAddr : getenv(TX_LOCK_SERVER_ENV);
+
+    /* kept: a reconnect must go to the same one */
+    dblock->lockServerAddr = strdup(addr ? addr : "");
+    if(!dblock->lockServerAddr)
+      return closedblock(ddic->pmbuf, dblock, 0, TXbool_False);
+    dblock->lockServerSocket = txLockConnect(ddic, dblock->lockServerAddr, 0, &dblock->lockServerId);
     if(!dblock->lockServerSocket)
       return closedblock(ddic->pmbuf, dblock, 0, TXbool_False);
     if(TXApp) {
@@ -213,7 +254,8 @@ TXlockRequestDb(DDIC *ddic, TXLockRequest *request)
   dbl->lockServerSocket = TXEZsockbuf_close(dbl->lockServerSocket);
   /* replaces: the server drops the old connection's locks even if our
    * close never reached it (e.g. the OS had already dropped it) */
-  dbl->lockServerSocket = txLockConnect(ddic, dbl->lockServerId, &dbl->lockServerId);
+  dbl->lockServerSocket = txLockConnect(ddic, dbl->lockServerAddr, dbl->lockServerId,
+                                        &dbl->lockServerId);
   dbl->lockServerReconnects++;          /* locks held on the old one are gone */
   if(dbl->lockServerSocket)
     response = TXlockRequest(dbl->lockServerSocket, request);
@@ -245,6 +287,7 @@ closedblock(TXPMBUF *pmbuf, DBLOCK *dbl, int sid, TXbool readOnly)
   if(dbl->lockServerSocket) {
     dbl->lockServerSocket = TXEZsockbuf_close(dbl->lockServerSocket);
   }
+  if(dbl->lockServerAddr) free(dbl->lockServerAddr);
   return TXfree(dbl);
 }
 

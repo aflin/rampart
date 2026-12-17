@@ -1693,6 +1693,11 @@ Note:
     Threads, however, can be created after the fork in either the child
     or parent process.
 
+    ``fork`` is not available on Windows, which cannot fork a process: it
+    throws an error there.  Use `exec`_, `shell`_ or `forkpipe`_ to run a
+    separate program, or :ref:`rampart.thread <rampart-thread:Thread Functions>`
+    for parallel work.
+
 newPipe
 '''''''
 
@@ -1776,6 +1781,11 @@ daemon
 
 Same as `fork`_ above, except it double forks, detaches and creates its own session.  Thus the child process
 will continue to run after the parent and the controlling terminal exit.
+
+Like `fork`_, ``daemon`` is not available on Windows and throws an error
+there.  (The ``daemon`` option of
+:ref:`rampart-server <rampart-server:The rampart-server HTTP module>` is
+available on Windows.)
 
 forkpty
 '''''''
@@ -1897,6 +1907,249 @@ Return Value:
    a web browser can be found
    `here <https://github.com/aflin/rampart/tree/main/unsupported_extras/forkpty-term>`_\ .
 
+
+forkpipe
+''''''''
+
+Run an executable file connected to the script by pipes: one to the
+program's standard input, one from its standard output and, unless asked
+otherwise, one from its standard error.  It is the counterpart of
+`forkpty`_ for a program which exchanges data rather than drives a
+terminal, and of `exec`_ for a program which must be written to and read
+from while it runs.  The call returns as soon as the program has started.
+
+Usage:
+
+.. code-block:: javascript
+
+   var p = rampart.utils.forkpipe(command [, options] [, arg1, arg2, ..., argn] );
+
+Where:
+
+*  ``command`` - :green:`String`. An absolute path to an executable or the name of
+   an executable that may be found in the current ``PATH`` environment variable.
+
+*  ``options`` - :green:`Object`. Containing the following properties:
+
+   *  ``args`` - :green:`Array`. Further arguments for the program, added
+      after ``arg1 ... argn``.
+
+   *  ``env`` - :green:`Object`. Key/value pairs to be used as environment
+      variables for the executed process.  If not given, the program has
+      the environment of the script.
+
+   *  ``appendEnv`` - :green:`Boolean`.  If ``false`` (the default), only
+      the variables in ``env`` are given to the program.  If ``true``,
+      they are added to the environment of the script.
+
+   *  ``cd`` (or ``changeDirectory``) - :green:`String`. A directory to
+      change to before the program is run.
+
+   *  ``stderr`` - :green:`String`.  What is done with the program's
+      standard error: ``"pipe"`` (the default) keeps it for ``readErr()``
+      and the ``"stderr"`` event, ``"inherit"`` sends it to the standard
+      error of the script, and ``"null"`` discards it.
+
+   *  ``maxPending`` - :green:`Number`.  The most bytes which may wait to
+      be sent to the program, and the most which are held from its
+      standard output before reading from it stops (see below).  The
+      default is ``67108864`` (64 MB).
+
+   *  ``killWait`` - :green:`Number`.  How long, in milliseconds,
+      ``close()`` waits for the program to end before it is killed.  The
+      default is ``2000``.
+
+*  ``argn`` - :green:`String`/:green:`Number`/:green:`Object`/:green:`Boolean`/:green:`Null` - Arguments to be passed to
+   ``command``.  Non-Strings are converted to a :green:`String` (e.g. "true", "null",
+   "42" or for :green:`Object`, the equivalent of ``JSON.stringify(obj)``).
+
+An ``options`` :green:`Object`, if wanted, must be the second argument.
+To pass an :green:`Object` as the first argument of the program instead,
+give an empty ``options`` :green:`Object` before it.
+
+Return Value:
+   An :green:`Object` with the property ``pid`` (a :green:`Number`, the
+   process id of the program) and the following functions:
+
+   * ``write`` - :green:`Function`. Send data to the program's standard
+     input.
+
+     .. code-block:: javascript
+
+        var nbytes = p.write(data);
+
+     Where ``data`` is a :green:`String` or :green:`Buffer`.  The call
+     does not wait for the program to read: what cannot be sent at once
+     is queued and sent, whole and in order, as the program takes it.
+     The return value is the length of ``data`` in bytes.  It throws an
+     error if the program's input is closed (including when the program
+     has exited), or if more than ``maxPending`` bytes would be waiting.
+
+   * ``closeStdin`` - :green:`Function`. Close the program's standard
+     input once everything queued by ``write()`` has been sent.  Many
+     programs produce their output, or exit, only at the end of their
+     input.
+
+   * ``read`` - :green:`Function`. Return what the program has written
+     to its standard output and has not yet been read.
+
+     .. code-block:: javascript
+
+        var buf = p.read([maxBytes]);
+
+     The return value is a :green:`Buffer`, with at most ``maxBytes``
+     bytes if that is given.  The call does not wait: if nothing has
+     arrived the :green:`Buffer` is empty.
+
+   * ``readLine`` - :green:`Function`. Return the next line of the
+     program's standard output.
+
+     .. code-block:: javascript
+
+        var line = p.readLine([timeout]);
+
+     The return value is a :green:`String`, the line without its
+     ``\n`` or ``\r\n``, or ``undefined`` if there is no complete line.
+     With a ``timeout`` (a :green:`Number`, in milliseconds) the call
+     waits up to that long for one; without, it does not wait.  When the
+     program has ended, a last line which has no line ending is returned
+     as well, and after it ``undefined``.  So ``undefined`` after a
+     generous timeout usually means the program has finished.
+
+   * ``readErr`` - :green:`Function`. As ``read()``, for the program's
+     standard error.  Only the latest 64 KB of unread standard error are
+     kept, so a program which writes a great deal there is never held
+     up.  Nothing is returned if the ``stderr`` option is not ``"pipe"``.
+
+   * ``kill`` - :green:`Function`. Send a signal to the program.
+
+     .. code-block:: javascript
+
+        var sent = p.kill([signal]);
+
+     Where ``signal`` is a :green:`Number`, by default ``15``
+     (``SIGTERM``).  Returns ``true`` if the signal was sent and ``false``
+     if not, as when the program has already exited.
+
+   * ``close`` - :green:`Function`. End the program.  Its input is closed,
+     whatever was still queued for it is dropped, and it is sent
+     ``SIGTERM``; if it is still running ``killWait`` milliseconds later
+     it is sent ``SIGKILL``.  The call returns at once.  Output already
+     received can still be read, and the ``"close"`` event follows.
+
+   * ``on`` - :green:`Function`.  Set the function to be called for an
+     event: ``"data"``, ``"stderr"`` or ``"close"``.  It returns the
+     handle, so calls may be chained.
+
+     .. code-block:: javascript
+
+        p.on(['data'|'stderr'|'close'], callback);
+
+     Callbacks are run from the event loop of the current thread, with
+     the handle as ``this``.  Setting a function for an event replaces
+     the one set before.
+
+     * ``"data"`` - the program has written to its standard output.  The
+       callback takes no arguments, and reads with ``this.read()`` or
+       ``this.readLine()``.
+
+     * ``"stderr"`` - the same, for standard error and
+       ``this.readErr()``.
+
+     * ``"close"`` - the program has exited and all of its output has
+       been received.  The callback is given two :green:`Numbers`: the
+       exit status of the program, and the number of the signal which
+       ended it.  If the program exited by itself the signal is ``0``;
+       if it was ended by a signal the status is ``-1``.  It is called
+       once.
+
+     The ``"data"`` and ``"stderr"`` events of one program are not
+     ordered against each other: output which the program wrote to
+     standard error first may be reported second.
+
+     An error thrown inside a callback is reported on stderr as
+     ``Error in forkpipe 'data' callback:`` followed by the error.  It
+     does not stop the script, and the other events still follow.
+
+If the program cannot be started, ``forkpipe()`` throws an error which
+gives the reason (e.g. ``forkpipe: could not run /no/such/program: No
+such file or directory``).
+
+Notes:
+
+   * The functions may be used directly, as in the first example below,
+     or from the events, or both.  Used directly, ``readLine()`` with a
+     timeout is the only call which waits.
+
+   * Standard output which nobody reads is held in memory up to
+     ``maxPending`` bytes.  After that nothing more is taken from the
+     program, which then waits in its own ``write`` as it would with any
+     full pipe, until the script reads again.  Nothing is lost.  A line
+     longer than ``maxPending`` is returned by ``readLine()`` in pieces.
+
+   * The program receives its standard input, output and error only.  No
+     other open file or socket of the script is passed to it.
+
+   * A handle belongs to the thread which made it.  ``forkpipe()`` may be
+     called in any thread, but a handle passed to another thread is
+     refused there with an error.
+
+   * While the program runs, the script does not end by reaching its
+     last line; the event loop continues until the program has exited.
+     A script which ends in another way, such as by calling
+     ``process.exit()``, stops the programs it left running: they are
+     sent ``SIGTERM`` and, shortly after, ``SIGKILL``.
+
+   * On Windows a program cannot catch ``SIGTERM``: ``kill()`` and
+     ``close()`` end it at once, and the ``"close"`` event reports the
+     signal ``15``.
+
+Example, used directly:
+
+.. code-block:: javascript
+
+   rampart.globalize(rampart.utils);
+
+   /* send lines to a filter, read the answers */
+   var p = forkpipe("sort", "-n");
+
+   p.write("10\n9\n100\n");
+   p.closeStdin();                    /* sort answers at the end of its input */
+
+   var line;
+   while ( (line = p.readLine(5000)) !== undefined )
+       printf("got %s\n", line);
+
+   /* expected output:
+      got 9
+      got 10
+      got 100
+   */
+
+Example, with events:
+
+.. code-block:: javascript
+
+   rampart.globalize(rampart.utils);
+
+   var p = forkpipe("sh", {env: {GREETING: "hello"}, appendEnv: true},
+                    "-c", "echo $GREETING; echo oops 1>&2; exit 3");
+
+   p.on("data", function() {
+       var line;
+       while ( (line = this.readLine()) !== undefined )
+           printf("stdout: %s\n", line);
+   }).on("stderr", function() {
+       printf("stderr: %s", bufferToString(this.readErr()));
+   }).on("close", function(status, signal) {
+       printf("exited with status %d\n", status);
+   });
+
+   /* expected output (the first two lines in either order):
+      stdout: hello
+      stderr: oops
+      exited with status 3
+   */
 
 kill
 ''''

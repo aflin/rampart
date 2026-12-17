@@ -157,6 +157,34 @@ are noted where applicable.  rampart-onnx's CUDA support additionally
 requires an NVIDIA driver supporting CUDA 12 or later — see
 `CPU and GPU (runtime selection)`_\ .
 
+On Windows (x86_64, experimental) the modules are likewise available in
+CPU and CUDA builds (``rampart --install rampart-langtools-cu12`` or
+``-cu13``; there is no ``-cu11``).  The following applies there:
+
+*  Installing a CUDA build replaces ``rampart-llamacpp.so``,
+   ``rampart-faiss.so`` and ``rampart-clip.so`` with copies of its
+   builds.  Close any running ``rampart`` first, since a module in use
+   cannot be replaced.  ``rampart --install rampart-langtools --force``
+   returns to the CPU builds.
+
+*  The GPU code of a CUDA build is in two further files in the modules
+   directory, ``langtools-engine-cuNN.dll`` (llama.cpp and clip) and
+   ``langtools-faiss-cuNN.dll`` (faiss), which the three modules load.
+
+*  No NVIDIA libraries are included.  A CUDA build needs an NVIDIA
+   driver and the CUDA Toolkit of the same major version (12 or 13)
+   installed.  The toolkit's runtime libraries are found through
+   ``PATH``, or through the ``CUDA_PATH_V12_x`` / ``CUDA_PATH_V13_x``
+   environment variable which the toolkit's installer sets.  If they
+   cannot be found the module fails to load; it does not fall back to
+   the CPU.
+
+*  ``rampart-onnx`` and ``rampart-ocr`` run on the CPU only, whichever
+   build is installed.
+
+*  The CUDA builds, ``rampart-onnx`` and ``rampart-ocr`` need the
+   `Microsoft Visual C++ Redistributable (x64) <https://aka.ms/vs/17/release/vc_redist.x64.exe>`_.
+
 Acceleration is Metal on Apple Silicon.  The Intel Mac, FreeBSD and
 32-bit ARM builds are CPU-only.
 
@@ -1709,6 +1737,10 @@ CPU and GPU (runtime selection)
 
     3. Otherwise (or if the chosen runtime fails to load), the
        built-in CPU runtime is used.
+
+    On Windows there is no GPU runtime for rampart-onnx and no such
+    selection is made: the module always runs on the CPU, using the
+    ``onnxruntime.dll`` installed next to it.
 
     `onnx.runtimeInfo`_ reports which runtime was picked.  Selecting a
     GPU runtime makes GPU execution *available*, and sessions then use

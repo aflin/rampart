@@ -157,6 +157,64 @@ a viable alternative to stacks such as
 application paired with a separate search engine, while consuming
 considerably fewer resources than any of them.
 
+Rampart on Windows
+~~~~~~~~~~~~~~~~~~
+
+Rampart has a native build for 64-bit Windows 10 and newer (x86_64).  It
+is new and should be considered **experimental**: it passes the test
+suite, but has seen very little use compared with the other platforms.
+See :ref:`How do I install Rampart? <faq:How do I install Rampart?>` for
+installation.
+
+Scripts written for the other platforms generally run unchanged.  The
+differences are:
+
+* **No fork.**  Windows cannot fork a process.
+  :ref:`rampart.utils.fork() <rampart-utils:fork>` and
+  :ref:`rampart.utils.daemon() <rampart-utils:daemon>` throw an error.
+  Use :ref:`exec() <rampart-utils:exec>`,
+  :ref:`shell() <rampart-utils:shell>` or
+  :ref:`forkpipe() <rampart-utils:forkpipe>` to run a separate program, and
+  :ref:`rampart.thread <rampart-thread:Thread Functions>` for parallel
+  work.  The ``daemon`` option of the
+  :ref:`server <rampart-server:The rampart-server HTTP module>` does work,
+  by other means; see its description.
+
+* **Paths.**  Both ``/`` and ``\`` are accepted as separators, and a drive
+  letter is given in the usual way (``C:/data/my.db``).  Paths which
+  Rampart reports, such as ``process.scriptPath`` or the result of
+  ``realPath()``, use forward slashes.  The path ``/tmp`` names the
+  user's temporary folder (``%TEMP%``), so scripts which write there need
+  no change.  The home directory (``~/.rampart`` in the
+  `Module Search Path`_) is taken from ``%HOME%`` if set, otherwise from
+  ``%USERPROFILE%``.
+
+* **Module file names.**  Native modules keep the ``.so`` extension
+  (``rampart-sql.so`` and so on), although they are Windows DLLs, so
+  ``require()`` calls are the same on every platform.
+
+* **Shell commands.**  ``shell()`` and scripts which call programs such as
+  ``bash``, ``cat`` or ``sleep`` find them only if they are installed and
+  in the ``PATH`` (they are, for example, in a Git for Windows install).
+
+* **Speed.**  Computation runs at about the same speed as on Linux.  File
+  work is slower, above all the creation and removal of many small files,
+  as is starting a process.  This is a property of Windows and not of
+  Rampart.  Excluding the install and data folders from antivirus
+  real-time scanning helps.
+
+* **Optional modules.**  See
+  :ref:`rampart-langtools <rampart-langtools:Platform Availability>` for
+  the CUDA builds, :ref:`rampart-gm <rampart-gm:Prerequisites>` for
+  GraphicsMagick, :ref:`rampart-python <rampart-python:Installing Python Packages>`
+  for ``pip3r`` and :ref:`rampart-webview <rampart-webview:Preface>` for
+  the functions which are available.
+
+* **Single-file bundles** unpack beside themselves when run; see
+  :ref:`Bundles on Windows <rampart-extras:Bundles on Windows>`.
+
+Notes on individual functions are given with their descriptions.
+
 Rampart Global Variable and Functions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -682,6 +740,51 @@ Example:
    */
 
 
+Version and Build Information
+"""""""""""""""""""""""""""""
+
+The ``rampart`` global carries the following read-only values which
+describe the running executable:
+
+* ``rampart.version`` - a :green:`String`, the version (e.g. ``"0.7.8"``).
+
+* ``rampart.versionNumber`` - a :green:`Number`, the same version as
+  ``major * 10000 + minor * 100 + patch`` (e.g. ``708``), convenient for
+  comparisons.
+
+* ``rampart.versionBits`` - a :green:`Number`, ``64`` or ``32``.
+
+* ``rampart.versionDate`` - a :green:`Date`, when the executable was
+  built.
+
+* ``rampart.versionBuild`` - a :green:`String` combining the above (e.g.
+  ``"0.7.8_64bit+2026-12-13T09:54:45Z"``).
+
+* ``rampart.buildCC`` - a :green:`String`, the C compiler the executable
+  was built with.
+
+* ``rampart.buildPlatform`` - a :green:`String` describing the system the
+  executable was built on and for.  In a build you compile yourself it is
+  the description alone: the output of ``uname -a`` on the Unix-like
+  platforms, and the Windows version, architecture and compiler on
+  Windows.  In an official build (one from the install script or the
+  download page) it begins with the name of the distribution platform,
+  followed by a semicolon:
+
+.. code-block:: none
+
+   linux-2_17-x86_64; Linux 6.1.0-17-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.69-1 (2023-12-30) x86_64
+   windows-x86_64; Windows 10.0.19045 AMD64 (llvm-mingw clang 23.1.7)
+
+The name before the semicolon is what ``rampart --install`` uses to pick
+packages, and its absence is how it recognises a build which is not an
+official one.  A script which needs to know whether it is running on
+Windows must allow for the name:
+
+.. code-block:: javascript
+
+   var isWindows = /^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform);
+
 Process Global Variable and Functions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -731,6 +834,10 @@ not end in ``bin/`` (e.g. ``~/mytestfiles/rampart``), ``process.installPath``
 will be the location of the executable (and the same as ``installPathBin`` 
 below).  ``process.installPath`` is used internally to locate modules
 and other files used by rampart. See `Module Search Path`_ below.
+
+On Windows these paths are given with forward slashes: for
+``C:\Program Files\rampart\bin\rampart.exe``, ``process.installPath`` is
+``C:/Program Files/rampart``.
 
 installPathBin
 """"""""""""""
@@ -845,7 +952,8 @@ Return Value:
    :green:`Number`. Total physical memory in MB.
 
 Implementation: ``sysinfo(2)`` on Linux, ``sysctl HW_MEMSIZE`` on
-macOS, ``sysctl HW_PHYSMEM`` on FreeBSD.
+macOS, ``sysctl HW_PHYSMEM`` on FreeBSD, ``GlobalMemoryStatusEx()`` on
+Windows.
 
 getFreeMem
 """"""""""
@@ -866,7 +974,8 @@ Implementation: ``sysinfo(2)`` on Linux.  On macOS, sums ``free`` +
 ``inactive`` + ``speculative`` pages from ``host_statistics64(
 HOST_VM_INFO64)`` — matching node's convention, since macOS aggressively
 keeps reusable pages in the inactive list.  On FreeBSD, uses
-``sysctlbyname("vm.stats.vm.v_free_count")``.
+``sysctlbyname("vm.stats.vm.v_free_count")``.  On Windows, the available
+physical memory from ``GlobalMemoryStatusEx()``.
 
 uptime
 """"""
@@ -912,7 +1021,8 @@ Return Value:
    :green:`Number`. Seconds since system boot.
 
 Implementation: ``sysinfo(2)`` on Linux, ``sysctl KERN_BOOTTIME``
-(boot ``timeval`` subtracted from wall-clock now) on macOS / \*BSD.
+(boot ``timeval`` subtracted from wall-clock now) on macOS / \*BSD,
+``GetTickCount64()`` on Windows.
 Falls back to ``CLOCK_MONOTONIC`` if the platform-native call fails.
 
 Equivalent to node's ``os.uptime()`` (rampart's nodeshim ``os``
@@ -951,6 +1061,10 @@ On Apple Silicon, ``hw.cpufrequency_max`` is not available and
 ``nice`` and ``irq`` are always ``0`` (the platform does not separate
 them from ``sys``/``user``).
 
+On Windows the per-core details are not read: the array has one entry
+for each logical CPU, so its length is correct, but in every entry
+``model`` is ``"unknown"`` and ``speed`` and all the ``times`` are ``0``.
+
 setMaxMem
 """""""""
 
@@ -977,8 +1091,9 @@ Implementation: ``setrlimit(RLIMIT_AS, ...)``.  Note that on macOS,
 ``RLIMIT_AS`` is accepted by ``setrlimit`` but **not enforced** by the
 kernel — the call returns success and ``getTotalMem``/``getFreeMem``
 report unchanged values, but allocations above the limit will still
-succeed.  Effective on Linux and FreeBSD.  Cannot be raised above
-any system-imposed hard limit.
+succeed.  The same is true on Windows, which has no such limit: the
+call returns the amount asked for and nothing is enforced.  Effective on
+Linux and FreeBSD.  Cannot be raised above any system-imposed hard limit.
 
 Note also that the limit is applied to both the soft **and** hard
 ``RLIMIT_AS``.  Since a hard limit can only ever be lowered by an
@@ -1157,6 +1272,19 @@ On MacOs, the following might be used:
 
 ``cc -I/usr/local/rampart/include -dynamiclib -undefined dynamic_lookup -install_name times3.so -o times3.so times3.c``
 
+On Windows a module is a DLL which takes Rampart's functions from
+``rampart.exe``, and it must be compiled as Rampart itself is, with clang
+from `llvm-mingw <https://github.com/mstorsjo/llvm-mingw>`_ and with
+Rampart's compatibility header.  The files needed
+(``lib/librampart.dll.a`` and the headers under ``include/``) come with
+``rampart --install rampart-cmodule``.  Run from the install folder, the
+command is:
+
+``clang -shared -Iinclude -Iinclude/compat -include include/compat/rp_compat.h -o times3.so times3.c -Llib -lrampart``
+
+The :ref:`rampart-cmodule <rampart-extras:rampart-cmodule>` helper
+mentioned below does this for you.
+
 The module could then be imported using the ``require()`` function.
 
 .. code-block:: javascript
@@ -1200,7 +1328,8 @@ Modules are searched for in the following order:
    ``~/.rampart/`` (i.e. ``~/.rampart/modules/`` and
    ``~/.rampart/lib/rampart_modules/``), where ``~`` is the current user's
    home directory from the ``$HOME`` environment variable.  If ``$HOME``
-   is unset or unreadable, ``/tmp`` is used.
+   is unset or unreadable, ``/tmp`` is used.  (On Windows,
+   ``%USERPROFILE%`` is used if ``%HOME%`` is not set.)
 
 #. If set, in the directory given by the ``$RAMPART_PATH`` environment
    variable.

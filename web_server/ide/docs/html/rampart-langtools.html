@@ -445,6 +445,30 @@ GPU-only features (such as the faiss <a class="reference internal" href="#idx-en
 are noted where applicable.  rampart-onnx’s CUDA support additionally
 requires an NVIDIA driver supporting CUDA 12 or later — see
 <a class="reference internal" href="#cpu-and-gpu-runtime-selection">CPU and GPU (runtime selection)</a>.</p>
+<p>On Windows (x86_64, experimental) the modules are likewise available in
+CPU and CUDA builds (<code class="docutils literal notranslate"><span class="pre">rampart</span> <span class="pre">--install</span> <span class="pre">rampart-langtools-cu12</span></code> or
+<code class="docutils literal notranslate"><span class="pre">-cu13</span></code>; there is no <code class="docutils literal notranslate"><span class="pre">-cu11</span></code>).  The following applies there:</p>
+<ul class="simple">
+<li>Installing a CUDA build replaces <code class="docutils literal notranslate"><span class="pre">rampart-llamacpp.so</span></code>,
+<code class="docutils literal notranslate"><span class="pre">rampart-faiss.so</span></code> and <code class="docutils literal notranslate"><span class="pre">rampart-clip.so</span></code> with copies of its
+builds.  Close any running <code class="docutils literal notranslate"><span class="pre">rampart</span></code> first, since a module in use
+cannot be replaced.  <code class="docutils literal notranslate"><span class="pre">rampart</span> <span class="pre">--install</span> <span class="pre">rampart-langtools</span> <span class="pre">--force</span></code>
+returns to the CPU builds.</li>
+<li>The GPU code of a CUDA build is in two further files in the modules
+directory, <code class="docutils literal notranslate"><span class="pre">langtools-engine-cuNN.dll</span></code> (llama.cpp and clip) and
+<code class="docutils literal notranslate"><span class="pre">langtools-faiss-cuNN.dll</span></code> (faiss), which the three modules load.</li>
+<li>No NVIDIA libraries are included.  A CUDA build needs an NVIDIA
+driver and the CUDA Toolkit of the same major version (12 or 13)
+installed.  The toolkit’s runtime libraries are found through
+<code class="docutils literal notranslate"><span class="pre">PATH</span></code>, or through the <code class="docutils literal notranslate"><span class="pre">CUDA_PATH_V12_x</span></code> / <code class="docutils literal notranslate"><span class="pre">CUDA_PATH_V13_x</span></code>
+environment variable which the toolkit’s installer sets.  If they
+cannot be found the module fails to load; it does not fall back to
+the CPU.</li>
+<li><code class="docutils literal notranslate"><span class="pre">rampart-onnx</span></code> and <code class="docutils literal notranslate"><span class="pre">rampart-ocr</span></code> run on the CPU only, whichever
+build is installed.</li>
+<li>The CUDA builds, <code class="docutils literal notranslate"><span class="pre">rampart-onnx</span></code> and <code class="docutils literal notranslate"><span class="pre">rampart-ocr</span></code> need the
+<a class="reference external" href="https://aka.ms/vs/17/release/vc_redist.x64.exe">Microsoft Visual C++ Redistributable (x64)</a>.</li>
+</ul>
 <p>Acceleration is Metal on Apple Silicon.  The Intel Mac, FreeBSD and
 32-bit ARM builds are CPU-only.</p>
 </div>
@@ -1944,6 +1968,9 @@ built for the GPU’s exact compute capability.</li>
 <li>Otherwise (or if the chosen runtime fails to load), the
 built-in CPU runtime is used.</li>
 </ol>
+<p>On Windows there is no GPU runtime for rampart-onnx and no such
+selection is made: the module always runs on the CPU, using the
+<code class="docutils literal notranslate"><span class="pre">onnxruntime.dll</span></code> installed next to it.</p>
 <p><a class="reference internal" href="#onnx-runtimeinfo">onnx.runtimeInfo</a> reports which runtime was picked.  Selecting a
 GPU runtime makes GPU execution <em>available</em>, and sessions then use
 it <strong>automatically</strong>: on a build where a GPU runtime was selected,

@@ -273,6 +273,19 @@ following keys:</p>
 <li><p class="first"><code class="docutils literal notranslate"><span class="pre">keepOpen</span></code> - a <span class="green">Boolean</span>, equivalent to the <code class="docutils literal notranslate"><span class="pre">persist</span></code>
 argument above.</p>
 </li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">unref</span></code> - a <span class="green">Boolean</span>.  When <code class="docutils literal notranslate"><span class="pre">true</span></code>, listeners that the
+thread registers with <code class="docutils literal notranslate"><span class="pre">rampart.event.on()</span></code> do not, alone, keep
+the thread open.  Normally a thread with a listener stays open
+(and so does the process) until the listener is removed or the
+thread is closed, because another thread may still trigger the
+event.  An <code class="docutils literal notranslate"><span class="pre">unref</span></code> thread is closed once nobody is left who
+could: the main thread has finished and has no pending events,
+and every other thread still open is an <code class="docutils literal notranslate"><span class="pre">unref</span></code> thread too.
+Use it for a helper thread that serves requests from other
+threads, so that a script which does not close the helper can
+still exit.  Pending timers and I/O in the thread keep it open as
+usual.</p>
+</li>
 <li><p class="first"><code class="docutils literal notranslate"><span class="pre">bare</span></code> - a <span class="green">Boolean</span>.  When <code class="docutils literal notranslate"><span class="pre">true</span></code>, the new thread is
 created with a <strong>minimal</strong> JavaScript heap: only ECMAScript
 primordials (<code class="docutils literal notranslate"><span class="pre">Math</span></code>, <code class="docutils literal notranslate"><span class="pre">JSON</span></code>, <code class="docutils literal notranslate"><span class="pre">Array</span></code>, <code class="docutils literal notranslate"><span class="pre">Object</span></code>,
@@ -322,6 +335,14 @@ surface is installed.</p>
 
 <span class="cm">/* Both options together are supported. */</span>
 <span class="kd">var</span> <span class="nx">thr4</span> <span class="o">=</span> <span class="k">new</span> <span class="nx">rampart</span><span class="p">.</span><span class="nx">thread</span><span class="p">({</span> <span class="nx">bare</span><span class="o">:</span> <span class="kc">true</span><span class="p">,</span> <span class="nx">keepOpen</span><span class="o">:</span> <span class="kc">true</span> <span class="p">});</span>
+
+<span class="cm">/* A helper that answers events and does not keep the script running. */</span>
+<span class="kd">var</span> <span class="nx">thr5</span> <span class="o">=</span> <span class="k">new</span> <span class="nx">rampart</span><span class="p">.</span><span class="nx">thread</span><span class="p">({</span> <span class="nx">unref</span><span class="o">:</span> <span class="kc">true</span> <span class="p">});</span>
+<span class="nx">thr5</span><span class="p">.</span><span class="nx">exec</span><span class="p">(</span><span class="kd">function</span><span class="p">()</span> <span class="p">{</span>
+    <span class="nx">rampart</span><span class="p">.</span><span class="nx">event</span><span class="p">.</span><span class="nx">on</span><span class="p">(</span><span class="s2">&quot;ask&quot;</span><span class="p">,</span> <span class="s2">&quot;answer&quot;</span><span class="p">,</span> <span class="kd">function</span><span class="p">(</span><span class="nx">uservar</span><span class="p">,</span> <span class="nx">req</span><span class="p">)</span> <span class="p">{</span>
+        <span class="nx">rampart</span><span class="p">.</span><span class="nx">thread</span><span class="p">.</span><span class="nx">put</span><span class="p">(</span><span class="s2">&quot;answer_&quot;</span> <span class="o">+</span> <span class="nx">req</span><span class="p">.</span><span class="nx">id</span><span class="p">,</span> <span class="nx">req</span><span class="p">.</span><span class="nx">n</span> <span class="o">*</span> <span class="mi">2</span><span class="p">);</span>
+    <span class="p">});</span>
+<span class="p">});</span>
 </pre></div>
 </div>
 <dl class="docutils">

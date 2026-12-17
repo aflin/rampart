@@ -206,8 +206,9 @@ Each option below is tagged with its *scope*:
 **Bind and listener**
 
 * ``bind`` *(per-listener)* - An :green:`Array` of :green:`Strings`, with
-  each :green:`String` representing an ip address and port.  A single
-  :green:`String` is also accepted, and is equivalent to an
+  each :green:`String` representing an ip address and port, a unix socket
+  or an inherited socket (see `Unix sockets and inherited sockets`_ below).
+  A single :green:`String` is also accepted, and is equivalent to an
   :green:`Array` of one.  If not
   specified, the server will bind to port 8088 on the loopback device
   (i.e. 127.0.0.1, which is only accessible from the same machine), using
@@ -227,6 +228,59 @@ Each option below is tagged with its *scope*:
   `The multi-listener shape (listen:[])`_ above for the full block
   schema, allowed/rejected keys, and inheritance rules.  Mutually
   exclusive with top-level ``bind:``.
+
+.. _Unix sockets and inherited sockets:
+
+**Unix sockets and inherited sockets**
+
+Besides an ip address and port, ``bind`` accepts these two forms, alone, in
+an :green:`Array` with other addresses, or in a ``listen:`` block:
+
+* ``"unix:/path/to/socket"`` - listen on a unix socket.  The path must be
+  absolute, and is limited by the operating system to about 100 bytes.
+
+  The socket file remains when the server stops.  At the next start it is
+  replaced if nothing is listening on it.  If a server is, or if the file
+  is not a socket, ``server.start()`` throws an error.
+
+  The file is created with the permissions allowed by the process's umask.
+  A client needs write permission on it to connect.
+
+* ``"fd:N"`` - listen on a socket which is already open as file descriptor
+  ``N`` (``3`` or higher), inherited from the program that started Rampart.
+  It must be a stream socket (TCP or unix) that is bound to an address; it
+  may be listening already.  This lets a process serve a port that it is
+  not itself allowed to open, for example in a sandbox, or with a service
+  manager that opens the socket (systemd passes the first one as ``fd:3``).
+
+For example, a script can be started with a listening socket as file
+descriptor 3 by this Python launcher:
+
+.. code-block:: python
+
+    import os, socket
+
+    s = socket.create_server(("127.0.0.1", 8088))
+    os.dup2(s.fileno(), 3)          # 3 is inherited by the new program
+    os.set_inheritable(3, True)
+    os.execvp("rampart", ["rampart", "myserver.js"])
+
+.. code-block:: javascript
+
+    /* myserver.js */
+    server.start({
+        bind: ["fd:3", "unix:/tmp/myserver.sock"],
+        map:  { "/": "/var/www/html" }
+    });
+
+A client connected through a unix socket has no ip address.  Its ``req.ip``
+is ``"unix:"`` and its ``req.port`` is ``0``, and ``"unix:"`` is also what
+appears in the access log and in a proxied request's ``X-Forwarded-For``.
+All such clients therefore share one limit under ``rateLimit`` with
+``key: "ip"``.
+
+Neither form can be used for ``httpRedirect``, and neither is available on
+Windows.
 
 .. _tls-certificates:
 
@@ -366,6 +420,14 @@ Each option below is tagged with its *scope*:
   detach from the controlling terminal.  If ``true``, the ``start()``
   function will return the pid of the server.  Otherwise the pid of
   the current process is returned.  The default is ``false``.
+
+  On Windows, which cannot fork, the daemon is a new, detached
+  ``rampart`` process which runs the same script with the same
+  arguments, and ``start()`` returns once it is listening.  The script
+  therefore runs a second time, in the daemon, as far as its
+  ``server.start()`` call: whatever it does before that point is done
+  twice.  A script may start several daemon servers, but a daemon
+  cannot itself start another.
 
 * ``user`` *(top-level)* - A :green:`String`, the user account which
   the server will switch to after binding to the specified ip address
@@ -1862,6 +1924,8 @@ Below is a full example:
             ipv6 format: [2001:db8::1111:2222]:80
             ipv4 format: 127.0.0.1:80
             spaces are ignored (i.e. " [ 2001:db8::1111:2222 ] : 80" is ok)
+            unix socket: unix:/path/to/socket
+            inherited socket: fd:3
         */
         /* bind to all */
         bind: [ "[::]:8088", "0.0.0.0:8088" ],

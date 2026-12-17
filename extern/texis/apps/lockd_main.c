@@ -4,8 +4,14 @@
 #include <arpa/inet.h>
 /* For socket functions */
 #include <sys/socket.h>
+#ifndef _WIN32
+#include <sys/un.h>
+#endif
 /* For fcntl */
 #include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <limits.h>
 
 /* for setrlimit */
 #include <sys/time.h>
@@ -21,6 +27,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <errno.h>
+#include <signal.h>
 #include <ctype.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -40,6 +47,8 @@ FILE *logfile;
 static int idle_seconds = 60;
 static int keepalive_idle = 60;           /* seconds; 0 = no keepalive */
 static const char *bind_addr = "127.0.0.1";
+static int listen_port = 0;               /* 0: the first free in the range */
+static char listen_path[PATH_MAX] = "";   /* a unix socket, instead */
 static int active_conns = 0;
 static time_t last_activity = 0;
 static struct event *idle_check_event = NULL;
@@ -672,42 +681,137 @@ idle_check_cb(evutil_socket_t fd, short events, void *arg)
     }
 }
 
+static evutil_socket_t
+listen_tcp(int port)
+/* Returns the listening socket, or -1 (see errno). */
+{
+    struct sockaddr_in sin;
+    evutil_socket_t skt;
+    int e;
+
+    memset(&sin, 0, sizeof(sin));
+    sin.sin_family = AF_INET;
+    sin.sin_port = htons(port);
+    if (inet_pton(AF_INET, bind_addr, &sin.sin_addr) != 1)  /* checked in main */
+        return -1;
+    if ((skt = socket(AF_INET, SOCK_STREAM, 0)) < 0)
+        return -1;
+    evutil_make_socket_nonblocking(skt);
+#ifndef WIN32
+    {
+        int one = 1;
+        setsockopt(skt, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    }
+#endif
+    if (bind(skt, (struct sockaddr*)&sin, sizeof(sin)) < 0 || listen(skt, 1024) < 0) {
+        e = errno;
+        close(skt);
+        errno = e;
+        return -1;
+    }
+    return skt;
+}
+
+static evutil_socket_t
+listen_range(void)
+/* Listens on the first usable port of the range.  There must be only one
+ * lock server in it, so if another is there this one is not needed: exits. */
+{
+    evutil_socket_t skt = -1;
+    int port, tries, found;
+
+    for (port = TX_LOCK_PORT_HI; port >= TX_LOCK_PORT_LO && skt < 0; port--) {
+        for (tries = 0; tries < 5 && (skt = listen_tcp(port)) < 0; tries++) {
+            if (errno != EADDRINUSE)        /* e.g. a port Windows reserves */
+                break;
+            if ((found = TXlockServerFind(port, port)) > 0)
+                exit(0);
+            if (found < 0) {
+                fprintf(stderr, "texislockd: no answer from port %d, which may be a stopped lock server\n", port);
+                exit(1);
+            }
+            /* another program, or a lock server about to listen */
+            usleep(50000);
+        }
+        if (skt >= 0)
+            break;
+    }
+    if (skt < 0) {
+        fprintf(stderr, "texislockd: no usable port from %d to %d: %s\n",
+                TX_LOCK_PORT_HI, TX_LOCK_PORT_LO, strerror(errno));
+        return -1;
+    }
+    /* One may be on a lower port, from when this one was taken */
+    if (port > TX_LOCK_PORT_LO && TXlockServerFind(port - 1, TX_LOCK_PORT_LO) > 0)
+        exit(0);
+    return skt;
+}
+
+static evutil_socket_t
+listen_unix(void)
+/* Listens on listen_path.  A lock on <path>.lock, held while running, shows
+ * whether a socket file that is already there is in use or left over. */
+{
+#ifdef _WIN32
+    return -1;
+#else
+    struct sockaddr_un sun;
+    struct stat st;
+    char lockpath[PATH_MAX + 8];
+    evutil_socket_t skt;
+    int lfd;
+
+    snprintf(lockpath, sizeof(lockpath), "%s.lock", listen_path);
+    if ((lfd = open(lockpath, O_RDWR|O_CREAT, 0600)) < 0) {
+        perror(lockpath);
+        return -1;
+    }
+    if (flock(lfd, LOCK_EX|LOCK_NB) != 0) {
+        if (errno == EWOULDBLOCK)
+            exit(0);                        /* one is running */
+        perror(lockpath);
+        return -1;
+    }
+    if (lstat(listen_path, &st) == 0) {
+        if (!S_ISSOCK(st.st_mode)) {
+            fprintf(stderr, "texislockd: %s exists and is not a socket\n", listen_path);
+            return -1;
+        }
+        unlink(listen_path);
+    }
+    memset(&sun, 0, sizeof(sun));
+    sun.sun_family = AF_UNIX;
+    strcpy(sun.sun_path, listen_path);      /* length checked in main */
+    if ((skt = socket(AF_UNIX, SOCK_STREAM, 0)) < 0 ||
+        bind(skt, (struct sockaddr*)&sun, sizeof(sun)) < 0 || listen(skt, 1024) < 0) {
+        perror(listen_path);
+        return -1;
+    }
+    evutil_make_socket_nonblocking(skt);
+    return skt;                             /* lfd stays open */
+#endif
+}
+
 int
 run(void)
 {
     evutil_socket_t listener;
-    struct sockaddr_in sin;
     struct event_base *base;
     struct event *listener_event;
+
+    if (*listen_path)
+        listener = listen_unix();
+    else if (listen_port) {
+        if ((listener = listen_tcp(listen_port)) < 0)
+            perror("bind");
+    } else
+        listener = listen_range();
+    if (listener < 0)
+        return -1;
 
     base = event_base_new();
     if (!base)
         return -1;
-
-    sin.sin_family = AF_INET;
-    if (inet_pton(AF_INET, bind_addr, &sin.sin_addr) != 1)  /* checked in main */
-        return -1;
-    sin.sin_port = htons(40713);
-
-    listener = socket(AF_INET, SOCK_STREAM, 0);
-    evutil_make_socket_nonblocking(listener);
-
-#ifndef WIN32
-    {
-        int one = 1;
-        setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-    }
-#endif
-
-    if (bind(listener, (struct sockaddr*)&sin, sizeof(sin)) < 0) {
-        perror("bind");
-        return -1;
-    }
-
-    if (listen(listener, 1024)<0) {
-        perror("listen");
-        return -1;
-    }
 
     listener_event = event_new(base, listener, EV_READ|EV_PERSIST, do_accept, (void*)base);
     /*XXX check it */
@@ -725,6 +829,8 @@ run(void)
 
     event_base_dispatch(base);
 
+    if (*listen_path)
+        unlink(listen_path);                /* still holding its lock */
     return 0;
 }
 
@@ -736,6 +842,7 @@ main(int c, char **v)
   int foreground = 0;
   int unlink_self = 0;
   int saw_recognized_opt = 0;
+  const char *addr = getenv(TX_LOCK_SERVER_ENV);
 
   // increase ulimit -n to max
   struct rlimit rlp;
@@ -748,6 +855,8 @@ main(int c, char **v)
   /* CLI options.  -i N / --idle N : self-exit after N idle seconds.
                    -f / --foreground : do not daemonize.
                    -d / --daemon     : explicit daemonize (default for these args).
+                   -a A / --address A: where to listen: a port, or unix:/path.  Default:
+                                       $TEXIS_LOCK_SERVER, else the port range.
      Backward compat: bare 'texislockd' (c==1) still daemonizes.
      Unrecognized args keep the historical "any arg = stay foreground" path. */
   for (int i = 1; i < c; i++) {
@@ -766,6 +875,9 @@ main(int c, char **v)
     } else if ((!strcmp(v[i], "-b") || !strcmp(v[i], "--bind")) && i + 1 < c) {
       bind_addr = v[++i];                       /* default 127.0.0.1 */
       saw_recognized_opt = 1;
+    } else if ((!strcmp(v[i], "-a") || !strcmp(v[i], "--address")) && i + 1 < c) {
+      addr = v[++i];
+      saw_recognized_opt = 1;
     } else if ((!strcmp(v[i], "-k") || !strcmp(v[i], "--keepalive")) && i + 1 < c) {
       keepalive_idle = atoi(v[++i]);            /* 0 = off */
       if (keepalive_idle < 0) keepalive_idle = 0;
@@ -782,6 +894,11 @@ main(int c, char **v)
     }
   }
 
+  if (TXlockServerParse(addr ? addr : "", &listen_port, listen_path, sizeof(listen_path)) != 0) {
+    fprintf(stderr, "texislockd: invalid address '%s': need a port number or unix:/path\n", addr);
+    return 1;
+  }
+
   /* If we were extracted to a tempfile (bundled launch), remove the on-disk
      copy now -- the running process keeps the inode alive via its mapping. */
   if (unlink_self && v[0] && v[0][0] == '/') {
@@ -791,6 +908,7 @@ main(int c, char **v)
   if ((c == 1) || (saw_recognized_opt && !foreground)) {
     daemon(0, 0);
   }
+  signal(SIGPIPE, SIG_IGN);             /* a client may go away at any time */
   setvbuf(stdout, NULL, _IONBF, 0);
   logfile = NULL;
   if(dologging) {

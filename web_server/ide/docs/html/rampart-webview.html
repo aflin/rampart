@@ -261,10 +261,17 @@ binds to:</p>
 <ul class="simple">
 <li><strong>Linux</strong> — GTK + WebKitGTK</li>
 <li><strong>macOS</strong> — Cocoa + WebKit</li>
+<li><strong>Windows</strong> — Win32 + WebView2 (Microsoft Edge)</li>
 </ul>
 <p>The headless JavaScript features described below are provided by the
 JavaScriptCore (JSC) engine that ships with WebKitGTK on Linux and
 with the system <code class="docutils literal notranslate"><span class="pre">JavaScriptCore.framework</span></code> on macOS.</p>
+<p>On Windows the module provides the window itself and the functions for
+driving it.  The functions noted below as available on Linux and macOS
+— <code class="docutils literal notranslate"><span class="pre">snapshot</span></code>, the cookie functions and <code class="docutils literal notranslate"><span class="pre">setUserAgent</span></code> — and the
+headless JSC functions (<code class="docutils literal notranslate"><span class="pre">jscExec</span></code> and <code class="docutils literal notranslate"><span class="pre">JSCContext</span></code>) are not provided
+there, and the corresponding properties are absent.  A script meant for
+every platform should test for a function before calling it.</p>
 </div>
 <div class="section" id="license">
 <h3>License<a class="headerlink" href="#license" title="Permalink to this headline">¶</a></h3>
@@ -336,6 +343,11 @@ corresponding runtime must be present to use it.</p>
 </div>
 <p><strong>macOS:</strong> WebKit ships with the operating system; only the Xcode
 command line tools are required to build.</p>
+<p><strong>Windows:</strong> the WebView2 runtime must be present.  It is part of
+Windows 11, and of Windows 10 systems which have been kept up to date
+(it has been delivered with Windows updates since late 2021).  The
+module is built with llvm-mingw, as Rampart itself is; the WebView2 SDK
+headers are downloaded when the build is configured.</p>
 </div>
 <div class="section" id="loading">
 <h3>Loading<a class="headerlink" href="#loading" title="Permalink to this headline">¶</a></h3>
@@ -560,7 +572,7 @@ goes out of scope.</p>
 <h4><code class="docutils literal notranslate"><span class="pre">w.snapshot([region])</span></code><a class="headerlink" href="#w-snapshot-region" title="Permalink to this headline">¶</a></h4>
 <p>Capture the webview’s rendered content as a PNG image and return it
 as a <code class="docutils literal notranslate"><span class="pre">Buffer</span></code>.  Available on Linux (via WebKitGTK) and macOS (via
-WKWebView).</p>
+WKWebView); not available on Windows.</p>
 <p>The optional <code class="docutils literal notranslate"><span class="pre">region</span></code> argument may be <code class="docutils literal notranslate"><span class="pre">&quot;full&quot;</span></code> to capture the
 entire document, including content scrolled out of view.  The default
 captures only the visible window region.</p>
@@ -589,7 +601,7 @@ testing without a GUI session.</p>
 <div class="section" id="w-setcookie-name-value">
 <h4><code class="docutils literal notranslate"><span class="pre">w.setCookie(name,</span> <span class="pre">value)</span></code><a class="headerlink" href="#w-setcookie-name-value" title="Permalink to this headline">¶</a></h4>
 <p>Set a cookie in the webview’s cookie store for the current page’s
-host.  Available on Linux (WebKitGTK cookie manager) and macOS
+host.  Not available on Windows.  Available on Linux (WebKitGTK cookie manager) and macOS
 (WKHTTPCookieStore).  The page must be
 loaded over a real URL scheme (<code class="docutils literal notranslate"><span class="pre">http://</span></code>, <code class="docutils literal notranslate"><span class="pre">https://</span></code>); pages at
 <code class="docutils literal notranslate"><span class="pre">about:blank</span></code> or behind <code class="docutils literal notranslate"><span class="pre">data:</span></code> URIs cannot hold cookies.</p>
@@ -608,8 +620,8 @@ current page’s URI when <code class="docutils literal notranslate"><span class
 <code class="docutils literal notranslate"><span class="pre">{name:</span> <span class="pre">value,</span> <span class="pre">...}</span></code>.  Host-suffix, path-prefix, and secure-flag
 filtering are applied so the result matches what the browser would
 actually attach to a request.</p>
-<p>Available on Linux and macOS.  Throws if no URI is passed and no page
-has been loaded yet.</p>
+<p>Available on Linux and macOS, not on Windows.  Throws if no URI is
+passed and no page has been loaded yet.</p>
 <div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="nx">w</span><span class="p">.</span><span class="nx">on</span><span class="p">(</span><span class="s2">&quot;load&quot;</span><span class="p">,</span> <span class="kd">function</span><span class="p">()</span> <span class="p">{</span>
     <span class="kd">var</span> <span class="nx">cookies</span> <span class="o">=</span> <span class="nx">w</span><span class="p">.</span><span class="nx">getCookies</span><span class="p">();</span>
     <span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="nx">cookies</span><span class="p">.</span><span class="nx">session</span><span class="p">);</span>   <span class="c1">// &quot;abc123&quot;</span>
@@ -627,7 +639,7 @@ plain object of <code class="docutils literal notranslate"><span class="pre">{na
 filtering.  This is useful when the page was loaded via <code class="docutils literal notranslate"><span class="pre">setHtml()</span></code>
 (and so has no resolvable host for <code class="docutils literal notranslate"><span class="pre">getCookies()</span></code> to filter
 against), or when you want to inspect the full store across origins.</p>
-<p>Available on macOS, and on Linux when the underlying WebKitGTK ABI
+<p>Not available on Windows.  Available on macOS, and on Linux when the underlying WebKitGTK ABI
 exports <code class="docutils literal notranslate"><span class="pre">webkit_cookie_manager_get_all_cookies</span></code> (true on Debian
 Bullseye and newer, and on modern macOS).  On Debian Buster’s stock
 WebKitGTK the property is simply absent from the webview object;
@@ -645,7 +657,8 @@ support that platform.</p>
 <div class="section" id="w-setuseragent-string">
 <h4><code class="docutils literal notranslate"><span class="pre">w.setUserAgent(string)</span></code><a class="headerlink" href="#w-setuseragent-string" title="Permalink to this headline">¶</a></h4>
 <p>Set the User-Agent string sent with HTTP requests and returned by
-<code class="docutils literal notranslate"><span class="pre">navigator.userAgent</span></code>.  Available on Linux and macOS.  Call before
+<code class="docutils literal notranslate"><span class="pre">navigator.userAgent</span></code>.  Available on Linux and macOS, not on Windows.
+Call before
 <code class="docutils literal notranslate"><span class="pre">navigate()</span></code> to affect the first request.</p>
 <div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="nx">w</span><span class="p">.</span><span class="nx">setUserAgent</span><span class="p">(</span><span class="s2">&quot;MyApp/1.0&quot;</span><span class="p">);</span>
 <span class="nx">w</span><span class="p">.</span><span class="nx">navigate</span><span class="p">(</span><span class="s2">&quot;https://example.com/&quot;</span><span class="p">);</span>
@@ -766,6 +779,9 @@ and all bound callbacks work normally.</p>
 Cocoa applications require an active WindowServer (a login session).
 CI services such as GitHub Actions and CircleCI handle this by
 keeping a user logged in on their macOS runners.</p>
+<p><strong>Windows:</strong> Headless operation is not supported.  The webview must be
+run from a desktop session: started from a service or other
+non-interactive session, WebView2 fails to create the window.</p>
 </div>
 </div>
 <div class="section" id="headless-javascriptcore">
@@ -776,7 +792,8 @@ execute modern JavaScript (ES2020+) without creating a window.  This
 gives Rampart a full JIT-compiled JS engine for running third-party
 libraries that need features beyond Duktape’s ES5.1 support.</p>
 <p>The JSC features are available on Linux (via WebKitGTK) and macOS
-(via the system <code class="docutils literal notranslate"><span class="pre">JavaScriptCore.framework</span></code>).</p>
+(via the system <code class="docutils literal notranslate"><span class="pre">JavaScriptCore.framework</span></code>).  They are not available
+on Windows.</p>
 <p>Two interfaces are provided: <code class="docutils literal notranslate"><span class="pre">jscExec()</span></code> for one-shot evaluation,
 and <code class="docutils literal notranslate"><span class="pre">JSCContext</span></code> for a persistent interpreter where you can load
 modules, maintain state, and call methods on JSC objects directly.</p>

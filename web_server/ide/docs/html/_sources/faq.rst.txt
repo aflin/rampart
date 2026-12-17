@@ -34,6 +34,28 @@ The files are still left owned by the user who invoked ``sudo``, not by
 root, so ongoing maintenance — including ``rampart --install`` below —
 does not need ``sudo`` afterwards.
 
+**Windows (experimental).**  There is a native build for 64-bit Windows 10
+and newer (x86_64).  It is new, and should be considered experimental.  To
+install it, run this in PowerShell:
+
+.. code-block:: powershell
+
+    irm https://rampart.dev/install.ps1 | iex
+
+This downloads the installer
+(``rampart-install-<version>-windows-x86_64.exe``), verifies its checksum
+and runs it.  The installer asks where to put the files —
+``C:\Program Files\rampart`` (offered when it is run from an elevated
+prompt), ``%LOCALAPPDATA%\Programs\rampart`` for the current user only, or
+a folder of your choosing — and whether to add its ``bin`` folder to your
+``PATH``.  Open a new console window afterwards to pick up the changed
+``PATH``.  The ``curl`` command above, run from Git Bash, hands over to the
+same installer.  To remove the install, run ``bin\rampart-uninstall.cmd``
+from the install folder.
+
+See :ref:`Rampart on Windows <rampart-main:Rampart on Windows>` for what
+is different there.
+
 To place the files yourself instead, download a ``.tar.gz`` for your
 platform from
 `rampart.dev/downloads/latest/ <https://rampart.dev/downloads/latest/>`_
@@ -65,6 +87,12 @@ and ``rampart-langtools-arm8a`` is a faster ARMv8-A build for a Pi 3 or
 newer.  Installing one re-points ``rampart-llamacpp.so``,
 ``rampart-faiss.so`` and ``rampart-clip.so`` at its builds; switch back by
 installing a different variant.
+
+On Windows the CUDA builds are ``rampart-langtools-cu12`` and ``-cu13``
+(there is no ``-cu11``).  Installing one replaces the three module files
+with copies of its builds, rather than re-pointing links at them.  To
+return to the CPU builds, run
+``rampart --install rampart-langtools --force``.
 
 Note that ``--install`` works only on official builds — the ones the
 install script and the download page provide.  A Rampart you compiled
@@ -2124,9 +2152,12 @@ Type mapping:
 
 Note: Due to the Python GIL, Python code running in separate Rampart
 threads will execute in separate processes rather than true threads.
+This is so on Windows as well, where each such thread is served by a
+helper process which Rampart starts for it.
 
 The Rampart distribution also includes ``python3r`` and ``pip3r`` in its
-``bin/`` directory.  These are standalone Python and pip executables that
+``bin/`` directory (``python3r.cmd`` and ``pip3r.cmd`` on Windows).  These
+are standalone Python and pip executables that
 share the same ``site-packages`` and library paths as the embedded Python
 in ``rampart-python``.  Use ``pip3r`` to install packages that will be
 available to both ``python3r`` and ``rampart-python``:

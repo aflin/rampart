@@ -207,6 +207,10 @@ otherwise be available in the systems <code class="docutils literal notranslate"
 with no connections and is started again when next needed, so after
 upgrading rampart, the new <code class="docutils literal notranslate"><span class="pre">texislockd</span></code> takes over once everything using
 the databases (e.g. a server) has been stopped for a minute.</p>
+<p>The environment variable <code class="docutils literal notranslate"><span class="pre">TEXIS_LOCK_SERVER</span></code> selects the port or unix
+socket on which these utilities reach <code class="docutils literal notranslate"><span class="pre">texislockd</span></code>.  It must be the same
+for everything that uses a database.  See
+<a class="reference internal" href="rampart-sql.html#the-lock-server"><span class="std std-ref">The lock server</span></a>.</p>
 <div class="section" id="the-tsql-command-line-utility">
 <h2>The tsql Command Line Utility<a class="headerlink" href="#the-tsql-command-line-utility" title="Permalink to this headline">¶</a></h2>
 <p>The tsql utility is the main program provided for interactive use of a

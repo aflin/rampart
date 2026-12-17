@@ -148,7 +148,7 @@ function _scheduleUpdateImpl(actionVerb, index, date, frequency, thresh, sql) {
         }
     }
 
-    var asql = Sql.connect({path:sql.db, user:'_SYSTEM', noUpdater:true});
+    var asql = Sql.connect({path:sql.db, user:'_SYSTEM', noUpdater:true, lockServerPort: sql.lockServer || ''});
 
     /* SYSUPDATE is now auto-created and lifecycle-managed by texisapi
      * itself (see extern/texis/texisapi/sysupdate.c).  We just need
@@ -202,7 +202,7 @@ function _scheduleUpdateImpl(actionVerb, index, date, frequency, thresh, sql) {
     }
 
     //connect again to launch updater;
-    asql = Sql.connect(sql.db);
+    asql = Sql.connect({path:sql.db, lockServerPort: sql.lockServer || ''});
 }
 
 /* Public surface — schedule periodic OPTIMIZE for a fulltext or vec
@@ -529,7 +529,7 @@ function launchUpdater(npsql) {
 
     try {
         Sql=require('rampart-sql');
-        sql = Sql.connect({path: npsql.db, user: '_SYSTEM', noUpdater:true });
+        sql = Sql.connect({path: npsql.db, user: '_SYSTEM', noUpdater:true, lockServerPort: npsql.lockServer || '' });
     } catch(e) {
         npsql.errMsg=e.message;
         return false;
@@ -574,7 +574,9 @@ function launchUpdater(npsql) {
     if (!updaterScript) {
         updaterScript = process.modulesPath + '/rampart-sqlUpdate.js';
     }
-    var res=rampart.utils.exec(process.installPathExec, updaterScript, npsql.db);
+    /* the updater must use the same lock server as this connection */
+    var res=rampart.utils.exec(process.installPathExec, updaterScript, npsql.db,
+        {env: {TEXIS_LOCK_SERVER: npsql.lockServer || ''}, appendEnv: true});
 
     if(res.exitStatus) {
         npsql.errMsg=res.stderr;

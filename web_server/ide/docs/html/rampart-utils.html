@@ -124,6 +124,7 @@
 <li class="toctree-l3"><a class="reference internal" href="#newpipe">newPipe</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#daemon">daemon</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#forkpty">forkpty</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#forkpipe">forkpipe</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#kill">kill</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#checkproc">checkProc</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#getcwd">getcwd</a></li>
@@ -1853,10 +1854,15 @@ Where the shell matters, name it: <code class="docutils literal notranslate"><sp
 <dd>A <span class="green">Number</span> - The pid of the child in the parent process, <code class="docutils literal notranslate"><span class="pre">0</span></code> in
 the child process and <code class="docutils literal notranslate"><span class="pre">-1</span></code> if there is an error and fork failed.</dd>
 <dt>Note:</dt>
-<dd><code class="docutils literal notranslate"><span class="pre">fork</span></code> will throw an error if there are any threads running at the
+<dd><p class="first"><code class="docutils literal notranslate"><span class="pre">fork</span></code> will throw an error if there are any threads running at the
 time of the fork, either from <code class="docutils literal notranslate"><span class="pre">rampart.thread</span></code> or <code class="docutils literal notranslate"><span class="pre">rampart-server</span></code>.
 Threads, however, can be created after the fork in either the child
-or parent process.</dd>
+or parent process.</p>
+<p class="last"><code class="docutils literal notranslate"><span class="pre">fork</span></code> is not available on Windows, which cannot fork a process: it
+throws an error there.  Use <a class="reference internal" href="#exec">exec</a>, <a class="reference internal" href="#shell">shell</a> or <a class="reference internal" href="#forkpipe">forkpipe</a> to run a
+separate program, or <a class="reference internal" href="rampart-thread.html#thread-functions"><span class="std std-ref">rampart.thread</span></a>
+for parallel work.</p>
+</dd>
 </dl>
 </div>
 <div class="section" id="newpipe">
@@ -1936,6 +1942,10 @@ process will produce or throw an error.</li>
 <h3>daemon<a class="headerlink" href="#daemon" title="Permalink to this headline">¶</a></h3>
 <p>Same as <a class="reference internal" href="#fork">fork</a> above, except it double forks, detaches and creates its own session.  Thus the child process
 will continue to run after the parent and the controlling terminal exit.</p>
+<p>Like <a class="reference internal" href="#fork">fork</a>, <code class="docutils literal notranslate"><span class="pre">daemon</span></code> is not available on Windows and throws an error
+there.  (The <code class="docutils literal notranslate"><span class="pre">daemon</span></code> option of
+<a class="reference internal" href="rampart-server.html#the-rampart-server-http-module"><span class="std std-ref">rampart-server</span></a> is
+available on Windows.)</p>
 </div>
 <div class="section" id="forkpty">
 <h3>forkpty<a class="headerlink" href="#forkpty" title="Permalink to this headline">¶</a></h3>
@@ -2047,6 +2057,221 @@ a web browser can be found
 <a class="reference external" href="https://github.com/aflin/rampart/tree/main/unsupported_extras/forkpty-term">here</a>.</p>
 </dd>
 </dl>
+</div>
+<div class="section" id="forkpipe">
+<h3>forkpipe<a class="headerlink" href="#forkpipe" title="Permalink to this headline">¶</a></h3>
+<p>Run an executable file connected to the script by pipes: one to the
+program’s standard input, one from its standard output and, unless asked
+otherwise, one from its standard error.  It is the counterpart of
+<a class="reference internal" href="#forkpty">forkpty</a> for a program which exchanges data rather than drives a
+terminal, and of <a class="reference internal" href="#exec">exec</a> for a program which must be written to and read
+from while it runs.  The call returns as soon as the program has started.</p>
+<p>Usage:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">p</span> <span class="o">=</span> <span class="nx">rampart</span><span class="p">.</span><span class="nx">utils</span><span class="p">.</span><span class="nx">forkpipe</span><span class="p">(</span><span class="nx">command</span> <span class="p">[,</span> <span class="nx">options</span><span class="p">]</span> <span class="p">[,</span> <span class="nx">arg1</span><span class="p">,</span> <span class="nx">arg2</span><span class="p">,</span> <span class="p">...,</span> <span class="nx">argn</span><span class="p">]</span> <span class="p">);</span>
+</pre></div>
+</div>
+<p>Where:</p>
+<ul class="simple">
+<li><code class="docutils literal notranslate"><span class="pre">command</span></code> - <span class="green">String</span>. An absolute path to an executable or the name of
+an executable that may be found in the current <code class="docutils literal notranslate"><span class="pre">PATH</span></code> environment variable.</li>
+<li><code class="docutils literal notranslate"><span class="pre">options</span></code> - <span class="green">Object</span>. Containing the following properties:<ul>
+<li><code class="docutils literal notranslate"><span class="pre">args</span></code> - <span class="green">Array</span>. Further arguments for the program, added
+after <code class="docutils literal notranslate"><span class="pre">arg1</span> <span class="pre">...</span> <span class="pre">argn</span></code>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">env</span></code> - <span class="green">Object</span>. Key/value pairs to be used as environment
+variables for the executed process.  If not given, the program has
+the environment of the script.</li>
+<li><code class="docutils literal notranslate"><span class="pre">appendEnv</span></code> - <span class="green">Boolean</span>.  If <code class="docutils literal notranslate"><span class="pre">false</span></code> (the default), only
+the variables in <code class="docutils literal notranslate"><span class="pre">env</span></code> are given to the program.  If <code class="docutils literal notranslate"><span class="pre">true</span></code>,
+they are added to the environment of the script.</li>
+<li><code class="docutils literal notranslate"><span class="pre">cd</span></code> (or <code class="docutils literal notranslate"><span class="pre">changeDirectory</span></code>) - <span class="green">String</span>. A directory to
+change to before the program is run.</li>
+<li><code class="docutils literal notranslate"><span class="pre">stderr</span></code> - <span class="green">String</span>.  What is done with the program’s
+standard error: <code class="docutils literal notranslate"><span class="pre">&quot;pipe&quot;</span></code> (the default) keeps it for <code class="docutils literal notranslate"><span class="pre">readErr()</span></code>
+and the <code class="docutils literal notranslate"><span class="pre">&quot;stderr&quot;</span></code> event, <code class="docutils literal notranslate"><span class="pre">&quot;inherit&quot;</span></code> sends it to the standard
+error of the script, and <code class="docutils literal notranslate"><span class="pre">&quot;null&quot;</span></code> discards it.</li>
+<li><code class="docutils literal notranslate"><span class="pre">maxPending</span></code> - <span class="green">Number</span>.  The most bytes which may wait to
+be sent to the program, and the most which are held from its
+standard output before reading from it stops (see below).  The
+default is <code class="docutils literal notranslate"><span class="pre">67108864</span></code> (64 MB).</li>
+<li><code class="docutils literal notranslate"><span class="pre">killWait</span></code> - <span class="green">Number</span>.  How long, in milliseconds,
+<code class="docutils literal notranslate"><span class="pre">close()</span></code> waits for the program to end before it is killed.  The
+default is <code class="docutils literal notranslate"><span class="pre">2000</span></code>.</li>
+</ul>
+</li>
+<li><code class="docutils literal notranslate"><span class="pre">argn</span></code> - <span class="green">String</span>/<span class="green">Number</span>/<span class="green">Object</span>/<span class="green">Boolean</span>/<span class="green">Null</span> - Arguments to be passed to
+<code class="docutils literal notranslate"><span class="pre">command</span></code>.  Non-Strings are converted to a <span class="green">String</span> (e.g. “true”, “null”,
+“42” or for <span class="green">Object</span>, the equivalent of <code class="docutils literal notranslate"><span class="pre">JSON.stringify(obj)</span></code>).</li>
+</ul>
+<p>An <code class="docutils literal notranslate"><span class="pre">options</span></code> <span class="green">Object</span>, if wanted, must be the second argument.
+To pass an <span class="green">Object</span> as the first argument of the program instead,
+give an empty <code class="docutils literal notranslate"><span class="pre">options</span></code> <span class="green">Object</span> before it.</p>
+<dl class="docutils">
+<dt>Return Value:</dt>
+<dd><p class="first">An <span class="green">Object</span> with the property <code class="docutils literal notranslate"><span class="pre">pid</span></code> (a <span class="green">Number</span>, the
+process id of the program) and the following functions:</p>
+<ul class="last">
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">write</span></code> - <span class="green">Function</span>. Send data to the program’s standard
+input.</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">nbytes</span> <span class="o">=</span> <span class="nx">p</span><span class="p">.</span><span class="nx">write</span><span class="p">(</span><span class="nx">data</span><span class="p">);</span>
+</pre></div>
+</div>
+<p>Where <code class="docutils literal notranslate"><span class="pre">data</span></code> is a <span class="green">String</span> or <span class="green">Buffer</span>.  The call
+does not wait for the program to read: what cannot be sent at once
+is queued and sent, whole and in order, as the program takes it.
+The return value is the length of <code class="docutils literal notranslate"><span class="pre">data</span></code> in bytes.  It throws an
+error if the program’s input is closed (including when the program
+has exited), or if more than <code class="docutils literal notranslate"><span class="pre">maxPending</span></code> bytes would be waiting.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">closeStdin</span></code> - <span class="green">Function</span>. Close the program’s standard
+input once everything queued by <code class="docutils literal notranslate"><span class="pre">write()</span></code> has been sent.  Many
+programs produce their output, or exit, only at the end of their
+input.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">read</span></code> - <span class="green">Function</span>. Return what the program has written
+to its standard output and has not yet been read.</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">buf</span> <span class="o">=</span> <span class="nx">p</span><span class="p">.</span><span class="nx">read</span><span class="p">([</span><span class="nx">maxBytes</span><span class="p">]);</span>
+</pre></div>
+</div>
+<p>The return value is a <span class="green">Buffer</span>, with at most <code class="docutils literal notranslate"><span class="pre">maxBytes</span></code>
+bytes if that is given.  The call does not wait: if nothing has
+arrived the <span class="green">Buffer</span> is empty.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">readLine</span></code> - <span class="green">Function</span>. Return the next line of the
+program’s standard output.</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">line</span> <span class="o">=</span> <span class="nx">p</span><span class="p">.</span><span class="nx">readLine</span><span class="p">([</span><span class="nx">timeout</span><span class="p">]);</span>
+</pre></div>
+</div>
+<p>The return value is a <span class="green">String</span>, the line without its
+<code class="docutils literal notranslate"><span class="pre">\n</span></code> or <code class="docutils literal notranslate"><span class="pre">\r\n</span></code>, or <code class="docutils literal notranslate"><span class="pre">undefined</span></code> if there is no complete line.
+With a <code class="docutils literal notranslate"><span class="pre">timeout</span></code> (a <span class="green">Number</span>, in milliseconds) the call
+waits up to that long for one; without, it does not wait.  When the
+program has ended, a last line which has no line ending is returned
+as well, and after it <code class="docutils literal notranslate"><span class="pre">undefined</span></code>.  So <code class="docutils literal notranslate"><span class="pre">undefined</span></code> after a
+generous timeout usually means the program has finished.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">readErr</span></code> - <span class="green">Function</span>. As <code class="docutils literal notranslate"><span class="pre">read()</span></code>, for the program’s
+standard error.  Only the latest 64 KB of unread standard error are
+kept, so a program which writes a great deal there is never held
+up.  Nothing is returned if the <code class="docutils literal notranslate"><span class="pre">stderr</span></code> option is not <code class="docutils literal notranslate"><span class="pre">&quot;pipe&quot;</span></code>.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">kill</span></code> - <span class="green">Function</span>. Send a signal to the program.</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">sent</span> <span class="o">=</span> <span class="nx">p</span><span class="p">.</span><span class="nx">kill</span><span class="p">([</span><span class="nx">signal</span><span class="p">]);</span>
+</pre></div>
+</div>
+<p>Where <code class="docutils literal notranslate"><span class="pre">signal</span></code> is a <span class="green">Number</span>, by default <code class="docutils literal notranslate"><span class="pre">15</span></code>
+(<code class="docutils literal notranslate"><span class="pre">SIGTERM</span></code>).  Returns <code class="docutils literal notranslate"><span class="pre">true</span></code> if the signal was sent and <code class="docutils literal notranslate"><span class="pre">false</span></code>
+if not, as when the program has already exited.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">close</span></code> - <span class="green">Function</span>. End the program.  Its input is closed,
+whatever was still queued for it is dropped, and it is sent
+<code class="docutils literal notranslate"><span class="pre">SIGTERM</span></code>; if it is still running <code class="docutils literal notranslate"><span class="pre">killWait</span></code> milliseconds later
+it is sent <code class="docutils literal notranslate"><span class="pre">SIGKILL</span></code>.  The call returns at once.  Output already
+received can still be read, and the <code class="docutils literal notranslate"><span class="pre">&quot;close&quot;</span></code> event follows.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">on</span></code> - <span class="green">Function</span>.  Set the function to be called for an
+event: <code class="docutils literal notranslate"><span class="pre">&quot;data&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;stderr&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;close&quot;</span></code>.  It returns the
+handle, so calls may be chained.</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="nx">p</span><span class="p">.</span><span class="nx">on</span><span class="p">([</span><span class="s1">&#39;data&#39;</span><span class="o">|</span><span class="s1">&#39;stderr&#39;</span><span class="o">|</span><span class="s1">&#39;close&#39;</span><span class="p">],</span> <span class="nx">callback</span><span class="p">);</span>
+</pre></div>
+</div>
+<p>Callbacks are run from the event loop of the current thread, with
+the handle as <code class="docutils literal notranslate"><span class="pre">this</span></code>.  Setting a function for an event replaces
+the one set before.</p>
+<ul class="simple">
+<li><code class="docutils literal notranslate"><span class="pre">&quot;data&quot;</span></code> - the program has written to its standard output.  The
+callback takes no arguments, and reads with <code class="docutils literal notranslate"><span class="pre">this.read()</span></code> or
+<code class="docutils literal notranslate"><span class="pre">this.readLine()</span></code>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">&quot;stderr&quot;</span></code> - the same, for standard error and
+<code class="docutils literal notranslate"><span class="pre">this.readErr()</span></code>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">&quot;close&quot;</span></code> - the program has exited and all of its output has
+been received.  The callback is given two <span class="green">Numbers</span>: the
+exit status of the program, and the number of the signal which
+ended it.  If the program exited by itself the signal is <code class="docutils literal notranslate"><span class="pre">0</span></code>;
+if it was ended by a signal the status is <code class="docutils literal notranslate"><span class="pre">-1</span></code>.  It is called
+once.</li>
+</ul>
+<p>The <code class="docutils literal notranslate"><span class="pre">&quot;data&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;stderr&quot;</span></code> events of one program are not
+ordered against each other: output which the program wrote to
+standard error first may be reported second.</p>
+<p>An error thrown inside a callback is reported on stderr as
+<code class="docutils literal notranslate"><span class="pre">Error</span> <span class="pre">in</span> <span class="pre">forkpipe</span> <span class="pre">'data'</span> <span class="pre">callback:</span></code> followed by the error.  It
+does not stop the script, and the other events still follow.</p>
+</li>
+</ul>
+</dd>
+</dl>
+<p>If the program cannot be started, <code class="docutils literal notranslate"><span class="pre">forkpipe()</span></code> throws an error which
+gives the reason (e.g. <code class="docutils literal notranslate"><span class="pre">forkpipe:</span> <span class="pre">could</span> <span class="pre">not</span> <span class="pre">run</span> <span class="pre">/no/such/program:</span> <span class="pre">No</span>
+<span class="pre">such</span> <span class="pre">file</span> <span class="pre">or</span> <span class="pre">directory</span></code>).</p>
+<p>Notes:</p>
+<blockquote>
+<div><ul class="simple">
+<li>The functions may be used directly, as in the first example below,
+or from the events, or both.  Used directly, <code class="docutils literal notranslate"><span class="pre">readLine()</span></code> with a
+timeout is the only call which waits.</li>
+<li>Standard output which nobody reads is held in memory up to
+<code class="docutils literal notranslate"><span class="pre">maxPending</span></code> bytes.  After that nothing more is taken from the
+program, which then waits in its own <code class="docutils literal notranslate"><span class="pre">write</span></code> as it would with any
+full pipe, until the script reads again.  Nothing is lost.  A line
+longer than <code class="docutils literal notranslate"><span class="pre">maxPending</span></code> is returned by <code class="docutils literal notranslate"><span class="pre">readLine()</span></code> in pieces.</li>
+<li>The program receives its standard input, output and error only.  No
+other open file or socket of the script is passed to it.</li>
+<li>A handle belongs to the thread which made it.  <code class="docutils literal notranslate"><span class="pre">forkpipe()</span></code> may be
+called in any thread, but a handle passed to another thread is
+refused there with an error.</li>
+<li>While the program runs, the script does not end by reaching its
+last line; the event loop continues until the program has exited.
+A script which ends in another way, such as by calling
+<code class="docutils literal notranslate"><span class="pre">process.exit()</span></code>, stops the programs it left running: they are
+sent <code class="docutils literal notranslate"><span class="pre">SIGTERM</span></code> and, shortly after, <code class="docutils literal notranslate"><span class="pre">SIGKILL</span></code>.</li>
+<li>On Windows a program cannot catch <code class="docutils literal notranslate"><span class="pre">SIGTERM</span></code>: <code class="docutils literal notranslate"><span class="pre">kill()</span></code> and
+<code class="docutils literal notranslate"><span class="pre">close()</span></code> end it at once, and the <code class="docutils literal notranslate"><span class="pre">&quot;close&quot;</span></code> event reports the
+signal <code class="docutils literal notranslate"><span class="pre">15</span></code>.</li>
+</ul>
+</div></blockquote>
+<p>Example, used directly:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="nx">rampart</span><span class="p">.</span><span class="nx">globalize</span><span class="p">(</span><span class="nx">rampart</span><span class="p">.</span><span class="nx">utils</span><span class="p">);</span>
+
+<span class="cm">/* send lines to a filter, read the answers */</span>
+<span class="kd">var</span> <span class="nx">p</span> <span class="o">=</span> <span class="nx">forkpipe</span><span class="p">(</span><span class="s2">&quot;sort&quot;</span><span class="p">,</span> <span class="s2">&quot;-n&quot;</span><span class="p">);</span>
+
+<span class="nx">p</span><span class="p">.</span><span class="nx">write</span><span class="p">(</span><span class="s2">&quot;10\n9\n100\n&quot;</span><span class="p">);</span>
+<span class="nx">p</span><span class="p">.</span><span class="nx">closeStdin</span><span class="p">();</span>                    <span class="cm">/* sort answers at the end of its input */</span>
+
+<span class="kd">var</span> <span class="nx">line</span><span class="p">;</span>
+<span class="k">while</span> <span class="p">(</span> <span class="p">(</span><span class="nx">line</span> <span class="o">=</span> <span class="nx">p</span><span class="p">.</span><span class="nx">readLine</span><span class="p">(</span><span class="mi">5000</span><span class="p">))</span> <span class="o">!==</span> <span class="kc">undefined</span> <span class="p">)</span>
+    <span class="nx">printf</span><span class="p">(</span><span class="s2">&quot;got %s\n&quot;</span><span class="p">,</span> <span class="nx">line</span><span class="p">);</span>
+
+<span class="cm">/* expected output:</span>
+<span class="cm">   got 9</span>
+<span class="cm">   got 10</span>
+<span class="cm">   got 100</span>
+<span class="cm">*/</span>
+</pre></div>
+</div>
+<p>Example, with events:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="nx">rampart</span><span class="p">.</span><span class="nx">globalize</span><span class="p">(</span><span class="nx">rampart</span><span class="p">.</span><span class="nx">utils</span><span class="p">);</span>
+
+<span class="kd">var</span> <span class="nx">p</span> <span class="o">=</span> <span class="nx">forkpipe</span><span class="p">(</span><span class="s2">&quot;sh&quot;</span><span class="p">,</span> <span class="p">{</span><span class="nx">env</span><span class="o">:</span> <span class="p">{</span><span class="nx">GREETING</span><span class="o">:</span> <span class="s2">&quot;hello&quot;</span><span class="p">},</span> <span class="nx">appendEnv</span><span class="o">:</span> <span class="kc">true</span><span class="p">},</span>
+                 <span class="s2">&quot;-c&quot;</span><span class="p">,</span> <span class="s2">&quot;echo $GREETING; echo oops 1&gt;&amp;2; exit 3&quot;</span><span class="p">);</span>
+
+<span class="nx">p</span><span class="p">.</span><span class="nx">on</span><span class="p">(</span><span class="s2">&quot;data&quot;</span><span class="p">,</span> <span class="kd">function</span><span class="p">()</span> <span class="p">{</span>
+    <span class="kd">var</span> <span class="nx">line</span><span class="p">;</span>
+    <span class="k">while</span> <span class="p">(</span> <span class="p">(</span><span class="nx">line</span> <span class="o">=</span> <span class="k">this</span><span class="p">.</span><span class="nx">readLine</span><span class="p">())</span> <span class="o">!==</span> <span class="kc">undefined</span> <span class="p">)</span>
+        <span class="nx">printf</span><span class="p">(</span><span class="s2">&quot;stdout: %s\n&quot;</span><span class="p">,</span> <span class="nx">line</span><span class="p">);</span>
+<span class="p">}).</span><span class="nx">on</span><span class="p">(</span><span class="s2">&quot;stderr&quot;</span><span class="p">,</span> <span class="kd">function</span><span class="p">()</span> <span class="p">{</span>
+    <span class="nx">printf</span><span class="p">(</span><span class="s2">&quot;stderr: %s&quot;</span><span class="p">,</span> <span class="nx">bufferToString</span><span class="p">(</span><span class="k">this</span><span class="p">.</span><span class="nx">readErr</span><span class="p">()));</span>
+<span class="p">}).</span><span class="nx">on</span><span class="p">(</span><span class="s2">&quot;close&quot;</span><span class="p">,</span> <span class="kd">function</span><span class="p">(</span><span class="nx">status</span><span class="p">,</span> <span class="nx">signal</span><span class="p">)</span> <span class="p">{</span>
+    <span class="nx">printf</span><span class="p">(</span><span class="s2">&quot;exited with status %d\n&quot;</span><span class="p">,</span> <span class="nx">status</span><span class="p">);</span>
+<span class="p">});</span>
+
+<span class="cm">/* expected output (the first two lines in either order):</span>
+<span class="cm">   stdout: hello</span>
+<span class="cm">   stderr: oops</span>
+<span class="cm">   exited with status 3</span>
+<span class="cm">*/</span>
+</pre></div>
+</div>
 </div>
 <div class="section" id="kill">
 <h3>kill<a class="headerlink" href="#kill" title="Permalink to this headline">¶</a></h3>

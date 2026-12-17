@@ -1862,7 +1862,7 @@ extern int TXdisablenewlist;/* JMT 1999-08-11 */
 extern int TXverifysingle;/* JMT 1999-08-11 */
 extern int TXexceptionbehaviour;/* JMT 2000-07-07 */
 #ifdef LOCK_SERVER
-PID_T TXrunlockdaemon(DDIC *ddic);
+PID_T TXrunlockdaemon(DDIC *ddic, const char *lockServerAddr);
 
 /* Optional resolver hook: when set (non-NULL), TXrunlockdaemon calls it
    before walking the standard search path.  The hook fills `path` with

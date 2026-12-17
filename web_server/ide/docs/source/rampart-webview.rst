@@ -18,9 +18,18 @@ binds to:
 
 * **macOS** — Cocoa + WebKit
 
+* **Windows** — Win32 + WebView2 (Microsoft Edge)
+
 The headless JavaScript features described below are provided by the
 JavaScriptCore (JSC) engine that ships with WebKitGTK on Linux and
 with the system ``JavaScriptCore.framework`` on macOS.
+
+On Windows the module provides the window itself and the functions for
+driving it.  The functions noted below as available on Linux and macOS
+— ``snapshot``, the cookie functions and ``setUserAgent`` — and the
+headless JSC functions (``jscExec`` and ``JSCContext``) are not provided
+there, and the corresponding properties are absent.  A script meant for
+every platform should test for a function before calling it.
 
 License
 ~~~~~~~
@@ -105,6 +114,12 @@ corresponding runtime must be present to use it.
 
 **macOS:** WebKit ships with the operating system; only the Xcode
 command line tools are required to build.
+
+**Windows:** the WebView2 runtime must be present.  It is part of
+Windows 11, and of Windows 10 systems which have been kept up to date
+(it has been delivered with Windows updates since late 2021).  The
+module is built with llvm-mingw, as Rampart itself is; the WebView2 SDK
+headers are downloaded when the build is configured.
 
 Loading
 ~~~~~~~
@@ -374,7 +389,7 @@ goes out of scope.
 
 Capture the webview's rendered content as a PNG image and return it
 as a ``Buffer``.  Available on Linux (via WebKitGTK) and macOS (via
-WKWebView).
+WKWebView); not available on Windows.
 
 The optional ``region`` argument may be ``"full"`` to capture the
 entire document, including content scrolled out of view.  The default
@@ -409,7 +424,7 @@ testing without a GUI session.
 ''''''''''''''''''''''''''''
 
 Set a cookie in the webview's cookie store for the current page's
-host.  Available on Linux (WebKitGTK cookie manager) and macOS
+host.  Not available on Windows.  Available on Linux (WebKitGTK cookie manager) and macOS
 (WKHTTPCookieStore).  The page must be
 loaded over a real URL scheme (``http://``, ``https://``); pages at
 ``about:blank`` or behind ``data:`` URIs cannot hold cookies.
@@ -431,8 +446,8 @@ current page's URI when ``uri`` is omitted — as a plain object of
 filtering are applied so the result matches what the browser would
 actually attach to a request.
 
-Available on Linux and macOS.  Throws if no URI is passed and no page
-has been loaded yet.
+Available on Linux and macOS, not on Windows.  Throws if no URI is
+passed and no page has been loaded yet.
 
 .. code-block:: javascript
 
@@ -453,7 +468,7 @@ filtering.  This is useful when the page was loaded via ``setHtml()``
 (and so has no resolvable host for ``getCookies()`` to filter
 against), or when you want to inspect the full store across origins.
 
-Available on macOS, and on Linux when the underlying WebKitGTK ABI
+Not available on Windows.  Available on macOS, and on Linux when the underlying WebKitGTK ABI
 exports ``webkit_cookie_manager_get_all_cookies`` (true on Debian
 Bullseye and newer, and on modern macOS).  On Debian Buster's stock
 WebKitGTK the property is simply absent from the webview object;
@@ -473,7 +488,8 @@ support that platform.
 ''''''''''''''''''''''''''
 
 Set the User-Agent string sent with HTTP requests and returned by
-``navigator.userAgent``.  Available on Linux and macOS.  Call before
+``navigator.userAgent``.  Available on Linux and macOS, not on Windows.
+Call before
 ``navigate()`` to affect the first request.
 
 .. code-block:: javascript
@@ -601,6 +617,10 @@ Cocoa applications require an active WindowServer (a login session).
 CI services such as GitHub Actions and CircleCI handle this by
 keeping a user logged in on their macOS runners.
 
+**Windows:** Headless operation is not supported.  The webview must be
+run from a desktop session: started from a service or other
+non-interactive session, WebView2 fails to create the window.
+
 Headless JavaScriptCore
 -----------------------
 
@@ -611,7 +631,8 @@ gives Rampart a full JIT-compiled JS engine for running third-party
 libraries that need features beyond Duktape's ES5.1 support.
 
 The JSC features are available on Linux (via WebKitGTK) and macOS
-(via the system ``JavaScriptCore.framework``).
+(via the system ``JavaScriptCore.framework``).  They are not available
+on Windows.
 
 Two interfaces are provided: ``jscExec()`` for one-shot evaluation,
 and ``JSCContext`` for a persistent interpreter where you can load

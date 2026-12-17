@@ -437,6 +437,7 @@ IF(PARSERS_FOUND)
   if(LOCK_SERVER)
     list(APPEND BUILD_SRCS
         lockclient.c
+        lockserver.c
         lockrequest.c
         lockd_connection.c
         lockd_counter.c

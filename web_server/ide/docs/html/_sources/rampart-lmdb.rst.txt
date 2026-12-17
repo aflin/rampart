@@ -771,27 +771,56 @@ Note:
     the ``txn`` variable must stay in scope until the content is served. 
 
     In the following example, ``setTimeout`` is used to keep the ``txn``
-    object in scope until after the http transaction is complete.  Otherwise
-    the transaction would be automatically closed upon the return of the
-    function and the contents of the buffer would be invalid and reset to
-    zero length.
+    object in scope after the callback returns.  Otherwise the transaction
+    would be automatically closed upon the return of the function and the
+    contents of the buffer would be invalid and reset to zero length.
+
+    Two rules apply:
+
+    * A thread can have one transaction open on an environment.  The timer
+      does not always run before the same server thread is given its next
+      request (two connections that are ready in the same pass of the event
+      loop are both served before any timer), and that request would then
+      fail with "this thread has a transaction open".  So the callback
+      first commits the transaction its previous request left open.  A
+      variable outside the callback is separate for each server thread.
+
+    * The reply is sent from the mapped file, and sending can continue
+      after the transaction is committed.  The bytes stay correct for as
+      long as the stored value is not replaced or deleted.  Do not serve a
+      value in this way while other code may be writing it.
 
 .. code-block:: javascript
+
+    /* one per server thread */
+    var lastTxn;
+
+    function endTxn(txn)
+    {
+        if (lastTxn === txn)
+        {
+            lastTxn = undefined;
+            txn.commit();
+        }
+    }
 
     /* callback function for the rampart-server module */
     function cb (req)
     {
-        var txn = new lmdb.transaction(false);
+        /* the timer of this thread's last request may not have run yet */
+        if (lastTxn)
+            endTxn(lastTxn);
+
+        var txn = lastTxn = new lmdb.transaction(false);
         /* get a mmap backed reference to our data */
         var refbuf = txn.getRef("myjpg");
 
-        /* close transaction after http request is served. *
-         * The setTimeout function is inserted into the    *
-         * event loop and will be run after the http reply *
-         * is sent to the client.                          */
+        /* Close the transaction after this callback returns. *
+         * The setTimeout function is inserted into the event *
+         * loop of this thread.                               */
         setTimeout(
             function() {
-                txn.commit();
+                endTxn(txn);
             }, 
             0 
         );

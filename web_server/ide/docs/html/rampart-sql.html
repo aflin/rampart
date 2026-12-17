@@ -104,6 +104,7 @@
 <li class="toctree-l3"><a class="reference internal" href="#module-functions">Module Functions</a><ul>
 <li class="toctree-l4"><a class="reference internal" href="#connection-constructor">connection() constructor</a></li>
 <li class="toctree-l4"><a class="reference internal" href="#connect">connect()</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#the-lock-server">The lock server</a></li>
 <li class="toctree-l4"><a class="reference internal" href="#init-constructor">init() constructor</a></li>
 <li class="toctree-l4"><a class="reference internal" href="#list-in-list-parameters">list() - IN-list parameters</a></li>
 <li class="toctree-l4"><a class="reference internal" href="#setmapsize">setMapSize()</a></li>
@@ -459,6 +460,10 @@ for above <code class="docutils literal notranslate"><span class="pre">user</spa
 <li><code class="docutils literal notranslate"><span class="pre">noUpdater</span></code> - <span class="green">Boolean</span> - if true, do
 not check for or launch the index monitor
 process.  See <a class="reference internal" href="#scheduleupdate">scheduleUpdate()</a> below.</li>
+<li><code class="docutils literal notranslate"><span class="pre">lockServerPort</span></code> - <span class="green">Number</span> or
+<span class="green">String</span> - The port, or
+<code class="docutils literal notranslate"><span class="pre">&quot;unix:/path&quot;</span></code>, of the lock server to use.
+See <a class="reference internal" href="#the-lock-server">The lock server</a> below.</li>
 <li><strong>DO NOT USE</strong> the sql command <code class="docutils literal notranslate"><span class="pre">GRANT</span></code>, and/or
 <code class="docutils literal notranslate"><span class="pre">user</span></code> and <code class="docutils literal notranslate"><span class="pre">pass</span></code> above to implement
 security for your application.</li>
@@ -512,6 +517,84 @@ the current user.</p>
 <span class="kd">var</span> <span class="nx">sql</span> <span class="o">=</span> <span class="nx">Sql</span><span class="p">.</span><span class="nx">connect</span><span class="p">(</span><span class="s2">&quot;/path/to/my/db&quot;</span><span class="p">,</span> <span class="kc">true</span><span class="p">);</span>
 </pre></div>
 </div>
+</div>
+<div class="section" id="the-lock-server">
+<h3>The lock server<a class="headerlink" href="#the-lock-server" title="Permalink to this headline">¶</a></h3>
+<p>Processes which use the same database coordinate their locks through a
+small daemon, <code class="docutils literal notranslate"><span class="pre">texislockd</span></code>.  It is started automatically when it is needed
+and exits after 60 seconds with no connections.  Normally nothing needs to
+be configured.</p>
+<p><strong>By default</strong> the lock server is on a port of <code class="docutils literal notranslate"><span class="pre">127.0.0.1</span></code>.  A new
+connection looks for a running one on ports 40713 down to 40700 and uses the
+first it finds.  If there is none, one is started on the first of those ports
+that is free.  It is usually on 40713, and on a lower port only if
+another program had that one.</p>
+<p><strong>To use a different one</strong>, give its address in either of these:</p>
+<ul class="simple">
+<li>The <code class="docutils literal notranslate"><span class="pre">lockServerPort</span></code> option of <a class="reference internal" href="#connection-constructor">connection() constructor</a>.</li>
+<li>The environment variable <code class="docutils literal notranslate"><span class="pre">TEXIS_LOCK_SERVER</span></code>, which is also read by
+<code class="docutils literal notranslate"><span class="pre">tsql</span></code> and the other command line utilities.  It is used by connections
+made without <code class="docutils literal notranslate"><span class="pre">lockServerPort</span></code>.</li>
+</ul>
+<p>The address is a port number on <code class="docutils literal notranslate"><span class="pre">127.0.0.1</span></code> (<code class="docutils literal notranslate"><span class="pre">40800</span></code>) or the absolute
+path of a unix socket (<code class="docutils literal notranslate"><span class="pre">&quot;unix:/path/to/socket&quot;</span></code>; not available on
+Windows).  Anything else is an error.</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">Sql</span> <span class="o">=</span> <span class="nx">require</span><span class="p">(</span><span class="s2">&quot;rampart-sql&quot;</span><span class="p">);</span>
+
+<span class="kd">var</span> <span class="nx">sql</span> <span class="o">=</span> <span class="k">new</span> <span class="nx">Sql</span><span class="p">.</span><span class="nx">connection</span><span class="p">({</span>
+    <span class="nx">path</span><span class="o">:</span> <span class="s2">&quot;/path/to/my/db&quot;</span><span class="p">,</span>
+    <span class="nx">lockServerPort</span><span class="o">:</span> <span class="s2">&quot;unix:/path/to/my/lock.sock&quot;</span>
+<span class="p">});</span>
+</pre></div>
+</div>
+<p>or, for a whole script:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">TEXIS_LOCK_SERVER</span><span class="o">=</span><span class="m">40800</span> rampart myscript.js
+</pre></div>
+</div>
+<p>If there is no lock server at that address, one is started there, and it is
+started again whenever it is next needed.  If it cannot be reached or
+started, for example because another program is using the port, the connection
+fails with an error.  Another port is not tried.</p>
+<p>This is of use where processes must be kept apart, as in a sandbox which
+allows only a particular port or only a unix socket.</p>
+<div class="admonition warning">
+<p class="first admonition-title">Warning</p>
+<p class="last">Every process that uses a database must use the same lock server.
+Processes which use different ones do not see each other’s locks, and
+can corrupt the database.  This is not detected.</p>
+</div>
+<p>Details:</p>
+<ul>
+<li><p class="first">The address is fixed when the connection is made.  Use of the connection in
+a <a class="reference internal" href="rampart-thread.html#thread-functions"><span class="std std-ref">thread</span></a>, and the index monitor it
+starts (see <a class="reference internal" href="#scheduleupdate">scheduleUpdate()</a>), use the same one.  A later change to
+<code class="docutils literal notranslate"><span class="pre">TEXIS_LOCK_SERVER</span></code> affects new connections only.</p>
+</li>
+<li><p class="first">When set by either method, the address is in the <code class="docutils literal notranslate"><span class="pre">lockServer</span></code> property of
+the connection.</p>
+</li>
+<li><p class="first">Choose a port outside 40700 to 40713.  A lock server started inside that range
+may be found and used by processes which use the default.</p>
+</li>
+<li><p class="first">A lock server started by a connection has the privileges of the process
+that started it.  In a sandbox, that process must be allowed to run
+<code class="docutils literal notranslate"><span class="pre">texislockd</span></code> and to listen on and connect to the address.  For a unix
+socket it must also be able to create <code class="docutils literal notranslate"><span class="pre">&lt;path&gt;.lock</span></code> beside it.</p>
+</li>
+<li><p class="first">Alternatively, start the lock server separately.  <code class="docutils literal notranslate"><span class="pre">-i</span> <span class="pre">0</span></code> keeps it running
+when there are no connections:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>texislockd -a <span class="m">40800</span> -i <span class="m">0</span>
+texislockd -a unix:/path/to/my/lock.sock -i <span class="m">0</span>
+</pre></div>
+</div>
+</li>
+<li><p class="first">If a program accepts connections on one of the ports but does not answer,
+the connection fails after 10 seconds rather than going on to the next
+port, because it may be a lock server that has been suspended.</p>
+</li>
+<li><p class="first">Versions of Rampart before this feature use only port 40713.</p>
+</li>
+</ul>
 </div>
 <div class="section" id="init-constructor">
 <h3>init() constructor<a class="headerlink" href="#init-constructor" title="Permalink to this headline">¶</a></h3>

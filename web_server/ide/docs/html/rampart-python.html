@@ -769,6 +769,10 @@ embedded Python (e.g. <code class="docutils literal notranslate"><span class="pr
 <li><code class="docutils literal notranslate"><span class="pre">python3r</span></code> - the bundled Python interpreter, with the same module
 search path as <a class="reference internal" href="#python-import">python.import()</a>.</li>
 </ul>
+<p>On Windows these are <code class="docutils literal notranslate"><span class="pre">pip3r.cmd</span></code> and <code class="docutils literal notranslate"><span class="pre">python3r.cmd</span></code>, and are used
+in the same way (<code class="docutils literal notranslate"><span class="pre">pip3r</span> <span class="pre">install</span> <span class="pre">numpy</span></code>).  The Python there is the
+standard CPython for 64-bit Windows, so packages are installed from
+the ordinary <code class="docutils literal notranslate"><span class="pre">win_amd64</span></code> wheels.</p>
 <p>Where packages are installed depends on whether the rampart
 installation is writable:</p>
 <ul class="simple">
@@ -776,7 +780,9 @@ installation is writable:</p>
 in your home directory, or pip3r is run as root), packages are
 installed system-wide inside the rampart installation.</li>
 <li>Otherwise pip falls back to a per-user installation in
-<code class="docutils literal notranslate"><span class="pre">~/.rampart/modules/python3-lib</span></code>.</li>
+<code class="docutils literal notranslate"><span class="pre">~/.rampart/modules/python3-lib</span></code> (on Windows,
+<code class="docutils literal notranslate"><span class="pre">%USERPROFILE%\.rampart\modules\python3-lib</span></code>, or under <code class="docutils literal notranslate"><span class="pre">%HOME%</span></code>
+if that is set).</li>
 </ul>
 <p>Both locations are automatically included in the module search path of
 the embedded interpreter, with per-user packages taking precedence.

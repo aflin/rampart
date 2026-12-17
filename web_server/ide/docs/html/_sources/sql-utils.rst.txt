@@ -11,6 +11,11 @@ with no connections and is started again when next needed, so after
 upgrading rampart, the new ``texislockd`` takes over once everything using
 the databases (e.g. a server) has been stopped for a minute.
 
+The environment variable ``TEXIS_LOCK_SERVER`` selects the port or unix
+socket on which these utilities reach ``texislockd``.  It must be the same
+for everything that uses a database.  See
+:ref:`The lock server <rampart-sql:The lock server>`.
+
 
 The tsql Command Line Utility
 =============================

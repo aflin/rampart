@@ -520,7 +520,8 @@ JavaScript and native modules, web-server static assets, configuration files
 and any other read-only resources can be packaged inside the zip and loaded
 by the runtime through a virtual ``:zip:/`` namespace.
 
-The resulting binary is a normal executable on Linux, macOS and FreeBSD.
+The resulting binary is a normal executable on Linux, macOS and FreeBSD
+(for Windows see "Bundles on Windows" below).
 It can be copied or renamed, and runs without an installer or external
 files (other than what the application itself requires from disk at
 runtime, such as databases or log files).
@@ -846,6 +847,56 @@ The same trick is used to launch ``texislockd`` (the SQL / vector-index
 lock daemon) when needed: the bundled binary is extracted, ``exec``\ed
 with a self-unlink flag, and removes its own on-disk file once running.
 Like any ``texislockd``, it exits after 60 seconds with no connections.
+
+Bundles on Windows
+~~~~~~~~~~~~~~~~~~
+
+A bundle is built the same way on Windows, and is still one file to hand
+out:
+
+.. code-block:: bat
+
+    rem tar.exe ships with Windows 10 and 11 and writes zip archives
+    cd mybundle
+    tar -a -c -f ..\payload.zip *
+    cd ..
+    copy /b C:\path\to\rampart.exe + payload.zip myapp.exe
+
+It runs differently.  On Windows a native module is tied by name to the
+program that loads it, and a module may bring DLLs of its own that must sit
+beside it, so the payload cannot be used from inside the executable.
+Instead the bundle is a launcher:
+
+* The first time ``myapp.exe`` runs, it writes its payload, and a
+  ``rampart.exe``, to a directory named after itself: ``myapp\`` beside
+  ``myapp.exe``.
+* It then starts ``myapp\rampart.exe`` with the same command line, input and
+  output, waits for it, and exits with its exit code.  Later runs skip the
+  first step.
+* When ``myapp.exe`` is replaced by a newer one, the directory is replaced
+  on the next run.
+
+For the script nothing changes.  ``:zip:/`` paths, ``require()``,
+``process.scriptPath`` (``:zip:``), ``payloadList()`` and the entry-script
+rules above all behave as on the other platforms; the files are read from
+the directory and are still read-only through ``:zip:/``.  A bundle written
+for Linux runs unchanged.
+
+Details:
+
+* If ``myapp.exe`` is somewhere its user cannot write (``C:\Program Files``,
+  a read-only share), or a file or folder named ``myapp`` is already there
+  and was not made by the bundle, the payload goes to
+  ``%LOCALAPPDATA%\rampart\bundles\myapp-<hash>\`` instead.  The launcher
+  never replaces or removes a directory it did not create.
+* The directory stays until it is deleted.  Deleting it is harmless: it is
+  written again on the next run.
+* Put a module's own DLLs in the payload beside the module
+  (``onnxruntime.dll`` with ``rampart-onnx.so``, for example), and
+  ``texislockd.exe`` at the root if the bundle uses ``rampart-sql``.
+* ``rampart.exe`` and the modules need nothing else from the build machine:
+  the compiler's runtime is linked into them.
+* Each run is two processes.  The second is ended if the first is.
 
 What Is Not Supported
 ~~~~~~~~~~~~~~~~~~~~~

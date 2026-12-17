@@ -193,6 +193,7 @@ typedef struct tagDBLOCK {
 	TXEZsockbuf *lockServerSocket; /**< Socket to talk to lock server */
 	long	lockServerId;	/**< Its connection id, from the lock server */
 	long	lockServerReconnects;	/**< times reconnected (locks lost) */
+	char	*lockServerAddr;	/**< which lock server: see TXlockServerParse() */
 #endif /* LOCK_SERVER */
 } DBLOCK ;
 

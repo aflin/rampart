@@ -21,6 +21,7 @@
 #include <time.h>
 #include "dbquery.h"
 #include "texint.h"
+#include "lockserver.h"
 #include "vecvalue.h"   /* self-describing chunked-vector values */
 #include "texisapi.h"
 #include "vecindex.h"
@@ -720,6 +721,7 @@ DB_HANDLE
     char *db;                   // the db path.
     char *user;                 // db user
     char *pass;                 // db pass
+    char *lockserver;           // lock server address, "" for the default
     DB_HANDLE *next;            // linked list
     DB_HANDLE *prev;            // doublylinked list
     uint16_t forknum;           // convenience. Same as the threadnum from rampart-threads. So forknum == threadnum
@@ -776,7 +778,7 @@ DB_HANDLE *db_handle_head=NULL;
 
 static int h_close(DB_HANDLE *h);
 
-static DB_HANDLE *new_handle(const char *db, const char *user, const char *pass)
+static DB_HANDLE *new_handle(const char *db, const char *user, const char *pass, const char *lockserver)
 {
     RPTHR *thr = get_current_thread();
     DB_HANDLE *h = NULL;
@@ -800,6 +802,7 @@ static DB_HANDLE *new_handle(const char *db, const char *user, const char *pass)
     h->next = h->prev = NULL;
     h->user=strdup(user);
     h->pass=strdup(pass);
+    h->lockserver=strdup(lockserver);
 
     return h;
 }
@@ -923,7 +926,7 @@ static int h_db_id(const char *db, dev_t *dev, ino_t *ino)
 extern __thread void *last_sql_set;
 
 // find unused handle already open with given db
-static DB_HANDLE *find_available_handle(const char *db, const char *user, const char *pass, int in_use)
+static DB_HANDLE *find_available_handle(const char *db, const char *user, const char *pass, const char *lockserver, int in_use)
 {
     DB_HANDLE *h=db_handle_available_head, *n;
     int have = -1;
@@ -939,7 +942,8 @@ static DB_HANDLE *find_available_handle(const char *db, const char *user, const 
     for( ; h; h=n)
     {
         n = h->next;
-        if( !h->tx || strcmp(h->db, db)!=0 || strcmp(h->user, user)!=0 || strcmp(h->pass, pass)!=0 )
+        if( !h->tx || strcmp(h->db, db)!=0 || strcmp(h->user, user)!=0 || strcmp(h->pass, pass)!=0 ||
+            strcmp(h->lockserver, lockserver)!=0 )
             continue;
         /* Is the database at this path still the one the handle was opened
            on?  If another has been put in its place, the handle holds the
@@ -973,6 +977,7 @@ static DB_HANDLE * free_handle(DB_HANDLE *h)
         free(h->user);
     if(h->pass)
         free(h->pass);
+    free(h->lockserver);
     free(h->embed_prompt_query);
     free(h->embed_prompt_document);
     free(h->embed_prompt_doc_title);
@@ -1915,16 +1920,32 @@ static void free_all_handles(void *unused)
 
 static int fork_open(DB_HANDLE *h, const char *user, const char *pass);
 
+/* the lock server the connection `this' was made with; owned by `this' */
+static const char *this_lockserver(duk_context *ctx)
+{
+    const char *l = NULL;
+
+    duk_push_this(ctx);
+    if(duk_is_object(ctx, -1))
+    {
+        duk_get_prop_string(ctx, -1, DUK_HIDDEN_SYMBOL("lockserver"));
+        l = duk_get_string(ctx, -1);
+        duk_pop(ctx);
+    }
+    duk_pop(ctx);
+    return l ? l : "";
+}
+
 /* find first unused handle, create as necessary */
-static DB_HANDLE *h_open(const char *db, const char *user, const char *pass)
+static DB_HANDLE *h_open(const char *db, const char *user, const char *pass, const char *lockserver)
 {
     DB_HANDLE *h = NULL;
 
-    h=find_available_handle(db, user, pass, DBH_MARK_IN_USE);
+    h=find_available_handle(db, user, pass, lockserver, DBH_MARK_IN_USE);
 
     if(!h)
     {
-        h=new_handle(db, user, pass);
+        h=new_handle(db, user, pass, lockserver);
         add_handle(h); //handle added to main list
         if( DB_HANDLE_IS(h, DB_FLAG_FORK) )
         {
@@ -1940,6 +1961,7 @@ static DB_HANDLE *h_open(const char *db, const char *user, const char *pass)
         {
             rp_msg_init(); /* per-thread capture buffer (mmsgfh is
                               thread-local) BEFORE texis_open can putmsg */
+            TXlockServerSet(lockserver);
             h->tx=texis_open((char *)(db), (char*)user, (char*)pass);
             // if not using forked child, make sure we have a place to log errors in this proc
             if(!finfo)
@@ -1968,14 +1990,15 @@ static DB_HANDLE *h_open(const char *db, const char *user, const char *pass)
 
 /*********** CHILD/PARENT FUNCTION PAIRS ************/
 
-static int fork_create(const char *db)
+static int fork_create(const char *db, const char *lockserver)
 {
     int ret=0;
 
-    if(strlen(db) > PATH_MAX)
+    if(strlen(db) > PATH_MAX || strlen(lockserver) > PATH_MAX)
         return ret;
 
     strncpy(finfo->mapinfo->mem, db, PATH_MAX+1);
+    strcpy((char *)finfo->mapinfo->mem + PATH_MAX+1, lockserver);
 
     if(forkwrite("C", sizeof(char)) == -1)
         return ret;
@@ -1990,6 +2013,7 @@ static int child_create()
 {
     int ret=0;
 
+    TXlockServerSet((char *)finfo->mapinfo->mem + PATH_MAX+1);
     ret=createdb(finfo->mapinfo->mem);
 
     if(forkwrite(&ret, sizeof(int)) == -1)
@@ -3318,16 +3342,17 @@ static int fork_open(DB_HANDLE *h, const char *user, const char *pass)
          * subsequent fork_exec's skip the lazy registration step. */
         char open_cmd = DB_HANDLE_IS(h, DB_FLAG_EMBED_ENABLED) ? 'O' : 'o';
         size_t dlen = strlen(h->db) + 1, ulen = strlen(user) + 1,
-               plen = strlen(pass) + 1;
+               plen = strlen(pass) + 1, llen = strlen(h->lockserver) + 1;
 
         if(forkwrite(&open_cmd, sizeof(char)) == -1)
             return 0;
 
-        /* db\0user\0pass as a payload -- no length gate needed */
+        /* db\0user\0pass\0lockserver as a payload -- no length gate needed */
         msg_begin(finfo);
         if(!msg_append(finfo, h->db, dlen) ||
            !msg_append(finfo, user, ulen)  ||
-           !msg_append(finfo, pass, plen))
+           !msg_append(finfo, pass, plen)  ||
+           !msg_append(finfo, h->lockserver, llen))
             return 0;
         if(msg_end(finfo) == -1)
             return 0;
@@ -3359,6 +3384,7 @@ static int child_open()
     user = db + strlen(db) + 1;
     pass = user + strlen(user) + 1;
 
+    TXlockServerSet(pass + strlen(pass) + 1);
     tx = texis_open((char *)(db), user, pass);
 
 
@@ -4357,13 +4383,16 @@ static void do_child_loop(SFI *finfo)
     }
 }
 
-static int h_create(const char *db)
+static int h_create(const char *db, const char *lockserver)
 {
     RPTHR *thr = get_current_thread();
 
     if(RPTHR_TEST(thr, RPTHR_FLAG_THR_SAFE))
+    {
+        TXlockServerSet(lockserver);
         return createdb(db);
-    return fork_create(db);
+    }
+    return fork_create(db, lockserver);
 }
 
 static int h_end_transaction(DB_HANDLE *h)
@@ -5020,7 +5049,7 @@ static duk_ret_t rp_sql_close(duk_context *ctx)
 
     db = duk_get_string(ctx, -1);
     /* every unused handle this thread holds for the database */
-    while( (h=find_available_handle(db, user, pass, 0)) )
+    while( (h=find_available_handle(db, user, pass, this_lockserver(ctx), 0)) )
         h_close(h);
 
     return 0;
@@ -6871,7 +6900,7 @@ static duk_ret_t rp_sql_import(duk_context *ctx, int isfile)
 
     duk_pop(ctx);
 
-    h = h_open(db,user,pass);
+    h = h_open(db, user, pass, this_lockserver(ctx));
     if(!h)
         throw_tx_error(ctx, "sql open");
 
@@ -7408,7 +7437,7 @@ static duk_ret_t rp_sql_import_jsonl(duk_context *ctx, int isfile)
     db = duk_get_string(ctx, -1);
     duk_pop(ctx);
 
-    h = h_open(db, user, pass);
+    h = h_open(db, user, pass, this_lockserver(ctx));
     if (!h)
         throw_tx_error(ctx, "sql open");
     h_reset_tx_default(ctx, h, this_idx, IF_CHANGED);
@@ -8674,7 +8703,7 @@ static duk_ret_t rp_sql_exec_query(duk_context *ctx, int isquery)
     }
 #endif // LIKEP_PARAM_SUBSTITUTIONS
     /* OPEN */
-    h = h_open(db,user,pass);
+    h = h_open(db, user, pass, this_lockserver(ctx));
     if(!h)
     {
         namedSqlParams=freenames(namedSqlParams, nParams);
@@ -9095,7 +9124,7 @@ static duk_ret_t rp_texis_reset(duk_context *ctx)
     db = duk_get_string(ctx, -1);
     duk_pop(ctx);
 
-    h = h_open(db,user,pass);
+    h = h_open(db, user, pass, this_lockserver(ctx));
 
     if(!h)
     {
@@ -11844,7 +11873,7 @@ static duk_ret_t rp_texis_set(duk_context *ctx)
     db = duk_get_string(ctx, -1);
     duk_pop(ctx);
 
-    h = h_open(db,user,pass);
+    h = h_open(db, user, pass, this_lockserver(ctx));
 
     if(!h)
     {
@@ -12051,9 +12080,11 @@ static duk_ret_t rp_texis_set(duk_context *ctx)
 int largc;
 char **largv;
 
-static void addtbl(duk_context *ctx, char *func, const char *db, char *tbl)
+static void addtbl(duk_context *ctx, char *func, const char *db, char *tbl, const char *lockserver)
 {
     char *err=NULL;
+
+    TXlockServerSet(lockserver);
 
     if(access(tbl,W_OK) != 0)
     {
@@ -12084,7 +12115,7 @@ static duk_ret_t rp_sql_addtable(duk_context *ctx)
         RP_THROW(ctx, "no database has been opened");
     }
     db=duk_get_string(ctx, -1);
-    addtbl(ctx, "addTable()", db, (char*)tbl);
+    addtbl(ctx, "addTable()", db, (char*)tbl, this_lockserver(ctx));
     return 0;
 }
 
@@ -12110,6 +12141,11 @@ static char *updater_js =
 static duk_ret_t rp_sql_constructor(duk_context *ctx)
 {
     const char *db = NULL, *user="PUBLIC", *pass="";
+    /* resolved here, not where the database is opened: a thread's helper
+       process has the environment from when it was forked */
+    const char *lockserver = getenv(TX_LOCK_SERVER_ENV);
+    char lockport[16], lockpath[PATH_MAX];
+    int lport;
     DB_HANDLE *h;
     int force=0, addtables=0, create=0, no_updater=0;
     char *default_db_files[]={
@@ -12153,6 +12189,21 @@ static duk_ret_t rp_sql_constructor(duk_context *ctx)
         }
         duk_pop(ctx);
 
+        if(duk_get_prop_string(ctx, 0, "lockServerPort"))
+        {
+            if(duk_is_number(ctx, -1))
+            {
+                double d = duk_get_number(ctx, -1);
+                if(d < 1 || d > 65535 || d != (int)d)
+                    RP_THROW(ctx, "new Sql.connection(params) - params.lockServerPort must be a port number (1 to 65535) or \"unix:/path\"");
+                snprintf(lockport, sizeof(lockport), "%d", (int)d);
+                lockserver = lockport;
+            }
+            else
+                lockserver = REQUIRE_UTF8(ctx, -1, "new Sql.connection(params) - params.lockServerPort must be a port number (1 to 65535) or \"unix:/path\"");
+        }
+        duk_pop(ctx);
+
         if(duk_get_prop_string(ctx, 0, "force"))
         {
             force = (int)REQUIRE_BOOL(ctx, -1, "new Sql.connection(params) - params.force must be a boolean");
@@ -12188,22 +12239,44 @@ static duk_ret_t rp_sql_constructor(duk_context *ctx)
     }
 
 
+    if(!lockserver)
+        lockserver = "";
+    if(TXlockServerParse(lockserver, &lport, lockpath, sizeof(lockpath)) != 0)
+        RP_THROW(ctx, "new Sql.connection() - invalid lock server '%s' (from params.lockServerPort or the environment variable %s): must be a port number (1 to 65535) or \"unix:/path\"",
+                 lockserver, TX_LOCK_SERVER_ENV);
+    /* kept: setenv() in a script may free what getenv() returned */
+    duk_push_string(ctx, lockserver);
+    lockserver = duk_get_string(ctx, -1);
+    duk_push_this(ctx);
+    duk_dup(ctx, -2);
+    duk_put_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("lockserver"));
+    if(*lockserver)     /* shown, and for rampart-sqlUpdate.js */
+    {
+        duk_dup(ctx, -2);
+        duk_put_prop_string(ctx, -2, "lockServer");
+    }
+    duk_pop_2(ctx);     /* `this' holds it */
+
     if(!db || !strlen(db))
         RP_THROW(ctx,"new Sql.connection() - empty or missing database name");
 
     clearmsgbuf();
 
     /* check for db first */
-    h = h_open(db, user, pass);
+    h = h_open(db, user, pass, lockserver);
     /* if h, then just open that.  Ignore all other options except addtables */
 
     if (!h)// otherwise check options
     {
         /*
          if sql=new Sql("/db/path",true), we will
-         create the db if it does not exist
+         create the db if it does not exist.  If it does, and could not
+         be opened, say why (e.g. no lock server)
         */
-        if (create)
+        dev_t dev;
+        ino_t ino;
+
+        if (create && !h_db_id(db, &dev, &ino))
         {
             DIR *dir = NULL;
 
@@ -12269,7 +12342,7 @@ static duk_ret_t rp_sql_constructor(duk_context *ctx)
                     strcpy(tmppath, db);
                     strcat(tmppath, "/.t");
 
-                    if(!h_create(tmppath))
+                    if(!h_create(tmppath, lockserver))
                     {
                         rp_log_error(ctx);
                         RP_THROW(ctx, "sql.connection(): cannot create database at '%s':\n%s", db, finfo->errmap);
@@ -12323,7 +12396,7 @@ static duk_ret_t rp_sql_constructor(duk_context *ctx)
                                 strcat(p,"/");
                                 strcat(p,e);
                                 //printf("adding %s to %s\n", p, db);
-                                addtbl(ctx, "sql.connection()", db, p);
+                                addtbl(ctx, "sql.connection()", db, p, lockserver);
                             }
                         }
 
@@ -12341,7 +12414,7 @@ static duk_ret_t rp_sql_constructor(duk_context *ctx)
                 closedir(dir);
                 RP_THROW(ctx, "sql.connection(): cannot create '%s', directory exists and is not empty", db);
             }
-            else if (!h_create(db)) //if !dir, try regular create
+            else if (!h_create(db, lockserver)) //if !dir, try regular create
             {
                 rp_log_error(ctx);
                 RP_THROW(ctx, "sql.connection(): cannot open or create database at '%s':\n%s", db, finfo->errmap);
@@ -12355,7 +12428,7 @@ static duk_ret_t rp_sql_constructor(duk_context *ctx)
             rp_log_error(ctx);
             RP_THROW(ctx, "sql.connection(): cannot open database at '%s'\n%s", db, finfo->errmap);
         }
-        h = h_open(db, user, pass);
+        h = h_open(db, user, pass, lockserver);
         addtables=0;
     }
 
@@ -12456,7 +12529,7 @@ static duk_ret_t rp_sql_constructor(duk_context *ctx)
                     strcat(p,"/");
                     strcat(p,e);
 
-                    addtbl(ctx, "sql.connection()", db, p);
+                    addtbl(ctx, "sql.connection()", db, p, lockserver);
                 }
             }
 
