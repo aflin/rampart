@@ -17,7 +17,7 @@
     var adminData = null, adminNotes = {};
     var list = [], conv = null, running = null, pending = [];
     var prefs = {
-        model: '', search: false, think: true, effort: '', system: '',
+        model: '', search: false, code: false, think: true, effort: '', system: '',
         temperature: '', top_p: '', top_k: '', max_tokens: '', display: 'running'
     };
 
@@ -86,7 +86,7 @@
             opts.headers = { 'Content-Type': 'application/json', 'X-CSRF-Token': me ? me.csrf : '' };
             opts.body = JSON.stringify(body);
         }
-        return fetch('/apps/studio/' + path, opts).then(function (r) {
+        return fetch('/apps/chat/' + path, opts).then(function (r) {
             if (r.status === 403 || r.status === 401) { toLogin(); throw new Error('signed out'); }
             return r.json().then(function (j) {
                 if (!r.ok) throw new Error(j.error || r.statusText);
@@ -134,6 +134,19 @@
     function receive(m) {
         switch (m.type) {
         case 'hello': return;
+        case 'sandbox_uploads':             /* the new message's attachments, now also in the sandbox */
+            var sc = running && running.conv.id === m.conv ? running.conv : conv.id === m.conv ? conv : null;
+            var su = sc && sc.messages.filter(function (x) { return x.role === 'user'; }).pop();
+            (su && su.attachments || []).forEach(function (a) {
+                m.saved.forEach(function (s) { if (s.name === a.name) a.saved = s.path; });
+            });
+            if (su) persist(sc);
+            return;
+        case 'sandbox_notice':
+            return toast(m.text);
+        case 'sandbox_procs':               /* what runs in a chat's code sandbox */
+            procsByConv[m.conv] = { list: m.list || [], at: Date.now() };
+            return renderProcs();
         case 'model':
             modelInfo[m.id] = m;
             return showModel();
@@ -246,6 +259,8 @@
                 p.result = m.result;
                 p.summary = m.summary;
                 p.images = m.images;
+                if (m.gallery && m.gallery.length) p.gallery = m.gallery;
+                if (m.files && m.files.length) p.files = m.files;
                 p.ms = m.ms;
             }
             break;
@@ -298,14 +313,22 @@
 
     /* what the server needs of the conversation, within the request limit */
     function outgoing(messages) {
+        var last = messages[messages.length - 1];
         var out = messages.map(function (m) {
-            if (m.role === 'user') return { role: 'user', content: m.content, attachments: m.attachments };
+            if (m.role === 'user') return { role: 'user', content: m.content, attachments: m.attachments &&
+                m.attachments.map(function (a) {
+                    var c = {};
+                    for (var k in a) c[k] = a[k];
+                    /* the original goes once, with the message, and only to the code tools */
+                    if (m === last && prefs.code && serverSettings.code && a.raw) c.raw = a.raw;
+                    return c;
+                }) };
             return { role: 'assistant', stopped: m.stopped, parts: m.parts.filter(function (p) {
                 return p.type === 'text' || p.type === 'tool';
             }).map(function (p) {
                 return p.type === 'text' ? { type: 'text', r: p.r, text: p.text }
                     : { type: 'tool', r: p.r, id: p.id, name: p.name, args: p.args,
-                        result: p.result, images: p.images };
+                        result: p.result, images: p.images, gallery: p.gallery };
             }) };
         });
         /* too big: leave out the oldest images */
@@ -323,6 +346,9 @@
         var message = { role: 'assistant', parts: [], model: modelInfo[prefs.model] &&
                         modelInfo[prefs.model].name };
         var messages = outgoing(c.messages);
+        c.messages.forEach(function (x) {         /* originals are sent once */
+            (x.attachments || []).forEach(function (a) { delete a.raw; });
+        });
         c.messages.push(message);
         running = { id: uid('t'), conv: c, message: message, started: Date.now() };
         showComposer();
@@ -331,9 +357,9 @@
 
         var num = function (v) { return v === '' || v === null ? undefined : Number(v); };
         sendCmd({
-            cmd: 'chat', turn: running.id, model: prefs.model, messages: messages,
+            cmd: 'chat', turn: running.id, model: prefs.model, messages: messages, conv: c.id,
             options: {
-                search: prefs.search, thinking: prefs.think, effort: prefs.effort,
+                search: prefs.search, code: prefs.code, thinking: prefs.think, effort: prefs.effort,
                 system: prefs.system, allowed: c.allowed || [],
                 params: { temperature: num(prefs.temperature), top_p: num(prefs.top_p),
                           top_k: num(prefs.top_k), max_tokens: num(prefs.max_tokens) }
@@ -437,6 +463,8 @@
             if (conv.id === id) newChat();
             return refreshList();
         });
+        /* its code sandbox goes too (kept on the server, whichever way chats are kept) */
+        api('sandbox.json', { remove: id }).catch(function () {});
     }
 
     function exportChat(id) {
@@ -568,7 +596,7 @@
         var info = [];
         if (m.ms) info.push(seconds(m.ms));
         if (m.usage) info.push(m.usage.completion + ' tokens');
-        if (m.model) info.push(m.model);
+        if (m.usage && m.usage.perSecond) info.push(m.usage.perSecond.toFixed(1) + ' tok/s');
         if (info.length) bar.appendChild(el('span', 'info', info.join(' · ')));
         after.appendChild(bar);
     }
@@ -644,6 +672,64 @@
         return d;
     }
 
+    function sizeText(n) {
+        return n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' kB' : (n / 1048576).toFixed(1) + ' MB';
+    }
+
+    /* a text or code file of the sandbox, shown in the chat: highlighted, the first lines, with a
+       download; an HTML file can also be previewed, in an iframe with an origin of its own (sandbox
+       without allow-same-origin), so its scripts cannot reach Rampart Studio */
+    var VIEW_LINES = 400;
+    var LANGS = { js: 'javascript', mjs: 'javascript', ts: 'typescript', py: 'python', html: 'markup', htm: 'markup',
+                  xml: 'markup', svg: 'markup', css: 'css', json: 'json', sh: 'bash', bash: 'bash', c: 'c', h: 'c',
+                  cpp: 'cpp', cc: 'cpp', hpp: 'cpp', java: 'java', go: 'go', rs: 'rust', rb: 'ruby', php: 'php',
+                  sql: 'sql', md: 'markdown', yml: 'yaml', yaml: 'yaml', pl: 'perl', lua: 'lua', ini: 'ini',
+                  toml: 'toml', csv: 'csv', txt: 'text', log: 'text' };
+
+    function fileViewer(f) {
+        var box = el('div', 'file-view'), head = el('div', 'file-head'), body = el('div', 'file-body md');
+        var name = f.path.replace(/^.*\//, ''), ext = (/\.([A-Za-z0-9]+)$/.exec(name) || [])[1] || '';
+        head.appendChild(el('code', '', f.path));
+        head.appendChild(el('small', '', sizeText(f.size)));
+        var tools = el('span', 'file-tools');
+        var frame = null, text = null;
+        if (f.kind === 'html') tools.appendChild(button('Preview', 'ghost', function () {
+            if (frame) { frame.remove(); frame = null; body.hidden = false; return; }
+            if (text === null) return;
+            frame = document.createElement('iframe');
+            frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals');
+            frame.setAttribute('referrerpolicy', 'no-referrer');
+            frame.title = 'Preview of ' + f.path + ' (static: requests to its own server do not work here)';
+            frame.srcdoc = text;
+            body.hidden = true;
+            box.appendChild(frame);
+        }, 'Show the page (static), or its source again'));
+        var dl = el('a', 'dl', 'Download');
+        dl.href = f.url;
+        dl.setAttribute('download', name);
+        tools.appendChild(dl);
+        head.appendChild(tools);
+        box.appendChild(head);
+        box.appendChild(body);
+        body.appendChild(el('p', 'note', 'Loading…'));
+        fetch(f.url, { credentials: 'same-origin' }).then(function (r) {
+            if (!r.ok) throw new Error(r.status);
+            return r.text();
+        }).then(function (t) {
+            text = t;
+            var lines = t.split('\n'), part = lines.slice(0, VIEW_LINES).join('\n'), fence = '```';
+            while (part.indexOf(fence) >= 0) fence += '`';
+            body.textContent = '';
+            StudioMarkdown.render(body, fence + (LANGS[ext.toLowerCase()] || 'text') + '\n' + part + '\n' + fence, true);
+            if (lines.length > VIEW_LINES)
+                body.appendChild(el('p', 'note', (lines.length - VIEW_LINES) + ' more lines: download the file to see all of it.'));
+        }).catch(function () {
+            body.textContent = '';
+            body.appendChild(el('p', 'note', 'The file could not be loaded (it may have been changed or removed since).'));
+        });
+        return box;
+    }
+
     function makePart(p) {
         if (p.type === 'text') return el('div', 'md');
         if (p.type === 'error') return el('div', 'error', p.text);
@@ -710,6 +796,42 @@
             }
             (p.images || []).forEach(function (src) {
                 if (/^data:image\//.test(src)) node.lastChild.appendChild(picture(src));
+            });
+            /* files the code tools made or changed in the chat's sandbox: images shown, others downloads;
+               those the model chose to show (show_files): text and code in a viewer, folders as a .zip */
+            if (p.files && p.files.length) {
+                var fl = el('div', 'sandbox-files');
+                p.files.forEach(function (f) {
+                    if (f.folder && /^\/apps\/chat\/sandbox-zip\?/.test(f.url || '')) {
+                        var z = el('a', 'chip', '⬇ ' + f.path + (f.path === '(home)' ? '' : '/') + ' as .zip');
+                        z.href = f.url;
+                        z.appendChild(el('small', '', f.count + ' file' + (f.count === 1 ? '' : 's') + ', ' + sizeText(f.size)));
+                        return fl.appendChild(z);
+                    }
+                    if (!/^\/apps\/chat\/sandbox-file\?/.test(f.url || '')) return;
+                    if (f.shown && (f.kind === 'text' || f.kind === 'html'))
+                        return node.lastChild.appendChild(fileViewer(f));
+                    if (f.image) {
+                        var im = picture(f.url);
+                        im.className = 'made';
+                        im.title = f.path;
+                        node.lastChild.appendChild(im);
+                    }
+                    var a = el('a', 'chip', (f.shown ? '⬇ ' : f.changed ? '✎ ' : '+ ') + f.path);
+                    a.href = f.url;
+                    a.setAttribute('download', f.path.replace(/^.*\//, ''));
+                    a.appendChild(el('small', '', sizeText(f.size)));
+                    fl.appendChild(a);
+                });
+                if (fl.firstChild) node.lastChild.appendChild(fl);
+            }
+            /* images Rampart Studio's image tools made, from its Images API */
+            (p.gallery || []).forEach(function (g) {
+                if (!/^\/apps\/ris\/image\.png\?/.test(g.url || '')) return;
+                var img = picture(g.url);
+                img.className = 'made';
+                img.title = 'Also in your Images gallery';
+                node.lastChild.appendChild(img);
             });
         }
         var ask = node.children[1];
@@ -857,11 +979,17 @@
             var isImage = /^image\//.test(file.type) && file.type !== 'image/svg+xml';
             var info = modelInfo[prefs.model];
             if (file.size > FILE_MAX) return toast(file.name + ' is larger than 20 MB.');
-            if (isImage && info && !info.vision)
+            /* with Rampart Studio's images, the image tools can use an image the model cannot see */
+            if (isImage && info && !info.vision && !(me && me.images))
                 return toast('This model cannot see images, so ' + file.name + ' was not attached.');
             var a = { kind: isImage ? 'image' : 'doc', name: file.name || 'pasted', loading: true };
             pending.push(a);
             showAttachments();
+            /* the original, for the code sandbox (~/uploads); not enumerable, so never saved with the chat */
+            var raw = !serverSettings.code ? Promise.resolve() : readAs(file, 'DataURL').then(function (url) {
+                Object.defineProperty(a, 'raw', { value: url.slice(url.indexOf(',') + 1), writable: true,
+                                                  configurable: true, enumerable: false });
+            });
             var work = isImage
                 ? readImage(file).then(function (data) { a.data = data; })
                 : readAs(file, 'ArrayBuffer').then(function (buf) {
@@ -877,7 +1005,7 @@
                         return api('extract.json', { name: a.name, data: url.slice(url.indexOf(',') + 1) });
                     }).then(function (r) { a.text = r.text; });
                 });
-            work.then(function () {
+            Promise.all([work, raw]).then(function () {
                 delete a.loading;
                 showAttachments();
             }).catch(function (e) {
@@ -892,9 +1020,17 @@
 
     function showModel() {
         var info = modelInfo[prefs.model];
-        $('modelname').textContent = !info ? '' : !info.online ? 'model server not reachable' +
-            (info.error ? ' (' + info.error + ')' : '')
+        $('modelname').textContent = !info ? '' : info.loading ? info.name + ' · loading…' :
+            !info.online ? 'model server not reachable' + (info.error ? ' (' + info.error + ')' : '')
             : info.name + (info.vision ? ' · vision' : '');
+        /* the model Rampart Studio runs, while it starts: ask again until it is ready */
+        clearTimeout(showModel.timer);
+        if (info && info.loading) {
+            var id = prefs.model;
+            showModel.timer = setTimeout(function () {
+                if (prefs.model === id) sendCmd({ cmd: 'model', model: id }).catch(function () {});
+            }, 3000);
+        }
         showContext();
     }
 
@@ -925,6 +1061,8 @@
     function showToggles() {
         $('websearch').hidden = !serverSettings.webSearch;
         $('websearch').setAttribute('aria-pressed', !!prefs.search);
+        $('codebtn').hidden = !serverSettings.code;
+        $('codebtn').setAttribute('aria-pressed', !!prefs.code);
         $('think').setAttribute('aria-pressed', !!prefs.think);
         var on = serverSettings.servers.filter(function (s) { return s.selected; });
         $('mcpbtn').hidden = !serverSettings.mcp;
@@ -1001,7 +1139,54 @@
         if (!d.open) d.showModal();
     }
 
+    /* ---------------- background processes in the chat's sandbox ---------------- */
+
+    var procsByConv = {}, procsAsked = null, procsTimer = null;
+
+    function askProcs() {
+        if (!serverSettings.code || !socket || procsAsked === conv.id) return;
+        procsAsked = conv.id;
+        sendCmd({ cmd: 'sandbox_procs', conv: conv.id }).catch(function () {});
+    }
+
+    function mmss(s) {
+        s = Math.max(0, Math.round(s));
+        return Math.floor(s / 60) + ':' + ('0' + s % 60).slice(-2);
+    }
+
+    function renderProcs() {
+        var box = $('procs'), got = procsByConv[conv.id];
+        var live = got ? got.list.filter(function (p) { return p.running; }) : [];
+        box.hidden = !live.length;
+        box.textContent = '';
+        clearInterval(procsTimer);
+        if (!live.length) return;
+        box.appendChild(el('span', 'label', 'Running in this chat\'s sandbox'));
+        live.forEach(function (p) {
+            var row = el('span', 'proc');
+            var cmd = p.command.length > 60 ? p.command.slice(0, 57) + '…' : p.command;
+            row.appendChild(el('code', '', cmd));
+            var left = el('small', '', '');
+            row.appendChild(left);
+            row.appendChild(button('Stop', 'ghost', function () {
+                sendCmd({ cmd: 'sandbox_stop', conv: conv.id, id: p.id }).catch(function () {});
+            }, 'Stop ' + p.id));
+            row._left = left;
+            row._end = got.at + p.left * 1000;
+            box.appendChild(row);
+        });
+        var tick = function () {
+            Array.prototype.forEach.call(box.querySelectorAll('.proc'), function (r) {
+                r._left.textContent = mmss((r._end - Date.now()) / 1000) + ' left';
+            });
+        };
+        tick();
+        procsTimer = setInterval(tick, 1000);
+    }
+
     function showComposer() {
+        askProcs();
+        renderProcs();
         var here = !!running && running.conv === conv;
         $('stop').hidden = !running;
         $('stop').textContent = running && !here ? 'Stop other chat' : 'Stop';
@@ -1102,11 +1287,24 @@
         a.target = '_blank';
         body.appendChild(a);
 
+        /* the model a user starts with (until they choose another) */
+        var choices = [['', me.models ? 'The model Rampart Studio runs (Models page), else the first'
+                                       : 'The default in lib/studio-models.js, else the first']].concat(
+            (serverSettings.models || []).filter(function (x) { return x.kind !== 'own'; })
+                .map(function (x) { return [x.id, x.label]; }));
+        var dm = field(body, 'Default chat model', select(choices, adminData.defaultModel || ''));
+        dm.addEventListener('change', function () { admin({ defaultModel: dm.value }); });
         var storage = field(body, 'Keep conversations', select(
             [['browser', 'In each user\'s browser'], ['server', 'On this server']], adminData.storage));
         storage.addEventListener('change', function () { admin({ storage: storage.value }); });
         var ws = field(body, 'Offer web search', check(adminData.webSearch));
         ws.addEventListener('change', function () { admin({ webSearch: ws.checked }); });
+        if (adminData.rampartDocsInstalled) {
+            var rd = field(body, 'Offer Rampart\'s documentation to the model', check(adminData.rampartDocs));
+            rd.addEventListener('change', function () { admin({ rampartDocs: rd.checked }); });
+            body.appendChild(el('p', 'note', 'A rampart_docs tool, and an instruction to read the documentation ' +
+                'before answering about Rampart or writing Rampart code (Rampart is not Node.js).'));
+        }
         var um = field(body, 'Users may add their own MCP servers', check(adminData.userMcp));
         um.addEventListener('change', function () { admin({ userMcp: um.checked }); });
         body.appendChild(el('p', 'note', 'Their own servers must be HTTP at public addresses. Servers you add ' +
@@ -1115,6 +1313,48 @@
         var umd = field(body, 'Users may add their own models', check(adminData.userModels));
         umd.addEventListener('change', function () { admin({ userModels: umd.checked }); });
         body.appendChild(el('p', 'note', 'Add models from the model menu at the top of the page.'));
+
+        /* the code sandbox (Rampart Studio, Linux) */
+        if (adminData.sandbox) {
+            var sb = adminData.sandbox, st = sb.status || {};
+            var saveSb = function (k, v) { var o = {}; o[k] = v; admin({ sandbox: o }); };
+            body.appendChild(el('h3', '', 'Code sandbox'));
+            body.appendChild(el('p', 'note', st.ok
+                ? 'Lets the model write and run code (bash, Python, C, rampart and the other programs installed ' +
+                  'here) in a sandbox of its own per chat: it sees only its own files and the system\'s programs, ' +
+                  'has no network, and has time, memory and disk limits. Users switch it on with Code under the ' +
+                  'message box.' + (st.limits === 'process' ? ' Memory and process limits apply per process only ' +
+                  'here: run loginctl enable-linger for the account Rampart Studio runs as, for limits on the ' +
+                  'whole sandbox.' : '') + (st.platform === 'macos' ? ' On this Mac it is macOS\'s own sandbox ' +
+                  '(no root, no system change): programs may not open ports (a server uses one of the listening ' +
+                  'sockets it is given, on 127.0.0.1), and rampart-sql and LMDB do not work inside it.' : '')
+                : 'Not available here: ' + (st.why || 'unknown') + '.'));
+            if (st.ok) {
+                var sh = sb.shared || { paths: [], notes: [] };
+                body.appendChild(el('p', 'note', 'Shared with every sandbox from this server (SANDBOX_PATHS in ' +
+                    'studio.conf): ' + (sh.paths.length ? sh.paths.map(function (x) {
+                        return x.path + (x.rw ? ' (read-write)' : ''); }).join(', ') : 'nothing beyond the system\'s ' +
+                    'programs and rampart') + (sh.notes.length ? '. Not shared: ' + sh.notes.join('; ') : '') + '.'));
+                var sbOn = field(body, 'Offer the code tools', check(sb.enabled));
+                sbOn.addEventListener('change', function () { saveSb('enabled', sbOn.checked); });
+                var sbUsers = field(body, 'For', select([['admins', 'Administrators'], ['all', 'All users']], sb.users));
+                sbUsers.addEventListener('change', function () { saveSb('users', sbUsers.value); });
+                var sbAsk = field(body, 'Before each command', select(
+                    [['ask', 'Ask the user'], ['never', 'Run it without asking']], sb.approval));
+                sbAsk.addEventListener('change', function () { saveSb('approval', sbAsk.value); });
+                [['timeout', 'Time per command (seconds)'], ['memory', 'Memory per command (MB)'],
+                 ['disk', 'Disk per chat (MB)'], ['expire', 'Remove a chat\'s sandbox after it is unused for (days)'],
+                 ['bgMax', 'Longest a background process may run (seconds)'],
+                 ['bgCount', 'Background processes at once per chat (0: none)'],
+                 ['rounds', 'Tool calls per message with Code on']
+                ].forEach(function (x) {
+                    var inp = field(body, x[1], textInput(String(sb[x[0]]), ''));
+                    inp.addEventListener('change', function () {
+                        if (+inp.value > 0 || (x[0] === 'bgCount' && inp.value !== '' && +inp.value === 0)) saveSb(x[0], +inp.value);
+                    });
+                });
+            }
+        }
 
         body.appendChild(el('h3', '', 'MCP servers'));
         adminData.servers.forEach(function (s) {
@@ -1326,7 +1566,7 @@
             pick.appendChild(el('span', 'mcp-name', x.label));
             var note = x.kind === 'own' ? 'yours' : '';
             if (me.admin && x.kind === 'shared') note = x.users === 'all' ? 'all users' : 'administrators only';
-            if (me.admin && x.kind === 'config') note = 'from studio-models.js';
+            if (me.admin && x.kind === 'config') note = x.id === 'studio' ? 'run by Rampart Studio (Models page)' : 'from studio-models.js';
             if (note) pick.appendChild(el('small', '', note));
             row.appendChild(pick);
             if (x.kind === 'own' || (me.admin && x.kind === 'shared')) {
@@ -1417,6 +1657,11 @@
             savePrefs();
             showToggles();
         });
+        $('codebtn').addEventListener('click', function () {
+            prefs.code = !prefs.code;
+            savePrefs();
+            showToggles();
+        });
         $('think').addEventListener('click', function () {
             prefs.think = !prefs.think;
             savePrefs();
@@ -1470,19 +1715,48 @@
         $('tobottom').addEventListener('click', function () { follow(true); });
     }
 
+    /* opened from Rampart Studio's Images page with ?image=JOB&index=N: that image, attached */
+    function attachFromImages() {
+        var q = new URLSearchParams(location.search), id = q.get('image');
+        if (!id || !me.images) return;
+        history.replaceState(null, '', location.pathname);
+        var index = parseInt(q.get('index'), 10) || 0;
+        fetch('/apps/ris/status.json?id=' + encodeURIComponent(id), { credentials: 'same-origin' })
+            .then(function (r) { return r.json(); })
+            .then(function (job) {
+                var f = job.files && job.files[index];
+                if (!f) throw new Error('that image was not found');
+                return fetch('/apps/ris/image.png?f=' + encodeURIComponent(f) + '&j=' + encodeURIComponent(id),
+                             { credentials: 'same-origin' }).then(function (r) {
+                    if (!r.ok) throw new Error('that image could not be loaded');
+                    return r.blob();
+                }).then(function (blob) {
+                    addFiles([new File([blob], f, { type: blob.type || 'image/png' })]);
+                    $('input').focus();
+                });
+            }).catch(function (e) { toast('Could not attach the image: ' + e.message); });
+    }
+
     api('me.json').then(function (info) {
         me = info;
-        $('username').textContent = me.user;
+        $('username').textContent = me.user + (me.admin ? ' (administrator)' : '');
         try {
             var saved = JSON.parse(localStorage.getItem('studio-prefs-' + me.user));
             for (var k in saved) prefs[k] = saved[k];
         } catch (e) {}
         serverSettings.storage = me.storage;
+        $('appnav').hidden = !me.images && !me.models;
+        $('imagesnav').hidden = !me.images;
+        $('modelsnav').hidden = !me.models;
+        if (me.images) {                    /* inside Rampart Studio */
+            $('brand').textContent = 'Rampart Studio';
+            document.title = 'Chat · Rampart Studio';
+        }
         wire();
         conv = { id: uid('c'), title: 'New chat', messages: [] };
         useStorage(me.storage);
         newChat();
-        return connect();
+        return connect().then(attachFromImages);
     }).catch(function (e) {
         if (e.message !== 'signed out') toast(e.message);
     });

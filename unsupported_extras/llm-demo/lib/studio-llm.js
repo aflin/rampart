@@ -15,8 +15,19 @@ var lib = process.scriptPath + "/lib/";
 
 var EFFORTS = { openai: ["low", "medium", "high"], llama: ["low", "medium", "xhigh"] };
 
+/* studio-models.js's models, and the one Rampart Studio runs with rampart's llama-server (as
+   "studio", while it is set to run: lib/studio-llamaserver.js) */
 function fileModels() {
-    return require(lib + "studio-models.js");
+    var f = require(lib + "studio-models.js"), out = {};
+    for (var k in f.models || {}) out[k] = f.models[k];
+    var e = require(lib + "studio-llamaserver.js").chatEntry(f.chatPrompt);
+    if (e) out.studio = e;
+    out.defaultModel = f.defaultModel || null;
+    return out;
+}
+
+function chatPrompt() {
+    return require(lib + "studio-models.js").chatPrompt;
 }
 
 function str(v, max) {
@@ -60,12 +71,11 @@ function clean(n, restricted) {
 
 /* an added definition as the rest of the program sees a model */
 function entry(def, restricted) {
-    var base = fileModels();
     return {
         label: def.label, engine: "openai", ui: true, restricted: restricted,
         baseURL: def.url, apiKey: def.apiKey, headers: def.headers, model: def.model,
         vision: def.vision == "auto" ? undefined : def.vision == "yes",
-        sysPrompt: def.system || base[base.defaultModel].sysPrompt,
+        sysPrompt: def.system || chatPrompt(),
         params: {},
         thinking: def.reasoning == "llama",
         efforts: EFFORTS[def.reasoning] || [],
@@ -107,6 +117,12 @@ function request(e, url) {
 /* name, image support and context size, as far as the server tells */
 function probe(e) {
     var info = { name: e.model || "", vision: false, maxTokens: 0, online: false, names: [] };
+    /* the model Rampart Studio runs: say so while it starts (or if it did not) */
+    if (e.studio) {
+        var st = require(lib + "studio-llamaserver.js").status();
+        if (st.state === "loading") { info.loading = true; info.name = e.label; return info; }
+        if (st.state === "failed") { info.error = "it did not start: see the Models page"; return info; }
+    }
     var got = request(e, e.engine == "openai" ? e.baseURL + "/models" : root(e) + "/v1/models");
     var list = got.data && (got.data.data || got.data.models);
     if (list && list.length) {
@@ -146,12 +162,21 @@ function makeClient(e) {
         c.headers = e.headers;
         return c;
     }
+    /* the key goes on afterwards, as above: the constructor would expand ${VARIABLES} in it */
     if (e.engine == "openai")
-        return llm.openaiCompat({ baseURL: e.baseURL, apiKey: e.apiKey });
-    var opts = {};
-    if (e.server) opts.server = e.server;
-    if (e.port) opts.port = e.port;
-    return new llm[e.engine == "ollama" ? "ollama" : "llamaCpp"](opts);
+        c = new llm.openaiCompat({ baseURL: e.baseURL });
+    else if (e.engine == "ollama")
+        c = new llm.ollama({ server: e.server || "127.0.0.1", port: e.port || 11434 });
+    else {
+        /* llama-server, as llm.llamaCpp sets it up, but without its check of GET / at creation,
+           which rampart's own llama-server (rampart-langtools: no web UI there, so 404) fails,
+           and which makes a stopped server throw here instead of answering with an error */
+        c = new llm.openaiCompat({ baseURL: "http://" + (e.server || "127.0.0.1") + ":" + (e.port || 8080) + "/v1" });
+        c._type = "llamaCpp";
+        c.model = "mymod";
+    }
+    if (e.apiKey) c.apiKey = e.apiKey;
+    return c;
 }
 
 /* A client holds one request's state, its stop flag among it, and a new

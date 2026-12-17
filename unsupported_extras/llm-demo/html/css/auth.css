@@ -1,20 +1,23 @@
-/* auth.css — styles for rampart-auth pages */
+/* auth.css — styles for rampart-auth pages: Rampart Studio's sign-in and user pages, in its
+   theme (studio-theme.css, then your skin.css) */
+@import url("/css/studio-theme.css");
+@import url("/css/skin.css");
 
 :root {
-  --rp-accent: #16a34a;
-  --rp-accent-hover: #15803d;
-  --rp-text: #1e293b;
-  --rp-text-dim: #475569;
-  --rp-surface: #fff;
-  --rp-bg: #f8fafc;
-  --rp-border: #e2e8f0;
-  --rp-border-focus: #16a34a;
+  --rp-accent: var(--accent);
+  --rp-accent-hover: var(--accent);
+  --rp-text: var(--text);
+  --rp-text-dim: var(--muted);
+  --rp-surface: var(--surface);
+  --rp-bg: var(--bg);
+  --rp-border: var(--line);
+  --rp-border-focus: var(--accent);
   --rp-shadow: rgba(0,0,0,0.08);
-  --rp-radius: 8px;
-  --rp-font: 'Varela Round', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --rp-red: #dc2626;
-  --rp-red-bg: #fef2f2;
-  --rp-green-bg: #f0fdf4;
+  --rp-radius: var(--radius);
+  --rp-font: var(--font);
+  --rp-red: var(--danger);
+  --rp-red-bg: var(--danger-bg);
+  --rp-green-bg: var(--success-bg);
 }
 
 * { box-sizing: border-box; }
@@ -108,16 +111,16 @@ input[type=text], input[type=password], input[type=email], select {
 input:focus {
   outline: none;
   border-color: var(--rp-border-focus);
-  box-shadow: 0 0 0 2px rgba(22,163,74,0.12);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 15%, transparent);
 }
 
 button, .auth-btn {
   display: inline-block;
   padding: 0.5rem 1.5rem;
   background: var(--rp-accent);
-  color: #fff;
+  color: var(--accent-text);
   border: none;
-  border-radius: 6px;
+  border-radius: var(--rp-radius);
   font-size: 0.9rem;
   cursor: pointer;
   text-decoration: none;
@@ -134,7 +137,7 @@ button.danger {
 }
 
 button.danger:hover {
-  background: #b91c1c;
+  background: var(--danger);
 }
 
 /* messages */
@@ -147,14 +150,14 @@ button.danger:hover {
 
 .auth-msg.err {
   background: var(--rp-red-bg);
-  border: 1px solid #fca5a5;
+  border: 1px solid var(--danger);
   color: var(--rp-red);
 }
 
 .auth-msg.ok {
   background: var(--rp-green-bg);
-  border: 1px solid #86efac;
-  color: #15803d;
+  border: 1px solid var(--line);
+  color: var(--text);
 }
 
 /* tables */

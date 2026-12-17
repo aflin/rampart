@@ -25,18 +25,32 @@ var chatPrompt = "You are a helpful assistant. Be clear and well organized. " +
     "When you have tools, use them for facts you are not sure of or that may " +
     "have changed, and cite the pages you relied on with their URLs.";
 
-module.exports = {
-    local: {
-        label:     "Local model",
-        engine:    "llamaCpp",
-        server:    "127.0.0.1",
-        port:      8080,
-        model:     "",
-        sysPrompt: chatPrompt,
-        params:    { temperature: 0.6, max_tokens: 32768 },
-        efforts:   ["low", "medium", "xhigh"],
-        thinking:  true
-    },
+/* rampart's chat demo (unsupported_extras/llm-demo; Rampart Studio's own version has no fixed
+   models): the "Local model", an LLM server at RIS_CHAT_URL, default http://127.0.0.1:8080.
+   A bare address is taken as llama-server (thinking and effort controls); one with a path, such
+   as http://host:8000/v1, as any OpenAI-compatible server.  More can be added in the page
+   (+ Add model). */
+function localModel() {
+    var url = process.env.RIS_CHAT_URL || "http://127.0.0.1:8080";
+    var m = /^(https?):\/\/(\[[^\]]+\]|[^\/:]+)(?::(\d+))?(\/.*)?$/.exec(url) || [];
+    var entry = { label: "Local model", model: "", sysPrompt: chatPrompt,
+                  params: { temperature: 0.6, max_tokens: 32768 } };
+    if (m[4] && m[4] != "/") {
+        entry.engine = "openai";
+        entry.baseURL = url.replace(/\/+$/, "");
+    } else {
+        entry.engine = "llamaCpp";
+        entry.server = m[2] || "127.0.0.1";
+        entry.port = parseInt(m[3], 10) || (m[1] == "https" ? 443 : 8080);
+        entry.efforts = ["low", "medium", "xhigh"];
+        entry.thinking = true;
+    }
+    if (process.env.RIS_CHAT_KEY) entry.apiKey = process.env.RIS_CHAT_KEY;
+    return entry;
+}
 
-    defaultModel: "local"
+module.exports = {
+    models: { local: localModel() },
+    defaultModel: "local",
+    chatPrompt: chatPrompt
 };

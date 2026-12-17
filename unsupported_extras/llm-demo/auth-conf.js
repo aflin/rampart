@@ -21,7 +21,7 @@ module.exports = {
        protected; the page sends you to the login form when they refuse */
     protectedPaths: {
         "/apps/auth/admin": { level: 0,  redirect: login },
-        "/apps/studio/":    { level: 50 },
+        "/apps/chat/":      { level: 50 },
         "/wsapps/":         { level: 50 }
     }
 };

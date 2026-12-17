@@ -1,5 +1,6 @@
 /* One turn of a conversation: ask the model, run the tools it calls (built-in
-   web tools and MCP tools), feed the results back, until it answers in text.
+   web tools, Rampart Studio's image tools and MCP tools), feed the results back,
+   until it answers in text.
 
    The browser holds the conversation and sends all of it with each request,
    so nothing here has to survive between turns.  An assistant message is
@@ -7,7 +8,7 @@
 
      {type:"think", r, text}
      {type:"text",  r, text}
-     {type:"tool",  r, id, name, args, result, images:[dataUrl]}
+     {type:"tool",  r, id, name, args, result, images:[dataUrl], gallery:[{job, file, url}]}
 
    where `r' numbers the model's replies within the turn.
 */
@@ -22,18 +23,28 @@ var REPLY_MAX = 8 * 1024 * 1024; /* characters of one reply from a model */
 var APPROVAL_WAIT = 300;        /* seconds before an unanswered prompt is denied */
 var MCP_TEXT_MAX = 20000;       /* characters of an MCP result given to the model */
 var MCP_IMAGE_MAX = 4;          /* images per result */
+var ATTACH_SHOWN = 20000;       /* characters of an attachment shown when it is also in the sandbox */
 
 /* ---- conversation -> OpenAI messages ---- */
 
-function userMessage(m, vision) {
+function userMessage(m, vision, imageTools) {
     var text = String(m.content || ""), images = [];
     (m.attachments || []).forEach(function (a) {
         if (a.kind == "image") {
             if (vision && /^data:image\//.test(a.data)) images.push(a.data);
+            else if (imageTools)
+                text += "\n\n[Attached image " + a.name + ": this model cannot see it, but edit_image can change it.]";
             else text += "\n\n[Attached image " + a.name + " omitted: this model cannot see images.]";
-        } else
+        } else {
+            /* saved in the code sandbox: a long one is shown in part, the model can read the rest there */
+            var body = String(a.text || "");
+            if (a.saved && body.length > ATTACH_SHOWN)
+                body = body.slice(0, ATTACH_SHOWN) + "\n[... " + (body.length - ATTACH_SHOWN) + " more characters: " +
+                       "read the file in the sandbox ...]";
             text += "\n\n<attachment name=\"" + String(a.name).replace(/"/g, "'") + "\">\n" +
-                    a.text + "\n</attachment>";
+                    body + "\n</attachment>";
+        }
+        if (a.saved) text += "\n[" + a.name + " is saved in the code sandbox as " + a.saved + "]";
     });
     if (!images.length) return { role: "user", content: text };
     return { role: "user", content: [{ type: "text", text: text }].concat(images.map(function (url) {
@@ -77,12 +88,12 @@ function assistantMessages(m, vision, out) {
         out.push({ role: "assistant", content: "[No answer.]" });
 }
 
-function toMessages(system, messages, vision) {
+function toMessages(system, messages, vision, imageTools) {
     var out = [];
     var d = new Date().toISOString().slice(0, 10);
     out.push({ role: "system", content: system + "\n\nToday's date is " + d + "." });
     messages.forEach(function (m) {
-        if (m.role == "user") out.push(userMessage(m, vision));
+        if (m.role == "user") out.push(userMessage(m, vision, imageTools));
         else if (m.role == "assistant") assistantMessages(m, vision, out);
     });
     return out;
@@ -109,6 +120,21 @@ function toolName(server, tool) {
 /* the tool list for this turn and, per name, how to run it */
 function collectTools(opts) {
     var defs = [], route = {};
+    if (opts.rampartDocs)               /* Rampart's documentation */
+        require(lib + "studio-rampartdocs.js").definitions().forEach(function (d) {
+            defs.push(d);
+            route[d.function.name] = { docs: true };
+        });
+    if (opts.sandbox && opts.user)      /* Rampart Studio's code tools, in this chat's sandbox */
+        require(lib + "studio-sandboxtools.js").definitions(opts.user, opts.chat).forEach(function (d) {
+            defs.push(d);
+            route[d.function.name] = { sandbox: true };
+        });
+    if (opts.images)        /* Rampart Studio's image tools */
+        require(lib + "studio-imagetools.js").definitions().forEach(function (d) {
+            defs.push(d);
+            route[d.function.name] = { images: true };
+        });
     if (opts.search)
         web.definitions({ web: true }).forEach(function (d) {
             defs.push(d);
@@ -187,6 +213,14 @@ function execute(conn, turn, call, done) {
     catch (e) { return fail("arguments were not valid JSON"); }
     if (!r) return fail("unknown tool " + name);
 
+    if (r.images)
+        return require(lib + "studio-imagetools.js").run(turn, name, args,
+            function () { return current(conn, turn); }, done);
+    if (r.sandbox)
+        return require(lib + "studio-sandboxtools.js").run(turn, name, args,
+            function () { return current(conn, turn); }, done);
+    if (r.docs)
+        return require(lib + "studio-rampartdocs.js").run(args, done);
     if (r.web) {
         var res = web.run({ web: true }, call, conn.webCache);
         return done({ content: res.content, summary: res.summary, sources: res.sources,
@@ -204,6 +238,18 @@ function execute(conn, turn, call, done) {
 
 function label(turn, call) {
     var r = turn.route[call.function.name];
+    if (r && r.images) {
+        try { return require(lib + "studio-imagetools.js").describe(call.function.name, JSON.parse(call.function.arguments || "{}")); }
+        catch (e) {}
+    }
+    if (r && r.sandbox) {
+        try { return require(lib + "studio-sandboxtools.js").describe(call.function.name, JSON.parse(call.function.arguments || "{}")); }
+        catch (e) {}
+    }
+    if (r && r.docs) {
+        try { return require(lib + "studio-rampartdocs.js").describe(JSON.parse(call.function.arguments || "{}")); }
+        catch (e) {}
+    }
     if (r && r.web) {
         try { return web.describe(call.function.name, JSON.parse(call.function.arguments || "{}")); }
         catch (e) {}
@@ -213,6 +259,9 @@ function label(turn, call) {
 
 function needsApproval(turn, call) {
     var r = turn.route[call.function.name];
+    if (r && r.sandbox)     /* running code asks first, unless turned off; writing or reading a file does not */
+        return (call.function.name === "run_command" || call.function.name === "start_process") &&
+               turn.sandboxApproval !== "never" && !turn.allowed[call.function.name];
     if (!r || !r.server) return false;
     if (turn.allowed[call.function.name]) return false;
     var mode = r.server.approval || "ask";
@@ -300,7 +349,8 @@ function runCalls(conn, turn, calls, i, images) {
         if (!current(conn, turn)) return;
         (res.sources || []).forEach(function (s) { web.addSource(turn.sources, s); });
         send(conn, turn, { type: "tool_result", id: call.id, status: res.status, result: res.content,
-                           summary: res.summary, images: res.images || [],
+                           summary: res.summary, images: res.images || [], gallery: res.gallery || [],
+                           files: res.files || [],
                            ms: Math.round(performance.now() - turn.t0) });
         turn.msgs.push({ role: "tool", tool_call_id: call.id, content: res.content });
         runCalls(conn, turn, calls, i + 1, images.concat(res.images || []));
@@ -340,6 +390,7 @@ function ask(conn, turn) {
 
     turn.roundText = "";
     turn.sent = 0;
+    turn.firstToken = 0;
 
     var params = {};
     for (var k in turn.params) params[k] = turn.params[k];
@@ -351,7 +402,10 @@ function ask(conn, turn) {
 
     var prompt = turn.msgs;
     if (turn.tools.length && !useTools)
-        prompt = prompt.concat([{ role: "user", content:
+        prompt = prompt.concat([{ role: "user", content: turn.sandbox ?
+            "(The limit of " + turn.maxRounds + " tool calls for one message has been reached. Do not call any more " +
+            "tools. Say briefly what is done, what is left to do and where things stand, so the user can tell you to " +
+            "continue.)" :
             "(The tool-call limit for this question has been reached. Do not call any more " +
             "tools. Answer now from the information above, and say what you could not find.)" }]);
 
@@ -361,6 +415,7 @@ function ask(conn, turn) {
         function (res) {
             if (res.error) { error = res.error; return; }
             if (res.done || !res.token || !current(conn, turn)) return;
+            if (!turn.firstToken) turn.firstToken = Date.now();     /* generation speed, without the prompt */
             turn.size = (turn.size || 0) + res.token.length;
             if (turn.size > REPLY_MAX) {
                 send(conn, turn, { type: "error", message: "The reply is too long and was cut off." });
@@ -404,18 +459,27 @@ function ask(conn, turn) {
             if (!vis.trim() && turn.roundText.length)
                 send(conn, turn, { type: "text", r: turn.round,
                                    text: "I couldn't finish within the tool-call limit for one question." });
-            finish(conn, turn, { usage: llama.usage });
+            var usage = llama.usage;
+            if (usage && usage.completion && turn.firstToken) {
+                var ms = Date.now() - turn.firstToken;
+                if (ms > 0) { usage = JSON.parse(JSON.stringify(usage)); usage.perSecond = usage.completion * 1000 / ms; }
+            }
+            finish(conn, turn, { usage: usage });
         });
 }
 
 /* conn: {send, llama, vision, mcp:{}, webCache:{}, turn}
-   opts: {id, messages, system, params, maxRounds, search, servers, allowed} */
+   opts: {id, messages, system, params, maxRounds, search, servers, allowed, images, user, sandbox,
+          sandboxApproval, chat, rampartDocs}
+   images, sandbox: offer Rampart Studio's image tools, code tools (in chat's sandbox), as user */
 function start(conn, opts) {
     stop(conn);
     var t = collectTools(opts);
     var turn = conn.turn = {
         id: opts.id, round: 0, text: "", sources: [], cancelled: false,
-        msgs: toMessages(opts.system, opts.messages, conn.vision),
+        user: opts.user, conv: opts.messages, made: [], chatId: opts.chat || null, conn: conn,
+        sandboxApproval: opts.sandboxApproval, sandbox: !!(opts.sandbox && opts.user),
+        msgs: toMessages(opts.system, opts.messages, conn.vision, !!opts.images),
         params: opts.params, maxRounds: opts.maxRounds, tools: t.defs, route: t.route,
         allowed: {}
     };

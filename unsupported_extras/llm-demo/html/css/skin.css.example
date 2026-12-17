@@ -1,0 +1,26 @@
+/* skin.css: your changes to Rampart Studio's look.  setup.sh creates skin.css from this example
+   when there is none, and never replaces it; every page loads it after css/studio-theme.css, so
+   anything set here wins.  Every property you can set, with its default, is in studio-theme.css.
+
+   Reload the pages after a change (browsers ask the server whether CSS files changed). */
+
+/* For example, a green accent and rounder corners, in light and dark:
+
+:root {
+    --accent: #2f9e44;
+    --accent-soft: #e3f4e6;
+    --radius: 10px;
+    --radius-lg: 18px;
+}
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --accent: #51cf66; --accent-soft: #1f3324; }
+}
+:root[data-theme="dark"] { --accent: #51cf66; --accent-soft: #1f3324; }
+
+   Or a different typeface and a wider Images page:
+
+:root {
+    --font: "Inter", system-ui, sans-serif;
+    --page-width: 1500px;
+}
+*/

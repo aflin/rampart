@@ -4,9 +4,14 @@
 var Lmdb = require("rampart-lmdb");
 var db = null;
 
-/* userMcp, userModels: whether ordinary users may add their own */
-var DEFAULTS = { storage: "browser", webSearch: true, userMcp: false, mcpServers: [],
-                 userModels: false, models: [] };
+/* userMcp, userModels: whether ordinary users may add their own; imageModelSwitch: whether
+   they may switch Rampart Studio's image model (which switches it for everyone) */
+var DEFAULTS = { storage: "browser", webSearch: true, rampartDocs: true, defaultModel: null, userMcp: false, mcpServers: [],
+                 userModels: false, models: [], imageModelSwitch: false,
+                 /* the code sandbox (studio-sandbox.js): off until an administrator turns it on */
+                 sandbox: false, sandboxUsers: "admins", sandboxApproval: "ask", sandboxTimeout: 120,
+                 sandboxMemory: 2048, sandboxDisk: 2048, sandboxExpire: 30, sandboxBgMax: 1800, sandboxBgCount: 3,
+                 sandboxRounds: 60 };
 
 function open() {
     if (db) return db;

@@ -198,7 +198,7 @@ var StudioMarkdown = (function () {
                 s.src = MERMAID;
                 s.onload = function () {
                     mermaid.initialize({ startOnLoad: false, securityLevel: 'strict',
-                        theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'default' });
+                        theme: (window.StudioTheme ? StudioTheme.isDark() : matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'default' });
                     resolve();
                 };
                 s.onerror = reject;

@@ -96,6 +96,20 @@ Things to know:
 | `lib/studio-webtools.js` | web search and page fetch |
 | `lib/studio-store.js` | server-side storage (LMDB) |
 | `lib/studio-models.js` | model list |
-| `apps/studio.js` | conversations and document text over HTTP |
+| `lib/studio-rampartdocs.js` | the `rampart_docs` tool: Rampart's documentation for the model (an administrator setting) |
+| `lib/studio-sandbox.js`, `lib/studio-sandboxtools.js`, `lib/studio-sandbox-fs.js`, `lib/studio-sandbox-supervisor.py` | the code sandbox and code tools (off until an administrator turns them on; see below) |
+| `lib/studio-images.js`, `lib/studio-imagetools.js`, `lib/studio-llamaserver.js`, `lib/studio-modelstore.js`, `lib/studio-model-download.js` | Rampart Studio's image tools and Models page (shared code; inactive here) |
+| `html/css/studio-theme.css`, `html/js/studio-theme.js`, `html/css/skin.css` | the look (light, dark, automatic) and your changes to it (`skin.css`) |
+| `apps/chat.js` | conversations and document text over HTTP |
 | `apps/auth.js` | rampart's login and user pages |
 | `html/` | the page |
+
+## Code tools
+
+With an administrator's permission (*Settings → Administration → Code sandbox*), the model can
+write and run code in a sandbox of its own per chat: a shell, file tools and background
+processes, with no network and with time, memory and disk limits.  It needs, on Linux,
+bubblewrap (`bwrap`; Ubuntu 24.04 and later also need its AppArmor profile, from the
+`apparmor-profiles` package: `bwrap-userns-restrict`), and on macOS Apple's command line tools
+(`xcode-select --install`; the sandbox is macOS's own, with no system change).  The settings
+page says whether it works here, and why not.

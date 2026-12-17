@@ -12,6 +12,8 @@
               {cmd:"model_add", model}, {cmd:"model_remove", model}
       {cmd:"chat", turn, model, messages, options}
       {cmd:"approve", id, answer:"allow"|"always"|"deny"}
+      {cmd:"sandbox_procs", conv} -> {type:"sandbox_procs", conv, list}   (also sent as they change)
+      {cmd:"sandbox_stop", conv, id}            stop a background process of the chat's sandbox
       {cmd:"cancel"}
       {cmd:"title", model, conv, text}          -> {type:"title", conv, title}
       {cmd:"settings"}                          -> {type:"settings", ...}
@@ -32,6 +34,26 @@ var agent = require(lib + "studio-agent.js");
 var store = require(lib + "studio-store.js");
 var mcp = require(lib + "studio-mcp.js");
 var llms = require(lib + "studio-llm.js");
+var images = require(lib + "studio-images.js");   /* Rampart Studio's images, if installed */
+var sandbox = require(lib + "studio-sandbox.js"); /* Rampart Studio's code sandbox (Linux) */
+var docs = require(lib + "studio-rampartdocs.js"); /* Rampart's documentation, for the model */
+
+/* the rampart_docs tool, and what the model is told about it */
+var DOCS_PROMPT = "Rampart: this chat runs on Rampart (rampart.dev), a server-side JavaScript runtime that is not " +
+    "Node.js: different engine, module system, threading and built-ins, and no npm packages. Whenever a question " +
+    "or a task involves Rampart (rampart scripts, its modules, its web server, its SQL and search, or code to run " +
+    "with rampart), read its documentation with the rampart_docs tool before answering or writing code: first the " +
+    "overview (rampart_docs with no arguments), then the sections it points to (where the overview shows a grep command, use rampart_docs: search " +
+    "for a name, file and section for a heading). Do not guess Rampart's APIs or assume Node.js ones.";
+
+function offerDocs() {
+    return store.settings().rampartDocs !== false && docs.available();
+}
+
+/* may this user have the code tools now: allowed by the administrator, and bubblewrap works here */
+function mayCode(req) {
+    return sandbox.mayUse(req.userAuth) && sandbox.probe().ok;
+}
 
 function isAdmin(req) {
     return !!req.userAuth && req.userAuth.authLevel === 0;
@@ -78,9 +100,11 @@ function userModels(req) {
     return out;
 }
 
-/* the id asked for if this user may use it, else their choice, else the first */
+/* the id asked for if this user may use it, else their choice, else the administrators' default,
+   else the model Rampart Studio runs, else studio-models.js's default, else the first */
 function modelId(req, models, id) {
-    var wanted = [id, store.userRec(req.userAuth.username).model, llms.fileModels().defaultModel];
+    var wanted = [id, store.userRec(req.userAuth.username).model, store.settings().defaultModel,
+                  models.studio ? "studio" : null, llms.fileModels().defaultModel];
     for (var i = 0; i < wanted.length; i++)
         if (wanted[i] && models.hasOwnProperty(wanted[i])) return wanted[i];
     return Object.keys(models)[0];
@@ -101,6 +125,7 @@ function publicSettings(req) {
                      tools: m.tools ? m.tools.length - (m.disabledTools || []).length : null };
         }),
         canAddModel: mayAddModel(req),
+        code: mayCode(req),                     /* whether to show the Code switch */
         model: modelId(req, models),
         models: Object.keys(models).map(function (id) {
             var m = models[id], e = m.entry;
@@ -137,7 +162,7 @@ function model(req, id) {
 
 function modelMessage(m) {
     return { type: "model", id: m.id, name: m.info.name, vision: m.info.vision,
-             maxTokens: m.info.maxTokens, online: m.info.online || !!m.info.unlisted,
+             maxTokens: m.info.maxTokens, online: m.info.online || !!m.info.unlisted, loading: !!m.info.loading,
              error: m.info.online ? undefined : m.info.error };
 }
 
@@ -173,6 +198,7 @@ function chat(req, cmd) {
     }
 
     var system = m.entry.sysPrompt || "You are a helpful assistant.";
+    if (offerDocs()) system += "\n\n" + DOCS_PROMPT;
     if (o.system) system += "\n\n" + String(o.system);
 
     var wanted = store.userRec(req.userAuth.username).selected;
@@ -180,12 +206,49 @@ function chat(req, cmd) {
     req.conn.llama = llms.turnClient(m.entry, m.client);
     req.conn.vision = m.info.vision;
 
-    agent.start(req.conn, {
+    var code = !!o.code && mayCode(req), chatId = typeof cmd.conv == "string" && /^[A-Za-z0-9_-]{1,64}$/.test(cmd.conv) ?
+        cmd.conv : null;
+    var opts = {
         id: cmd.turn, messages: cmd.messages, system: system, params: params,
-        maxRounds: m.entry.maxRounds || 12,
+        /* a task with the code tools takes many more calls than a question */
+        maxRounds: code ? Math.max(m.entry.maxRounds || 12, sandbox.settings().rounds) : m.entry.maxRounds || 12,
         search: settings.webSearch && !!o.search,
         servers: userServers(req).filter(function (s) { return wanted.indexOf(s.id) >= 0; }),
-        allowed: o.allowed
+        allowed: o.allowed,
+        /* Rampart Studio: its image tools, as this user */
+        images: images.available(),
+        user: { username: req.userAuth.username, authLevel: req.userAuth.authLevel },
+        /* the code tools, when the user switched Code on and may have them, in this chat's sandbox */
+        sandbox: code,
+        sandboxApproval: sandbox.settings().approval,
+        rampartDocs: offerDocs(),
+        chat: chatId
+    };
+
+    /* the new message's attachments, as sent (the page sends a file's original only then, with Code on):
+       also into the chat's sandbox, ~/uploads */
+    var last = cmd.messages[cmd.messages.length - 1], ups = [];
+    cmd.messages.forEach(function (msg) {
+        (Array.isArray(msg.attachments) ? msg.attachments : []).forEach(function (a) {
+            if (a && msg === last && msg.role == "user" && code && chatId && typeof a.raw == "string" && a.raw)
+                ups.push({ a: a, name: a.name, data: a.raw });
+            if (a) delete a.raw;
+        });
+    });
+    if (!ups.length) return agent.start(req.conn, opts);
+    req.conn.uploading = cmd.turn;
+    sandbox.upload({ conn: req.conn, user: opts.user, conv: chatId }, ups, function (r) {
+        if (req.conn.uploading !== cmd.turn) return;          /* stopped, or another question since */
+        delete req.conn.uploading;
+        var saved = [];
+        ups.forEach(function (u, i) {
+            var path = r.paths && r.paths[i];
+            if (path) { u.a.saved = path; saved.push({ name: u.name, path: path }); }
+        });
+        if (saved.length) req.wsSend({ type: "sandbox_uploads", conv: chatId, turn: cmd.turn, saved: saved });
+        else req.wsSend({ type: "sandbox_notice", conv: chatId, text: "The attachments could not be put in the sandbox" +
+                                                (r.error || r.why ? ": " + (r.error || r.why) : ".") });
+        agent.start(req.conn, opts);
     });
 }
 
@@ -201,7 +264,8 @@ function title(req, cmd) {
                                    "Reply with the title only: no quotes, no final punctuation." },
         { role: "user", content: String(cmd.text || "").slice(0, 2000) }
     ], function () {}, function (res) {
-        out = String(res.fullText || "").replace(/^[\s"'#*]+|[\s"'*.]+$/g, "").split("\n")[0];
+        out = String(res.fullText || "").replace(/^[\s"'#*]+|[\s"'*.]+$/g, "").split("\n")[0]
+              .replace(/^title\s*:\s*/i, "").replace(/^["'*]+|["'*]+$/g, "");
         if (!res.error && out) req.wsSend({ type: "title", conv: cmd.conv, title: out.slice(0, 100) });
     });
 }
@@ -249,8 +313,16 @@ function connectionKey(s) {
 
 function adminGet(req) {
     var s = store.settings();
+    var sb = sandbox.settings();
     req.wsSend({ type: "admin", storage: s.storage, webSearch: s.webSearch, userMcp: s.userMcp,
-                 userModels: s.userModels, servers: s.mcpServers });
+                 userModels: s.userModels, servers: s.mcpServers,
+                 rampartDocs: s.rampartDocs !== false, rampartDocsInstalled: docs.available(),
+                 defaultModel: s.defaultModel || "",
+                 sandbox: { enabled: sb.enabled, users: sb.users, approval: sb.approval, timeout: sb.timeout,
+                            memory: sb.memory, disk: sb.disk, expire: sb.expire, bgMax: sb.bgMax, bgCount: sb.bgCount,
+                            rounds: sb.rounds,
+                            status: sandbox.probe(),
+                            shared: sandbox.shared() } });
 }
 
 function adminSave(req, cmd) {
@@ -259,6 +331,19 @@ function adminSave(req, cmd) {
     if (n.webSearch !== undefined) s.webSearch = !!n.webSearch;
     if (n.userMcp !== undefined) s.userMcp = !!n.userMcp;
     if (n.userModels !== undefined) s.userModels = !!n.userModels;
+    if (n.rampartDocs !== undefined) s.rampartDocs = !!n.rampartDocs;
+    if (n.defaultModel !== undefined) s.defaultModel = /^[A-Za-z0-9_.:-]{1,100}$/.test(n.defaultModel) ? n.defaultModel : null;
+    var sb = n.sandbox;
+    if (sb && typeof sb == "object") {
+        if (sb.enabled !== undefined) s.sandbox = !!sb.enabled;
+        if (sb.users == "all" || sb.users == "admins") s.sandboxUsers = sb.users;
+        if (sb.approval == "ask" || sb.approval == "never") s.sandboxApproval = sb.approval;
+        ["timeout", "memory", "disk", "expire", "bgMax", "bgCount", "rounds"].forEach(function (k) {
+            var v = Number(sb[k]);
+            if (sb[k] !== undefined && isFinite(v) && (v > 0 || (k == "bgCount" && v == 0)))
+                s["sandbox" + k.charAt(0).toUpperCase() + k.slice(1)] = v;
+        });
+    }
     if (Array.isArray(n.mcpServers)) {
         var old = {}, seen = {}, bad = [];
         s.mcpServers.forEach(function (m) { old[m.id] = m; });
@@ -462,7 +547,9 @@ function sameOrigin(req) {
 }
 
 function disconnect(req) {
+    delete req.conn.uploading;
     agent.stop(req.conn);
+    sandbox.closeAll(req.conn);                     /* its chats' sandboxes, and their background processes */
     for (var id in req.conn.mcp) req.conn.mcp[id].client.close();
     req.conn.mcp = {};
 }
@@ -492,7 +579,13 @@ module.exports = function (req) {
         case "model_remove": if (mayAddModel(req)) modelRemove(req, cmd); break;
         case "chat":     chat(req, cmd); break;
         case "approve":  agent.approve(req.conn, cmd.id, cmd.answer); break;
-        case "cancel":   agent.stop(req.conn); break;
+        case "sandbox_procs":                       /* what runs in a chat's sandbox, for the page */
+            req.wsSend({ type: "sandbox_procs", conv: cmd.conv, list: sandbox.processes(req.conn, String(cmd.conv || "")) });
+            break;
+        case "sandbox_stop":
+            sandbox.stopProcess(req.conn, String(cmd.conv || ""), String(cmd.id || ""));
+            break;
+        case "cancel":   delete req.conn.uploading; agent.stop(req.conn); break;
         case "title":    title(req, cmd); break;
         case "settings": req.wsSend(publicSettings(req)); break;
         case "admin_get":  if (isAdmin(req)) adminGet(req); break;
