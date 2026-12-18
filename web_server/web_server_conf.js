@@ -49,6 +49,14 @@ var serverConf = {
     /* port                Number. Set both ipv4 and ipv6 port if > -1   */
     //port:                -1,
 
+    /* bindUnix            String. Also listen on this unix socket (an absolute path)   */
+    //bindUnix:            '',
+
+    /* bindFd              Number. Also listen on this inherited socket (file descriptor 3 or higher)   */
+    //bindFd:              -1,
+
+    /* To listen on bindUnix/bindFd only, set port (or ipPort and ipv6Port) to false   */
+
     /* htmlRoot            String. Root directory from which to serve files   */
     //htmlRoot:            working_directory + '/html',
 

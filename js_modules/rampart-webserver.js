@@ -23,6 +23,8 @@ var defaultServerConf = function(wd){
         ipPort:         8088,
         ipv6Port:       8088,
         port:           -1,
+        bindUnix:       '',
+        bindFd:         -1,
         redirPort:      -1,
         redir:          false,
         htmlRoot:       wd + '/html',
@@ -70,6 +72,8 @@ var defaultQuickServerConf = function(wd){
         ipPort:         8088,
         ipv6Port:       8088,
         port:           -1,
+        bindUnix:       '',
+        bindFd:         -1,
         redirPort:      -1,
         redir:          false,
         htmlRoot:       wd + '/',
@@ -116,6 +120,8 @@ var optlist = {
 '--ipPort':         'Number. Set ipv4 port',
 '--ipv6Port':       'Number. Set ipv6 port',
 '--port':           'Number. Set both ipv4 and ipv6 port',
+'--bindUnix':       'String. Also listen on this unix socket (an absolute path)',
+'--bindFd':         'Number. Also listen on this inherited socket (file descriptor 3 or higher)',
 '--redirPort':      'Number. Listen on this port and 301-redirect to the https server (in-process)',
 '--redir':          'Bool.   Equivalent to --redirPort 80',
 '--htmlRoot':       'String. Root directory from which to serve files',
@@ -168,8 +174,69 @@ var exit=process.exit, utils=rampart.utils, fprintf=utils.fprintf,
 var wd;
 var iam = trim(exec('whoami').stdout);
 var unprivUser;
-/* ports from a `listen' config, empty when the ordinary bind path ran */
+/* ports from a `listen' config or a config's own `bind', empty when the
+   ordinary bind path ran (or the addresses are all fd:N / unix:/path) */
 var listenPorts = [];
+/* true when the config chose its own addresses (`listen' or `bind'):
+   the wrapper did not build serverConf.bind from ipAddr/ipPort */
+var givenBind = false;
+/* the launchd label's tail when those addresses have no port: "fd3",
+   or the unix socket's path made into a slug */
+var bindLabel = null;
+/* the N of each fd:N address */
+var bindFds = [];
+/* true when the server listens only on bindUnix / bindFd */
+var noIpBind = false;
+
+/* check one listener's addresses (a String or an Array of them): each is
+   "addr:port", "fd:N" (an inherited listening socket) or "unix:/path".
+   Ports are collected in listenPorts.  -> an error message, or null */
+function checkBinds(list, where) {
+    if(getType(list) == 'String') list=[list];
+    if(getType(list) != 'Array' || !list.length)
+        return where + ' requires an address';
+    for (var i=0; i<list.length; i++) {
+        var b = '' + list[i], m;
+        if(/^fd:\d+$/.test(b)) {
+            if(!bindLabel) bindLabel = b.replace(':', '');
+            bindFds.push(Number(b.slice(3)));
+            continue;
+        }
+        if(/^unix:\//.test(b)) {
+            if(!bindLabel) bindLabel = 'unix-' + b.slice(5).replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+            continue;
+        }
+        m = /:(\d+)$/.exec(b);
+        if(!m)
+            return where + ' "' + b + '" has no port (use "addr:port", "fd:N" or "unix:/path")';
+        listenPorts.push(Number(m[1]));
+    }
+    return null;
+}
+
+/* An fd:N address is a socket this process was started with.  -> why the
+   server could not use the ones asked for, or null.  Checked before a
+   running server is stopped, and before a start that would only say so in
+   the error log. */
+function fdProblem(serverConf) {
+    if(!bindFds.length)
+        return null;
+    /* launchd starts the macOS daemon as a new process, which is not
+       given our sockets */
+    if(isDarwin && serverConf.daemon && !utils.getenv('RAMPART_LAUNCHD_CHILD'))
+        return 'fd:' + bindFds[0] + ' cannot be used with daemon:true on macOS, where launchd starts the server and does not pass it the socket.  Set daemon:false (-detach false), and let whatever opened the socket keep the server in the background.';
+    /* /dev/fd shows every open descriptor on Linux and macOS only */
+    if(!isDarwin && !isLinux)
+        return null;
+    for (var i=0; i<bindFds.length; i++) {
+        var st = stat('/dev/fd/' + bindFds[i]);
+        if(!st)
+            return 'fd:' + bindFds[i] + ' is not open: this process was not started with a socket as file descriptor ' + bindFds[i];
+        if(!st.isSocket)
+            return 'fd:' + bindFds[i] + ' is not a socket';
+    }
+    return null;
+}
 
 /* ---------------- macOS launchd-mediated daemonization ----------------
  *
@@ -192,6 +259,7 @@ var listenPorts = [];
  * persists across reboot, and the user never touches launchctl. */
 
 var isDarwin = trim(exec('uname').stdout) == 'Darwin';
+var isLinux  = trim(exec('uname').stdout) == 'Linux';
 
 /* Job label: serverRoot slug + port.  Keying on directory+port matches
  * Linux semantics: two confs in the same directory CAN run side by side
@@ -205,9 +273,10 @@ function launchdLabel(serverConf) {
     return 'com.rampart.ws.' +
         ('' + serverConf.serverRoot).replace(/[^A-Za-z0-9]+/g, '-')
                                     .replace(/^-+|-+$/g, '') +
-        /* with `listen', the wrapper never chose a port: label by the
-           first one the config asked for */
-        '.p' + (listenPorts.length ? listenPorts[0] : serverConf.ipPort);
+        /* with `listen' or a config's own `bind', the wrapper never chose a
+           port: label by the first one the config asked for, or by its
+           first fd:N / unix:/path when it asked for none */
+        (listenPorts.length ? '.p' + listenPorts[0] : (givenBind || noIpBind) && bindLabel ? '.' + bindLabel : '.p' + serverConf.ipPort);
 }
 
 /* Candidate launchd domains, in order.  root -> the system domain.
@@ -499,6 +568,10 @@ function firstChecks(serverConf)
     if (serverConf.port > 0 ){
         serverConf.ipPort=serverConf.ipv6Port=serverConf.port;
     }
+    /* port:false (or null): no ip listener.  ipPort/ipv6Port and
+       ipAddr/ipv6Addr do the same for one of the two. */
+    else if (serverConf.port === false || serverConf.port === null)
+        serverConf.ipPort=serverConf.ipv6Port=false;
 
     if(getType(serverConf.accessLog) == 'String'  && serverConf.accessLog.length==0)
         serverConf.accessLog=null;
@@ -586,6 +659,35 @@ function firstChecks(serverConf)
      * launchd label is built from.  A config without `listen' takes
      * exactly the path it always did. */
     listenPorts = [];
+    givenBind = false;
+    bindLabel = null;
+    bindFds = [];
+    noIpBind = false;
+
+    /* bindUnix / bindFd: listeners beside the ip ones.  -> "unix:/path"
+       and "fd:N" addresses, as rampart-server takes them */
+    var extraBind = [], xi, xv;
+    xv = serverConf.bindUnix;
+    if(xv !== undefined && xv !== null && xv !== false && xv !== '') {
+        if(getType(xv) != 'Array') xv=[xv];
+        for (xi=0; xi<xv.length; xi++) {
+            if(getType(xv[xi]) != 'String' || xv[xi].charAt(0) != '/')
+                return serr('bindUnix must be the absolute path of a socket (or an Array of them)');
+            extraBind.push('unix:' + xv[xi]);
+        }
+    }
+    xv = serverConf.bindFd;
+    if(xv !== undefined && xv !== null && xv !== false && xv !== -1) {
+        if(getType(xv) != 'Array') xv=[xv];
+        for (xi=0; xi<xv.length; xi++) {
+            if(getType(xv[xi]) != 'Number' || xv[xi] < 3 || xv[xi] != Math.floor(xv[xi]))
+                return serr('bindFd must be the number (3 or higher) of an inherited socket (or an Array of them)');
+            extraBind.push('fd:' + xv[xi]);
+        }
+    }
+    if(extraBind.length && (serverConf.listen !== undefined || serverConf.bind !== undefined))
+        return serr('bindUnix and bindFd cannot be used with ' + (serverConf.listen !== undefined ? 'listen' : 'bind') + ' - put "unix:/path" or "fd:N" in its addresses');
+
     if(serverConf.listen !== undefined) {
         if(getType(serverConf.listen) != 'Array' || !serverConf.listen.length)
             return serr('listen must be a non-empty Array of listener objects');
@@ -605,17 +707,34 @@ function firstChecks(serverConf)
             var lblock = serverConf.listen[li];
             if(getType(lblock) != 'Object')
                 return serr('listen['+li+'] must be an Object');
-            var lbind = lblock.bind;
-            if(getType(lbind) == 'String') lbind=[lbind];
-            if(getType(lbind) != 'Array' || !lbind.length)
+            if(lblock.bind === undefined)
                 return serr('listen['+li+'] requires bind');
-            for (var lj=0; lj<lbind.length; lj++) {
-                var lport = /:(\d+)$/.exec(''+lbind[lj]);
-                if(!lport)
-                    return serr('listen['+li+'].bind "'+lbind[lj]+'" has no port');
-                listenPorts.push(Number(lport[1]));
-            }
+            var lerr = checkBinds(lblock.bind, 'listen['+li+'].bind');
+            if(lerr)
+                return serr(lerr);
         }
+        givenBind = true;
+    } else if(serverConf.bind !== undefined) {
+        /* THE CONFIG'S OWN `bind', PASSED STRAIGHT THROUGH.
+         *
+         * bind is not one of this wrapper's options, so a config that sets
+         * it chose its addresses itself: "addr:port", or "fd:N" (a listening
+         * socket inherited from whatever started rampart: systemd, a
+         * sandbox) or "unix:/path".  ipAddr, ipv6Addr, ipPort, ipv6Port and
+         * bindAll are then not used.  As with `listen', the options that
+         * rebuild the bind on another port have no meaning here. */
+        if(serverConf.letsencrypt == "setup")
+            return serr('letsencrypt:"setup" cannot be used with bind - run the issuance step with ipAddr/ipPort');
+        if(serverConf.irohProxy)
+            return serr('irohProxy cannot be used with bind');
+        if(serverConf.redirPort > 0)
+            return serr('redirPort cannot be used with bind - use httpRedirect, or listen with a plain http block');
+        var berr = checkBinds(serverConf.bind, 'bind');
+        if(berr)
+            return serr(berr);
+        if(getType(serverConf.bind) == 'String')
+            serverConf.bind = [serverConf.bind];
+        givenBind = true;
     } else {
         var bind = [];
 
@@ -630,10 +749,26 @@ function firstChecks(serverConf)
                 bind.push(serverConf.ipv6Addr + ':' + serverConf.ipv6Port);
         }
 
-        if(!bind.length)
+        if(!bind.length && !extraBind.length)
             return serr('No ip addr/port specified');
 
-        serverConf.bind=bind;
+        if(!bind.length) {
+            /* no ip listener: nothing for these to work with */
+            noIpBind = true;
+            if(serverConf.letsencrypt == "setup")
+                return serr('letsencrypt:"setup" requires an ip address and port');
+            if(serverConf.irohProxy)
+                return serr('irohProxy requires an ip address and port');
+            if(serverConf.redirPort > 0)
+                return serr('redirPort requires an ip address and port');
+        }
+        if(extraBind.length) {
+            var xerr = checkBinds(extraBind, 'bindUnix/bindFd');    /* notes the fds and the label */
+            if(xerr)
+                return serr(xerr);
+            listenPorts = [];       /* only `listen' and `bind' fill it */
+        }
+        serverConf.bind=bind.concat(extraBind);
     }
 
     unprivUser=serverConf.user;
@@ -825,7 +960,9 @@ function parseOptions (argv){
                 return serr(sprintf('\'%s\' is an invalid option, a non-existant root directory or a duplicate root directory.', earg));
         }
         if((arg != "rotateInterval" || getType(val) != 'String') &&
-           (arg != "defaultCharset" || getType(val) != 'Boolean'))
+           (arg != "defaultCharset" || getType(val) != 'Boolean') &&
+           /* false: no listener on that address or port */
+           (val !== false || !/^(ipAddr|ipv6Addr|ipPort|ipv6Port|port)$/.test(arg)))
         {
             if(getType(serverConf[arg]) != getType(val))
                 return serr(sprintf('Error: \'%s\' expects a %s but got \'%s\'', earg, getType(serverConf[arg]), val) );
@@ -1001,17 +1138,23 @@ function start(serverConf, dump) {
      * root-owned by default -- that failure surfaces on its own with a
      * clear message.)  rampart-server.c has no port gate of its own:
      * bind() simply reports the OS's answer. */
+    /* (not for `dump', which only shows the configuration) */
+    var fderr = dump ? null : fdProblem(serverConf);
+    if(fderr)
+        return serr('Error: ' + fderr);
+
     if(iam != 'root' && !isDarwin) {
-        if(listenPorts.length) {
-            /* the wrapper's own ipPort/ipv6Port were never used here */
+        if(givenBind) {
+            /* the wrapper's own ipPort/ipv6Port were never used here (and
+               fd:N / unix:/path need no privilege) */
             for (var lp=0; lp<listenPorts.length; lp++)
                 if(listenPorts[lp] < 1024)
                     return serr('Error: script must be started as root to bind to port ' + listenPorts[lp]);
         }
         else {
-            if(serverConf.ipPort < 1024)
+            if(serverConf.ipPort && serverConf.ipPort < 1024 && (serverConf.bindAll || serverConf.ipAddr))
                 return serr('Error: script must be started as root to bind to IPv4 port ' + serverConf.ipPort);
-            if(serverConf.ipv6Port < 1024)
+            if(serverConf.ipv6Port && serverConf.ipv6Port < 1024 && (serverConf.bindAll || serverConf.ipv6Addr))
                 return serr('Error: script must be started as root to bind to IPv6 port ' + serverConf.ipv6Port);
         }
         if(serverConf.redirPort < 1024 && serverConf.redirPort > 0)
@@ -1101,7 +1244,7 @@ function start(serverConf, dump) {
         });
     }
 
-    if(listenPorts.length) {
+    if(serverConf.listen !== undefined) {
         /* rampart-server refuses a top-level map beside `listen', where
          * each listener carries its own routing table.  The map built
          * above (htmlRoot, /apps/, ws://wsapps/, appendMap, rootScripts)
@@ -1132,12 +1275,22 @@ function start(serverConf, dump) {
 
         //set global serverConf for app/*.js and wsapp/*.js scripts
         global.serverConf=serverConf;
+        /* a daemon reports why it could not start in the error log only:
+           note where the log ends now, to quote what it adds */
+        var elogStart = 0;
+        try { elogStart = stat(serverConf.errorLog).size || 0; } catch(e) {}
         serverpid=server.start(serverConf);
 
         if(serverConf.daemon) { 
             sleep(0.5); //give time for server to exit if error
             if(!kill(serverpid, 0)) {
-                return serr(sprintf('Failed to start webserver'));
+                var why = '';
+                try {
+                    var added = readFile(serverConf.errorLog, {returnString:true}).slice(elogStart);
+                    var wm = /(?:Error: *)?(server\.start[^\n]*)/.exec(added);
+                    if(wm) why = ': ' + trim(wm[1]);
+                } catch(e) {}
+                return serr('Failed to start webserver' + why);
             }
         }
 
@@ -1459,25 +1612,38 @@ function start(serverConf, dump) {
             }, 10000);
             // check that servers return something via http(s).
             var curl = require("rampart-curl");
-            var thisurl = serverConf.secure ? "https://" : "http://";
+            var thisurl = serverConf.secure ? "https://" : "http://", firstAddr;
+            var fetchOpts = {insecure:true, "max-time": 10};
 
-            if(listenPorts.length)
+            if(serverConf.listen !== undefined)
             {
                 /* with `listen', check the first listener's first socket */
                 var lb = serverConf.listen[0].bind;
                 thisurl = (serverConf.listen[0].secure === undefined ?
                               serverConf.secure : serverConf.listen[0].secure)
                           ? "https://" : "http://";
-                thisurl += (getType(lb)=='Array' ? lb[0] : lb) + '/';
+                firstAddr = '' + (getType(lb)=='Array' ? lb[0] : lb);
             }
-            else if(serverConf.bindAll)
+            else if(serverConf.bindAll && !givenBind)
             {
-                thisurl += "127.0.0.1:" + serverConf.ipPort + '/';
+                firstAddr = "127.0.0.1:" + serverConf.ipPort;
             } else {
-                thisurl += serverConf.bind[0] + '/';
+                /* the first that can be fetched: not an inherited socket */
+                var fetchable = serverConf.bind.filter(function(a){ return !/^fd:/.test(a); });
+                firstAddr = '' + (fetchable.length ? fetchable[0] : serverConf.bind[0]);
             }
-            var iv3 = setMetronome(function(){
-                var res = curl.fetch({insecure:true, "max-time": 10}, thisurl);
+            /* unix:/path is fetched through the socket; an inherited fd:N has
+               no address to fetch from here: only the process is watched */
+            if(/^unix:\//.test(firstAddr)) {
+                fetchOpts["unix-socket"] = firstAddr.slice(5);
+                thisurl += 'localhost/';
+            } else
+                thisurl += firstAddr + '/';
+            if(/^fd:/.test(firstAddr))
+                fprintf(serverConf.errorLog, true, '%s - monitor: %s is an inherited socket, not fetched; watching the server process only\n',
+                    dateFmt('%Y-%m-%d %H:%M:%S %z'), firstAddr);
+            else var iv3 = setMetronome(function(){
+                var res = curl.fetch(fetchOpts, thisurl);
                 if(res.status==0) {
                     fprintf(serverConf.errorLog, true, '%s - monitor: failed to fetch %s - %s\n',
                         dateFmt('%Y-%m-%d %H:%M:%S %z'), thisurl, res.errMsg);
@@ -1624,6 +1790,12 @@ function web_server_conf(conf) {
 
         /* RESTART */
         check_conf_err();
+        /* not before it is known the server can be started again */
+        var fderr = fdProblem(conf);
+        if(fderr) {
+            printf("Error: %s\nThe server was not stopped.\n", fderr);
+            process.exit(1);
+        }
         res=stop(conf);
         if(res.error)
             printf("Server is not running or pid file is invalid\n");

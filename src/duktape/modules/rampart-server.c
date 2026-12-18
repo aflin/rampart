@@ -8214,7 +8214,19 @@ static evutil_socket_t prebind_unix(const char *baddr)
         if (unlink(path) == -1)
             return -1;
     }
-    return evhtp_prebind_socket(baddr, 0);
+    if ((fd = evhtp_prebind_socket(baddr, 0)) == -1)
+        return -1;
+    /* started as root, to become `user': the socket is that user's, as it
+       would be had the bind come after the change */
+    if (unprivu && chown(path, unprivu, unprivg) == -1)
+    {
+        r = errno;
+        close(fd);
+        unlink(path);
+        errno = r;
+        return -1;
+    }
+    return fd;
 #endif
 }
 

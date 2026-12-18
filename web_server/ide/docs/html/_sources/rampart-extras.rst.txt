@@ -75,6 +75,55 @@ Notable extras:
     * ``port``         - :green:`Number`, use this value to set ``ipPort`` and
       ``ipv6Port``.
 
+    * ``bindUnix``     - :green:`String` (or :green:`Array` of
+      :green:`Strings`), also listen on this unix socket.  The path must be
+      absolute.
+
+    * ``bindFd``       - :green:`Number` (or :green:`Array` of
+      :green:`Numbers`), also listen on this socket, inherited from the
+      program that started Rampart as file descriptor ``3`` or higher.
+
+      ``bindUnix`` and ``bindFd`` are in addition to the ip addresses.  To
+      listen on them alone, turn the ip listeners off by setting ``port`` to
+      ``false`` (or ``ipPort`` and ``ipv6Port``, or ``ipAddr`` and
+      ``ipv6Addr``; setting one of a pair turns off just that one):
+
+      .. code-block:: javascript
+
+          var serverConf = {
+              bindUnix: "/var/run/mysite.sock",
+              port:     false
+          };
+
+      See :ref:`Unix sockets and inherited sockets <unix sockets and inherited sockets>`
+      for how these sockets behave.  Notes for the web server:
+
+      * With no ip listener, ``irohProxy``, ``redirPort`` and
+        ``letsencrypt: "setup"`` cannot be used.
+      * ``restart`` must be run with the inherited socket too.  If it is
+        missing, the running server is left as it is.
+      * On macOS, ``bindFd`` cannot be used with ``daemon: true``: the
+        server is started there by launchd, which does not pass it the
+        socket.
+      * With ``monitor``, the check that the server answers uses an ip
+        address or the unix socket.  A server with only inherited sockets
+        is checked for a running process only.
+
+      When a server started with ``daemon: true`` cannot listen where it
+      was told to, ``start`` prints the reason (for example
+      ``Failed to start webserver: server.start: could not bind to
+      127.0.0.1 port 8088: Address already in use``).
+
+    * ``bind``         - :green:`String` or :green:`Array` of
+      :green:`Strings`, the addresses to listen on, exactly as
+      :ref:`server.start() <rampart-server:start()>` takes them
+      (``"ip:port"``, ``"unix:/path"`` or ``"fd:N"``).  When it is set,
+      ``ipAddr``, ``ipv6Addr``, ``ipPort``, ``ipv6Port``, ``port`` and
+      ``bindAll`` are not used, and ``bindUnix``, ``bindFd``,
+      ``irohProxy``, ``redirPort`` and ``letsencrypt: "setup"`` cannot be
+      used with it.  Most configurations are simpler with the options
+      above.
+
     * ``listen``       - :green:`Array`, serve several ports from one
       process, each with its own routes and its own optional TLS.  This is
       the :ref:`multi-listener shape <multi-listener>` of
@@ -266,6 +315,8 @@ as such:
     --ipPort             Number. Set ipv4 port
     --ipv6Port           Number. Set ipv6 port
     --port               Number. Set both ipv4 and ipv6 port
+    --bindUnix           String. Also listen on this unix socket (an absolute path)
+    --bindFd             Number. Also listen on this inherited socket (file descriptor 3 or higher)
     --redirPort          Number. Listen on this port and 301-redirect to the https server (in-process)
     --redir              Bool.   Equivalent to --redirPort 80
     --htmlRoot           String. Root directory from which to serve files
@@ -321,6 +372,8 @@ following commands:
        "ipPort": 8088,
        "ipv6Port": 8088,
        "port": -1,
+       "bindUnix": "",
+       "bindFd": -1,
        "redirPort": -1,
        "redir": false,
        "htmlRoot": "/home/rampart/web_server/html",
@@ -369,6 +422,8 @@ following commands:
        "ipPort": 8088,
        "ipv6Port": 8088,
        "port": -1,
+       "bindUnix": "",
+       "bindFd": -1,
        "redirPort": -1,
        "redir": false,
        "htmlRoot": "/home/rampart/dir_with_files/",

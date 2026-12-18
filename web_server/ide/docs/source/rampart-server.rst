@@ -244,7 +244,8 @@ an :green:`Array` with other addresses, or in a ``listen:`` block:
   is not a socket, ``server.start()`` throws an error.
 
   The file is created with the permissions allowed by the process's umask.
-  A client needs write permission on it to connect.
+  A client needs write permission on it to connect.  When the server is
+  started as root with the ``user`` option, the file is owned by that user.
 
 * ``"fd:N"`` - listen on a socket which is already open as file descriptor
   ``N`` (``3`` or higher), inherited from the program that started Rampart.

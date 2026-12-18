@@ -63,6 +63,23 @@ v0.7.8
                             irm https://rampart.dev/install.ps1 | iex
                             fork() and daemon() are not available there.
                             See "Rampart on Windows" in the documentation.
+    -rampart-server         bind accepts "unix:/path" (a unix socket) and
+                            "fd:N" (a socket inherited from the program
+                            that started rampart), alone or with ip
+                            addresses.  Bind errors now give the reason.
+                            Fixed an overflow on a very long bind string.
+    -rampart-sql            The lock server (texislockd) can be on another
+                            port or a unix socket: set the environment
+                            variable TEXIS_LOCK_SERVER or the connection
+                            option lockServerPort.  All users of a database
+                            must use the same one.  By default it is found
+                            on ports 40713 down to 40700, so another
+                            program on 40713 no longer stops it.
+    -rampart-webserver      New bindUnix and bindFd: also listen on a unix
+                            socket or an inherited socket.  port:false (or
+                            ipPort/ipv6Port, ipAddr/ipv6Addr) turns the ip
+                            listeners off.  A bind given in the config is
+                            now used as given.  A failed start reports why.
 
 v0.7.7
     -TextDecoder            utf-8 decoding is now native: a 450 KB file

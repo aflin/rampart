@@ -517,7 +517,8 @@ absolute, and is limited by the operating system to about 100 bytes.</p>
 replaced if nothing is listening on it.  If a server is, or if the file
 is not a socket, <code class="docutils literal notranslate"><span class="pre">server.start()</span></code> throws an error.</p>
 <p>The file is created with the permissions allowed by the process’s umask.
-A client needs write permission on it to connect.</p>
+A client needs write permission on it to connect.  When the server is
+started as root with the <code class="docutils literal notranslate"><span class="pre">user</span></code> option, the file is owned by that user.</p>
 </li>
 <li><p class="first"><code class="docutils literal notranslate"><span class="pre">&quot;fd:N&quot;</span></code> - listen on a socket which is already open as file descriptor
 <code class="docutils literal notranslate"><span class="pre">N</span></code> (<code class="docutils literal notranslate"><span class="pre">3</span></code> or higher), inherited from the program that started Rampart.

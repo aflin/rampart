@@ -312,18 +312,67 @@ applicable to the <a class="reference internal" href="rampart-server.html#start"
 as well as extras to simplify the process and add extra functionality.</p>
 <p>Notable extras:</p>
 <blockquote>
-<div><ul class="simple">
-<li><code class="docutils literal notranslate"><span class="pre">bindAll</span></code>      - <span class="green">Boolean</span>, if true, bind the server to <code class="docutils literal notranslate"><span class="pre">0.0.0.0</span></code> and <code class="docutils literal notranslate"><span class="pre">[::]</span></code> ip addresses</li>
-<li><code class="docutils literal notranslate"><span class="pre">port</span></code>         - <span class="green">Number</span>, use this value to set <code class="docutils literal notranslate"><span class="pre">ipPort</span></code> and
-<code class="docutils literal notranslate"><span class="pre">ipv6Port</span></code>.</li>
-<li><code class="docutils literal notranslate"><span class="pre">listen</span></code>       - <span class="green">Array</span>, serve several ports from one
+<div><ul>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">bindAll</span></code>      - <span class="green">Boolean</span>, if true, bind the server to <code class="docutils literal notranslate"><span class="pre">0.0.0.0</span></code> and <code class="docutils literal notranslate"><span class="pre">[::]</span></code> ip addresses</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">port</span></code>         - <span class="green">Number</span>, use this value to set <code class="docutils literal notranslate"><span class="pre">ipPort</span></code> and
+<code class="docutils literal notranslate"><span class="pre">ipv6Port</span></code>.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">bindUnix</span></code>     - <span class="green">String</span> (or <span class="green">Array</span> of
+<span class="green">Strings</span>), also listen on this unix socket.  The path must be
+absolute.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">bindFd</span></code>       - <span class="green">Number</span> (or <span class="green">Array</span> of
+<span class="green">Numbers</span>), also listen on this socket, inherited from the
+program that started Rampart as file descriptor <code class="docutils literal notranslate"><span class="pre">3</span></code> or higher.</p>
+<p><code class="docutils literal notranslate"><span class="pre">bindUnix</span></code> and <code class="docutils literal notranslate"><span class="pre">bindFd</span></code> are in addition to the ip addresses.  To
+listen on them alone, turn the ip listeners off by setting <code class="docutils literal notranslate"><span class="pre">port</span></code> to
+<code class="docutils literal notranslate"><span class="pre">false</span></code> (or <code class="docutils literal notranslate"><span class="pre">ipPort</span></code> and <code class="docutils literal notranslate"><span class="pre">ipv6Port</span></code>, or <code class="docutils literal notranslate"><span class="pre">ipAddr</span></code> and
+<code class="docutils literal notranslate"><span class="pre">ipv6Addr</span></code>; setting one of a pair turns off just that one):</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">serverConf</span> <span class="o">=</span> <span class="p">{</span>
+    <span class="nx">bindUnix</span><span class="o">:</span> <span class="s2">&quot;/var/run/mysite.sock&quot;</span><span class="p">,</span>
+    <span class="nx">port</span><span class="o">:</span>     <span class="kc">false</span>
+<span class="p">};</span>
+</pre></div>
+</div>
+<p>See <a class="reference internal" href="rampart-server.html#unix-sockets-and-inherited-sockets"><span class="std std-ref">Unix sockets and inherited sockets</span></a>
+for how these sockets behave.  Notes for the web server:</p>
+<ul class="simple">
+<li>With no ip listener, <code class="docutils literal notranslate"><span class="pre">irohProxy</span></code>, <code class="docutils literal notranslate"><span class="pre">redirPort</span></code> and
+<code class="docutils literal notranslate"><span class="pre">letsencrypt:</span> <span class="pre">&quot;setup&quot;</span></code> cannot be used.</li>
+<li><code class="docutils literal notranslate"><span class="pre">restart</span></code> must be run with the inherited socket too.  If it is
+missing, the running server is left as it is.</li>
+<li>On macOS, <code class="docutils literal notranslate"><span class="pre">bindFd</span></code> cannot be used with <code class="docutils literal notranslate"><span class="pre">daemon:</span> <span class="pre">true</span></code>: the
+server is started there by launchd, which does not pass it the
+socket.</li>
+<li>With <code class="docutils literal notranslate"><span class="pre">monitor</span></code>, the check that the server answers uses an ip
+address or the unix socket.  A server with only inherited sockets
+is checked for a running process only.</li>
+</ul>
+<p>When a server started with <code class="docutils literal notranslate"><span class="pre">daemon:</span> <span class="pre">true</span></code> cannot listen where it
+was told to, <code class="docutils literal notranslate"><span class="pre">start</span></code> prints the reason (for example
+<code class="docutils literal notranslate"><span class="pre">Failed</span> <span class="pre">to</span> <span class="pre">start</span> <span class="pre">webserver:</span> <span class="pre">server.start:</span> <span class="pre">could</span> <span class="pre">not</span> <span class="pre">bind</span> <span class="pre">to</span>
+<span class="pre">127.0.0.1</span> <span class="pre">port</span> <span class="pre">8088:</span> <span class="pre">Address</span> <span class="pre">already</span> <span class="pre">in</span> <span class="pre">use</span></code>).</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">bind</span></code>         - <span class="green">String</span> or <span class="green">Array</span> of
+<span class="green">Strings</span>, the addresses to listen on, exactly as
+<a class="reference internal" href="rampart-server.html#start"><span class="std std-ref">server.start()</span></a> takes them
+(<code class="docutils literal notranslate"><span class="pre">&quot;ip:port&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;unix:/path&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;fd:N&quot;</span></code>).  When it is set,
+<code class="docutils literal notranslate"><span class="pre">ipAddr</span></code>, <code class="docutils literal notranslate"><span class="pre">ipv6Addr</span></code>, <code class="docutils literal notranslate"><span class="pre">ipPort</span></code>, <code class="docutils literal notranslate"><span class="pre">ipv6Port</span></code>, <code class="docutils literal notranslate"><span class="pre">port</span></code> and
+<code class="docutils literal notranslate"><span class="pre">bindAll</span></code> are not used, and <code class="docutils literal notranslate"><span class="pre">bindUnix</span></code>, <code class="docutils literal notranslate"><span class="pre">bindFd</span></code>,
+<code class="docutils literal notranslate"><span class="pre">irohProxy</span></code>, <code class="docutils literal notranslate"><span class="pre">redirPort</span></code> and <code class="docutils literal notranslate"><span class="pre">letsencrypt:</span> <span class="pre">&quot;setup&quot;</span></code> cannot be
+used with it.  Most configurations are simpler with the options
+above.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">listen</span></code>       - <span class="green">Array</span>, serve several ports from one
 process, each with its own routes and its own optional TLS.  This is
 the <a class="reference internal" href="rampart-server.html#multi-listener"><span class="std std-ref">multi-listener shape</span></a> of
 <a class="reference internal" href="rampart-server.html#start"><span class="std std-ref">server.start()</span></a>, passed straight
 through: when it is set, <code class="docutils literal notranslate"><span class="pre">ipAddr</span></code>, <code class="docutils literal notranslate"><span class="pre">ipv6Addr</span></code>, <code class="docutils literal notranslate"><span class="pre">ipPort</span></code>,
 <code class="docutils literal notranslate"><span class="pre">ipv6Port</span></code>, <code class="docutils literal notranslate"><span class="pre">port</span></code> and <code class="docutils literal notranslate"><span class="pre">bindAll</span></code> are not used, and each block
-says where it listens.  See <a class="reference internal" href="#serving-more-than-one-port">Serving more than one port</a> below.</li>
-<li><code class="docutils literal notranslate"><span class="pre">redirPort</span></code>    - <span class="green">Number</span>, when launching a secure <code class="docutils literal notranslate"><span class="pre">https</span></code>
+says where it listens.  See <a class="reference internal" href="#serving-more-than-one-port">Serving more than one port</a> below.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">redirPort</span></code>    - <span class="green">Number</span>, when launching a secure <code class="docutils literal notranslate"><span class="pre">https</span></code>
 server, also listen on this port for plain <code class="docutils literal notranslate"><span class="pre">http</span></code> and 301-redirect
 every request to the <code class="docutils literal notranslate"><span class="pre">https</span></code> listener.  This runs in-process via
 the underlying
@@ -334,35 +383,46 @@ configurations (e.g. https on <code class="docutils literal notranslate"><span c
 For full control (e.g. <code class="docutils literal notranslate"><span class="pre">passthrough:</span></code> paths for ACME
 <code class="docutils literal notranslate"><span class="pre">/.well-known/acme-challenge/</span></code> renewals), set <code class="docutils literal notranslate"><span class="pre">httpRedirect</span></code>
 directly in <code class="docutils literal notranslate"><span class="pre">web_server_conf.js</span></code>; rampart-webserver will respect
-it instead of building one from <code class="docutils literal notranslate"><span class="pre">redirPort</span></code>.</li>
-<li><code class="docutils literal notranslate"><span class="pre">redir</span></code>        - <span class="green">Boolean</span>, if true, set <code class="docutils literal notranslate"><span class="pre">redirPort</span></code> to
-<code class="docutils literal notranslate"><span class="pre">80</span></code>.</li>
-<li><code class="docutils literal notranslate"><span class="pre">rotateLogs</span></code>   - <span class="green">Boolean</span>, if true, launch a monitor process
+it instead of building one from <code class="docutils literal notranslate"><span class="pre">redirPort</span></code>.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">redir</span></code>        - <span class="green">Boolean</span>, if true, set <code class="docutils literal notranslate"><span class="pre">redirPort</span></code> to
+<code class="docutils literal notranslate"><span class="pre">80</span></code>.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">rotateLogs</span></code>   - <span class="green">Boolean</span>, if true, launch a monitor process
 to rotate the access and error log files at a given time. Default is
-<code class="docutils literal notranslate"><span class="pre">false</span></code>.</li>
-<li><code class="docutils literal notranslate"><span class="pre">rotateStart</span></code>  - <span class="green">String</span>, the time to start rotating the
-logs.  Default is <code class="docutils literal notranslate"><span class="pre">00:00</span></code> (for localtime, midnight).</li>
-<li><code class="docutils literal notranslate"><span class="pre">rotateInterval</span></code> - <span class="green">Number</span>, how often to rotate the logs.
+<code class="docutils literal notranslate"><span class="pre">false</span></code>.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">rotateStart</span></code>  - <span class="green">String</span>, the time to start rotating the
+logs.  Default is <code class="docutils literal notranslate"><span class="pre">00:00</span></code> (for localtime, midnight).</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">rotateInterval</span></code> - <span class="green">Number</span>, how often to rotate the logs.
 Default is <code class="docutils literal notranslate"><span class="pre">86400</span></code> (for every 24 hours).  It may also be given as
-the <span class="green">Strings</span> <code class="docutils literal notranslate"><span class="pre">&quot;hourly&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;daily&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;weekly&quot;</span></code>.</li>
-<li><code class="docutils literal notranslate"><span class="pre">letsencrypt</span></code>  - <span class="green">String</span>, for secure serving, the directory
+the <span class="green">Strings</span> <code class="docutils literal notranslate"><span class="pre">&quot;hourly&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;daily&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;weekly&quot;</span></code>.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">letsencrypt</span></code>  - <span class="green">String</span>, for secure serving, the directory
 where the letsencrypt certificates can be found.  Set to <code class="docutils literal notranslate"><span class="pre">&quot;example.com</span></code>
 would therefore look for certificates in the
 <code class="docutils literal notranslate"><span class="pre">/etc/letsencrypt/live/example.com/</span></code> directory.  See
-<a class="reference internal" href="#use-with-letsencrypt">Use with Letsencrypt</a> below.</li>
-<li><code class="docutils literal notranslate"><span class="pre">serverRoot</span></code>   - <span class="green">String</span>, the root directory (e.g.
+<a class="reference internal" href="#use-with-letsencrypt">Use with Letsencrypt</a> below.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">serverRoot</span></code>   - <span class="green">String</span>, the root directory (e.g.
 <code class="docutils literal notranslate"><span class="pre">&quot;/path/to/my/web_server&quot;</span></code>. Default is the current working
-directory.</li>
-<li><code class="docutils literal notranslate"><span class="pre">map</span></code>          - <span class="green">Object</span>, replace the map and only use this <span class="green">Object</span>
-to pass to the <a class="reference internal" href="rampart-server.html#start"><span class="std std-ref">server.start()</span></a> function.</li>
-<li><code class="docutils literal notranslate"><span class="pre">appendMap</span></code>    - <span class="green">Object</span>, append default mappings
-passed to the <a class="reference internal" href="rampart-server.html#start"><span class="std std-ref">server.start()</span></a> function.</li>
-<li><code class="docutils literal notranslate"><span class="pre">monitor</span></code>      - <span class="green">Boolean</span>, if true, launch a monitor process
+directory.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">map</span></code>          - <span class="green">Object</span>, replace the map and only use this <span class="green">Object</span>
+to pass to the <a class="reference internal" href="rampart-server.html#start"><span class="std std-ref">server.start()</span></a> function.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">appendMap</span></code>    - <span class="green">Object</span>, append default mappings
+passed to the <a class="reference internal" href="rampart-server.html#start"><span class="std std-ref">server.start()</span></a> function.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">monitor</span></code>      - <span class="green">Boolean</span>, if true, launch a monitor process
 to continuously check that the server is running (every 10 seconds)
 and that the root index.html file can be reached (every 60 seconds).
-Default is false.</li>
-<li><code class="docutils literal notranslate"><span class="pre">stop</span></code>         - <span class="green">Boolean</span>, if true, stop the server (along
-with the monitor process, if launched).</li>
+Default is false.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">stop</span></code>         - <span class="green">Boolean</span>, if true, stop the server (along
+with the monitor process, if launched).</p>
+</li>
 </ul>
 </div></blockquote>
 <div class="admonition note">
@@ -484,6 +544,8 @@ rampart@machine:~&gt;$ rampart --server --lsopts
 --ipPort             Number. Set ipv4 port
 --ipv6Port           Number. Set ipv6 port
 --port               Number. Set both ipv4 and ipv6 port
+--bindUnix           String. Also listen on this unix socket (an absolute path)
+--bindFd             Number. Also listen on this inherited socket (file descriptor 3 or higher)
 --redirPort          Number. Listen on this port and 301-redirect to the https server (in-process)
 --redir              Bool.   Equivalent to --redirPort 80
 --htmlRoot           String. Root directory from which to serve files
@@ -537,6 +599,8 @@ Defaults for --server:
    &quot;ipPort&quot;: 8088,
    &quot;ipv6Port&quot;: 8088,
    &quot;port&quot;: -1,
+   &quot;bindUnix&quot;: &quot;&quot;,
+   &quot;bindFd&quot;: -1,
    &quot;redirPort&quot;: -1,
    &quot;redir&quot;: false,
    &quot;htmlRoot&quot;: &quot;/home/rampart/web_server/html&quot;,
@@ -585,6 +649,8 @@ Defaults for --quickserver:
    &quot;ipPort&quot;: 8088,
    &quot;ipv6Port&quot;: 8088,
    &quot;port&quot;: -1,
+   &quot;bindUnix&quot;: &quot;&quot;,
+   &quot;bindFd&quot;: -1,
    &quot;redirPort&quot;: -1,
    &quot;redir&quot;: false,
    &quot;htmlRoot&quot;: &quot;/home/rampart/dir_with_files/&quot;,
