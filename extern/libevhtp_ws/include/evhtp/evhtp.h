@@ -1519,6 +1519,12 @@ EVHTP_EXPORT evhtp_connection_t * evhtp_connection_new_dns(
 EVHTP_EXPORT evhtp_connection_t *
 evhtp_connection_new(struct event_base * evbase, const char * addr, uint16_t port);
 
+/* rampart: connect to a socket address (e.g. a unix socket); ctx is an
+ * SSL_CTX for TLS, or NULL */
+EVHTP_EXPORT evhtp_connection_t *
+evhtp_connection_new_sockaddr(struct event_base * evbase, struct sockaddr * sa,
+                              int salen, void * ctx);
+
 #ifndef EVHTP_DISABLE_SSL
 EVHTP_EXPORT evhtp_connection_t * evhtp_connection_ssl_new(
     struct event_base * evbase,

@@ -8,7 +8,7 @@
   
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   
-  <title>The rampart-server HTTP module &mdash; Rampart 0.7.7 documentation</title>
+  <title>The rampart-server HTTP module &mdash; Rampart 0.7.8 documentation</title>
   
 
   
@@ -37,7 +37,7 @@
         <link rel="index" title="Index"
               href="genindex.html"/>
         <link rel="search" title="Search" href="search.html"/>
-    <link rel="top" title="Rampart 0.7.7 documentation" href="index.html"/>
+    <link rel="top" title="Rampart 0.7.8 documentation" href="index.html"/>
         <link rel="next" title="The rampart-auth module" href="rampart-auth.html"/>
         <link rel="prev" title="The rampart-sql Command Line Utilities" href="sql-utils.html"/> 
 
@@ -155,6 +155,9 @@
 <li class="toctree-l4"><a class="reference internal" href="#basic-configuration">Basic Configuration</a></li>
 <li class="toctree-l4"><a class="reference internal" href="#proxy-options">Proxy Options</a></li>
 <li class="toctree-l4"><a class="reference internal" href="#forwarded-headers">Forwarded Headers</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#proxying-to-a-unix-socket">Proxying to a Unix Socket</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#proxying-an-untrusted-server">Proxying an Untrusted Server</a></li>
+<li class="toctree-l4"><a class="reference internal" href="#authentication">Authentication</a></li>
 <li class="toctree-l4"><a class="reference internal" href="#error-handling">Error Handling</a></li>
 <li class="toctree-l4"><a class="reference internal" href="#streaming-responses">Streaming Responses</a></li>
 <li class="toctree-l4"><a class="reference internal" href="#websocket-proxying">WebSocket Proxying</a></li>
@@ -2676,11 +2679,20 @@ functions, modules and directories:</p>
 following properties:</p>
 <ul class="simple">
 <li><code class="docutils literal notranslate"><span class="pre">proxy</span></code> - A <span class="green">String</span> (required).  The upstream URL to which
-requests will be forwarded.  Must begin with <code class="docutils literal notranslate"><span class="pre">http://</span></code> or <code class="docutils literal notranslate"><span class="pre">https://</span></code>.</li>
+requests will be forwarded.  Must begin with <code class="docutils literal notranslate"><span class="pre">http://</span></code> or <code class="docutils literal notranslate"><span class="pre">https://</span></code>,
+or name a unix socket (see <a class="reference internal" href="#proxying-to-a-unix-socket">Proxying to a Unix Socket</a> below).</li>
 <li><code class="docutils literal notranslate"><span class="pre">headers</span></code> - An <span class="green">Object</span> (optional).  Additional headers to
-inject into the request sent to the upstream server.  These are added
-alongside the original client headers and will override any client header
-with the same name.</li>
+inject into the request sent to the upstream server.  A header given
+here replaces any header of the same name sent by the client.  A value
+of <code class="docutils literal notranslate"><span class="pre">null</span></code> or <code class="docutils literal notranslate"><span class="pre">false</span></code> removes the client’s header instead
+(<code class="docutils literal notranslate"><span class="pre">headers:</span> <span class="pre">{Cookie:</span> <span class="pre">null}</span></code>).</li>
+<li><code class="docutils literal notranslate"><span class="pre">dropCookies</span></code> - A <span class="green">String</span> or an <span class="green">Array</span> of
+<span class="green">Strings</span> (optional).  Names of cookies that are kept from the
+upstream server.  They are removed from the <code class="docutils literal notranslate"><span class="pre">Cookie</span></code> header of each
+request (the header is left out if no cookie remains), and a
+<code class="docutils literal notranslate"><span class="pre">Set-Cookie</span></code> for one of them in the upstream’s reply is not passed
+back to the client.  Other cookies are unaffected.  See
+<a class="reference internal" href="#proxying-an-untrusted-server">Proxying an Untrusted Server</a> below.</li>
 <li><code class="docutils literal notranslate"><span class="pre">timeout</span></code> - A <span class="green">Number</span> (optional).  Seconds to wait for the
 upstream server’s response headers, and after that the longest the
 upstream may go without sending any body data.  If the headers do not
@@ -2726,7 +2738,62 @@ the proxy server (<code class="docutils literal notranslate"><span class="pre">h
 <li><code class="docutils literal notranslate"><span class="pre">X-Forwarded-Host</span></code> - The contents of the <code class="docutils literal notranslate"><span class="pre">Host</span></code> header from the
 original client request.</li>
 </ul>
-<p>All other client headers are forwarded to the upstream unmodified.</p>
+<p>All other client headers are forwarded to the upstream unmodified, apart
+from those changed with the <code class="docutils literal notranslate"><span class="pre">headers</span></code> and <code class="docutils literal notranslate"><span class="pre">dropCookies</span></code> options.</p>
+</div>
+<div class="section" id="proxying-to-a-unix-socket">
+<h4>Proxying to a Unix Socket<a class="headerlink" href="#proxying-to-a-unix-socket" title="Permalink to this headline">¶</a></h4>
+<p>The upstream may be a unix socket instead of a host and port.  Give the
+absolute path of the socket after <code class="docutils literal notranslate"><span class="pre">unix:</span></code>.  To add a path prefix on the
+upstream, follow the socket’s path with a colon and the prefix.  With
+<code class="docutils literal notranslate"><span class="pre">https://</span></code> in front, TLS is used over the socket.</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="nx">server</span><span class="p">.</span><span class="nx">start</span><span class="p">({</span>
+    <span class="nx">bind</span><span class="o">:</span> <span class="s2">&quot;0.0.0.0:8088&quot;</span><span class="p">,</span>
+    <span class="nx">map</span><span class="o">:</span> <span class="p">{</span>
+        <span class="s2">&quot;/app/&quot;</span><span class="o">:</span>  <span class="p">{</span> <span class="nx">proxy</span><span class="o">:</span> <span class="s2">&quot;unix:/var/run/app.sock&quot;</span> <span class="p">},</span>
+        <span class="s2">&quot;/api/&quot;</span><span class="o">:</span>  <span class="p">{</span> <span class="nx">proxy</span><span class="o">:</span> <span class="s2">&quot;http://unix:/var/run/app.sock:/v1/&quot;</span> <span class="p">},</span>
+        <span class="s2">&quot;/tls/&quot;</span><span class="o">:</span>  <span class="p">{</span> <span class="nx">proxy</span><span class="o">:</span> <span class="s2">&quot;https://unix:/var/run/tls.sock&quot;</span><span class="p">,</span> <span class="nx">insecure</span><span class="o">:</span> <span class="kc">true</span> <span class="p">}</span>
+    <span class="p">}</span>
+<span class="p">});</span>
+</pre></div>
+</div>
+<p>Here <code class="docutils literal notranslate"><span class="pre">/app/users</span></code> is sent to the socket as <code class="docutils literal notranslate"><span class="pre">/users</span></code>, and
+<code class="docutils literal notranslate"><span class="pre">/api/users</span></code> as <code class="docutils literal notranslate"><span class="pre">/v1/users</span></code>.  The upstream receives <code class="docutils literal notranslate"><span class="pre">Host:</span> <span class="pre">localhost</span></code>.</p>
+<p>The socket is looked up for each request, so it does not have to exist
+when the server starts, and a symbolic link may be given.  Pointing the
+link at another socket changes where the next request goes, with no
+restart.  While there is no socket at the path, or nothing is listening on
+it, requests get <code class="docutils literal notranslate"><span class="pre">502</span> <span class="pre">Bad</span> <span class="pre">Gateway</span></code>.</p>
+<p>The path may not contain a colon, and its length is limited by the
+operating system (to about 100 bytes).  Not available on Windows.</p>
+</div>
+<div class="section" id="proxying-an-untrusted-server">
+<h4>Proxying an Untrusted Server<a class="headerlink" href="#proxying-an-untrusted-server" title="Permalink to this headline">¶</a></h4>
+<p>A browser sends a site’s cookies to every port of its host.  A server
+that is proxied from the same host as an application with a login would
+therefore be sent that application’s session cookie.  When the upstream
+is not trusted with it (a development preview, or code written by someone
+else), name the cookie in <code class="docutils literal notranslate"><span class="pre">dropCookies</span></code>:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="nx">map</span><span class="o">:</span> <span class="p">{</span>
+    <span class="s2">&quot;/&quot;</span><span class="o">:</span> <span class="p">{</span> <span class="nx">proxy</span><span class="o">:</span> <span class="s2">&quot;unix:/path/to/preview.sock&quot;</span><span class="p">,</span>
+           <span class="nx">dropCookies</span><span class="o">:</span> <span class="p">[</span><span class="s2">&quot;my_session&quot;</span><span class="p">]</span> <span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p>The upstream then never receives <code class="docutils literal notranslate"><span class="pre">my_session</span></code>, and cannot set a cookie
+of that name through its replies.  Two things remain possible and are
+outside the proxy’s control: a <code class="docutils literal notranslate"><span class="pre">Set-Cookie</span></code> sent in the reply to a
+WebSocket upgrade is relayed as it is, and JavaScript in a page served by
+the upstream can set cookies for the host in the browser.</p>
+</div>
+<div class="section" id="authentication">
+<h4>Authentication<a class="headerlink" href="#authentication" title="Permalink to this headline">¶</a></h4>
+<p>When <a class="reference internal" href="#option-reference"><span class="std std-ref">authMod</span></a> is in use, a proxy
+route under a protected path requires a valid session, as a file under it
+would: without one the reply is <code class="docutils literal notranslate"><span class="pre">403</span></code>, or the configured redirect.  This
+applies to WebSocket upgrades as well, at the time of the upgrade.  The
+upstream does not see the result of the check.  A proxy route that is not
+under a protected path is open to anyone who can reach the server.</p>
 </div>
 <div class="section" id="error-handling">
 <h4>Error Handling<a class="headerlink" href="#error-handling" title="Permalink to this headline">¶</a></h4>
@@ -3978,7 +4045,7 @@ from the filesystem which end in <code class="docutils literal notranslate"><spa
     <script type="text/javascript">
         var DOCUMENTATION_OPTIONS = {
             URL_ROOT:'./',
-            VERSION:'0.7.7',
+            VERSION:'0.7.8',
             COLLAPSE_INDEX:false,
             FILE_SUFFIX:'.html',
             HAS_SOURCE:  true,

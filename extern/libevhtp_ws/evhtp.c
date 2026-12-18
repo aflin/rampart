@@ -6361,6 +6361,54 @@ evhtp_connection_new_dns(struct event_base * evbase, struct evdns_base * dns_bas
     return conn;
 }         /* evhtp_connection_new_dns */
 
+/* rampart: a client connection to any socket address (a unix socket, for
+ * one), with TLS if ctx is given.  Returns NULL if the connect() fails at
+ * once; a refusal is reported later, through the request's error hook. */
+evhtp_connection_t *
+evhtp_connection_new_sockaddr(struct event_base * evbase, struct sockaddr * sa,
+                              int salen, void * ctx)
+{
+    evhtp_connection_t * conn;
+
+    evhtp_assert(evbase != NULL);
+
+    if (!(conn = htp__connection_new_(NULL, -1, evhtp_type_client))) {
+        return NULL;
+    }
+
+    conn->evbase = evbase;
+
+#ifndef EVHTP_DISABLE_SSL
+    if (ctx != NULL) {
+        if ((conn->ssl = SSL_new((evhtp_ssl_ctx_t *)ctx)) == NULL) {
+            evhtp_safe_free(conn, evhtp_connection_free);
+            return NULL;
+        }
+        conn->bev = bufferevent_openssl_socket_new(evbase, -1, conn->ssl,
+            BUFFEREVENT_SSL_CONNECTING, BEV_OPT_CLOSE_ON_FREE);
+    } else
+#endif
+    conn->bev = bufferevent_socket_new(evbase, -1, BEV_OPT_CLOSE_ON_FREE);
+
+    if (conn->bev == NULL) {
+        evhtp_safe_free(conn, evhtp_connection_free);
+        return NULL;
+    }
+
+    bufferevent_enable(conn->bev, EV_READ);
+    bufferevent_setcb(conn->bev, NULL, NULL,
+        htp__connection_eventcb_, conn);
+
+    if (bufferevent_socket_connect(conn->bev, sa, salen)) {
+        /* failed before anything was scheduled (no such socket file, for
+         * one): no event will come to free it */
+        evhtp_safe_free(conn, evhtp_connection_free);
+        return NULL;
+    }
+
+    return conn;
+}         /* evhtp_connection_new_sockaddr */
+
 #ifndef EVHTP_DISABLE_SSL
 
 #define ssl_sk_new_     bufferevent_openssl_socket_new

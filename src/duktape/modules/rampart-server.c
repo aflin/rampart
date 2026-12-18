@@ -701,6 +701,11 @@ PROXY_CONF {
     int          timeout_secs;      /* 0: 30s to response headers, then no limit.
                                        N: N s to headers, then N s idle between body pieces */
     int          insecure;          /* skip SSL certificate verification */
+    char        *upstream_unix;     /* upstream is this unix socket, not host:port */
+    int          ndrop;             /* request headers not to forward (headers: {Name: null}) */
+    char       **drop;
+    int          ndropcookies;      /* cookies passed in neither direction (dropCookies) */
+    char       **dropcookies;
 };
 
 #define PROXY_STATE struct proxy_state_s
@@ -3300,6 +3305,35 @@ static rp_auth_ppath *auth_find_protected_path(const char *request_path)
     return best;
 }
 
+static int safepath(char *path_in);
+
+/* The request path in the form that is protected, if any is: as written,
+   with its "." and ".." segments and doubled slashes resolved, or decoded
+   as well.  What finally serves the request may resolve the path in any of
+   these ways, so a rule must not be passed by spelling its path another
+   way.  -> a malloc'd string, or NULL if no form is protected. */
+static char *auth_protected_form(const char *raw)
+{
+    char *s;
+    int len;
+
+    if (auth_find_protected_path(raw))
+        return strdup(raw);
+    s = strdup(raw);
+    if (safepath(s) == 0 && auth_find_protected_path(s))
+        return s;
+    free(s);
+    len = (int)strlen(raw);
+    s = duk_rp_url_decode((char *)raw, &len);
+    if (s)
+    {
+        if (safepath(s) == 0 && auth_find_protected_path(s))
+            return s;
+        free(s);
+    }
+    return NULL;
+}
+
 /* check if a file extension should trigger redirect (vs 403) */
 static int auth_ext_should_redirect(const char *request_path)
 {
@@ -3417,7 +3451,7 @@ static int auth_get_func(duk_context *ctx)
  *
  * Stack: [ ... ] → [ ... mini_req ]  (+1)
  */
-static void auth_push_file_req(duk_context *ctx, evhtp_request_t *req)
+static void auth_push_file_req(duk_context *ctx, evhtp_request_t *req, const char *path)
 {
     const char *cookie_hdr = evhtp_kv_find(req->headers_in, "Cookie");
     evhtp_connection_t *conn = evhtp_request_get_connection(req);
@@ -3434,7 +3468,9 @@ static void auth_push_file_req(duk_context *ctx, evhtp_request_t *req)
 
     /* mini_req.path = {path: "/the/path"} */
     duk_push_object(ctx);                       /* stack: [ ... mini_req path_obj ] */
-    duk_push_string(ctx, req->uri->path->full); /* stack: [ ... mini_req path_obj pathstr ] */
+    /* the path the caller found to be protected (decoded, normalized), so
+       that the auth function finds the same rule */
+    duk_push_string(ctx, path ? path : req->uri->path->full); /* stack: [ ... mini_req path_obj pathstr ] */
     duk_put_prop_string(ctx, -2, "path");       /* stack: [ ... mini_req path_obj ] */
     duk_put_prop_string(ctx, -2, "path");       /* stack: [ ... mini_req ] */
 
@@ -3492,7 +3528,7 @@ static void auth_push_file_req(duk_context *ctx, evhtp_request_t *req)
  *
  * Stack is left clean (same top as entry).
  */
-static int auth_check_file(duk_context *ctx, evhtp_request_t *req)
+static int auth_check_file(duk_context *ctx, evhtp_request_t *req, const char *path)
 {
     duk_idx_t top_save = duk_get_top(ctx);
     int allowed = 0;
@@ -3503,7 +3539,7 @@ static int auth_check_file(duk_context *ctx, evhtp_request_t *req)
     }
     /* stack: [ ... auth_fn ] */
 
-    auth_push_file_req(ctx, req);               /* stack: [ ... auth_fn mini_req ] */
+    auth_push_file_req(ctx, req, path);         /* stack: [ ... auth_fn mini_req ] */
 
     if (duk_pcall(ctx, 1) != 0)
     {                                           /* stack: [ ... error ] */
@@ -3541,6 +3577,8 @@ static int auth_check_app_q(duk_context *ctx, evhtp_request_t *req,
                             int redir_buf_size, int quiet)
 {
     duk_idx_t top_save = duk_get_top(ctx);
+    char *pform;
+    int swapped = 0, failed;
 
     if (!auth_get_func(ctx))
     {
@@ -3549,9 +3587,41 @@ static int auth_check_app_q(duk_context *ctx, evhtp_request_t *req,
     }
     /* stack: [ ... auth_fn ] */
 
+    /* The auth function finds its rule from req.path.path.  When the path
+       is protected only in another form ("/apps/x/../admin/"), show it
+       that form for the call. */
+    req_idx = duk_normalize_index(ctx, req_idx);
+    pform = auth_protected_form(req->uri->path->full);
+    if (pform && strcmp(pform, req->uri->path->full) != 0)
+    {
+        if (duk_get_prop_string(ctx, req_idx, "path") && duk_is_object(ctx, -1))
+        {
+            duk_get_prop_string(ctx, -1, "path");       /* [ ... auth_fn pathobj written ] */
+            duk_push_string(ctx, pform);
+            duk_put_prop_string(ctx, -3, "path");
+            duk_put_prop_string(ctx, -2, DUK_HIDDEN_SYMBOL("pathwritten"));
+            swapped = 1;
+        }
+        duk_pop(ctx);                           /* stack: [ ... auth_fn ] */
+    }
+    free(pform);
+
     duk_dup(ctx, req_idx);                      /* stack: [ ... auth_fn req ] */
 
-    if (duk_pcall(ctx, 1) != 0)
+    failed = duk_pcall(ctx, 1);                 /* stack: [ ... retval|error ] */
+
+    if (swapped)
+    {
+        if (duk_get_prop_string(ctx, req_idx, "path") && duk_is_object(ctx, -1))
+        {
+            duk_get_prop_string(ctx, -1, DUK_HIDDEN_SYMBOL("pathwritten"));
+            duk_put_prop_string(ctx, -2, "path");
+            duk_del_prop_string(ctx, -1, DUK_HIDDEN_SYMBOL("pathwritten"));
+        }
+        duk_pop(ctx);
+    }
+
+    if (failed)
     {                                           /* stack: [ ... error ] */
         duk_set_top(ctx, top_save);
         if (!quiet) send403(req);
@@ -3644,7 +3714,7 @@ static int auth_check_request(duk_context *ctx, evhtp_request_t *req,
         if (!pp)
             return -1; /* not protected — serve */
 
-        if (auth_check_file(ctx, req))
+        if (auth_check_file(ctx, req, request_path))
             return 1; /* auth function said true — serve */
 
         /* denied: send 403 or redirect based on config */
@@ -3714,12 +3784,20 @@ static int rp_ws_auth_cb(evhtp_request_t *req)
     RPTHR *thr;
     if (!auth_mod_active)
         return 1;                       /* auth disabled: allow */
-    if (!auth_find_protected_path(req->uri->path->full))
+    char *pform = auth_protected_form(req->uri->path->full);
+    int ok;
+
+    if (!pform)
         return 1;                       /* path not protected: allow */
     thr = get_current_thread();
     if (!thr || !thr->ctx)
+    {
+        free(pform);
         return 0;                       /* cannot check: refuse */
-    return auth_check_file(thr->ctx, req) ? 1 : 0;
+    }
+    ok = auth_check_file(thr->ctx, req, pform) ? 1 : 0;
+    free(pform);
+    return ok;
 }
 
 /* ---- end authMod per-request check ---- */
@@ -3938,12 +4016,13 @@ static evthr_t *pick_js_thread(void);
 static void redispatch_to_js_thread(evthr_t *thr, void *arg, void *shared);
 static void proxy_ws_upgrade(evhtp_request_t *req, PROXY_CONF *conf,
     struct event_base *base, struct evdns_base *dnsbase);
+static void proxy_callback(evhtp_request_t *req, void *arg);
 
 struct proxy_redispatch_s {
     evhtp_request_t *req;
     void            *cbarg;     /* original DHS* or DHMAP* */
     evthr_t         *from_thr;  /* thread we're departing */
-    int              is_fileserver; /* 1 if this was a fileserver route */
+    int              is_fileserver; /* 1 if this was a fileserver route, 2 a proxy route */
 };
 
 /* Hand a completed request to another thread.  The connection's openconn
@@ -6784,10 +6863,131 @@ static char *proxy_rewrite_path(evhtp_request_t *client_req, PROXY_CONF *conf)
     return uri;
 }
 
+static int proxy_in_list(char **list, int n, const char *name, size_t len)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        if (strlen(list[i]) == len && !strncasecmp(list[i], name, len))
+            return 1;
+    return 0;
+}
+
+/* A Cookie header's value without the cookies named in dropCookies.
+   -> a malloc'd string, "" when none are left; NULL when nothing was
+   dropped (use the value as it is). */
+static char *proxy_filter_cookies(PROXY_CONF *conf, const char *val)
+{
+    const char *p = val, *start, *eq, *end;
+    char *out = NULL;
+    size_t olen = 0;
+    int dropped = 0;
+
+    REMALLOC(out, strlen(val) + 1);
+    while (*p)
+    {
+        while (*p == ' ' || *p == '\t' || *p == ';') p++;
+        if (!*p) break;
+        start = p;
+        while (*p && *p != ';') p++;
+        end = p;
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        eq = start;
+        while (eq < end && *eq != '=')
+            eq++;
+        /* cookie names are case sensitive */
+        {
+            int i, hit = 0;
+            for (i = 0; i < conf->ndropcookies && !hit; i++)
+                hit = (strlen(conf->dropcookies[i]) == (size_t)(eq - start) &&
+                       !strncmp(conf->dropcookies[i], start, eq - start));
+            if (hit) { dropped = 1; continue; }
+        }
+        if (olen) { out[olen++] = ';'; out[olen++] = ' '; }
+        memcpy(out + olen, start, end - start);
+        olen += end - start;
+    }
+    out[olen] = '\0';
+    if (!dropped) { free(out); return NULL; }
+    return out;
+}
+
+/* Is this request header sent to the upstream, apart from the hop-by-hop
+   ones?  When it is a Cookie header that loses cookies, *val is the new
+   value, to be freed by the caller. */
+static int proxy_forward_req_header(PROXY_CONF *conf, evhtp_kv_t *kv, char **val)
+{
+    *val = NULL;
+    /* dropped, or replaced by a configured header of the same name */
+    if (proxy_in_list(conf->drop, conf->ndrop, kv->key, strlen(kv->key)) ||
+        proxy_in_list(conf->hkeys, conf->nheaders, kv->key, strlen(kv->key)))
+        return 0;
+    if (conf->ndropcookies && !strcasecmp(kv->key, "Cookie"))
+    {
+        *val = proxy_filter_cookies(conf, kv->val);
+        if (*val && !**val)
+        {
+            free(*val);
+            *val = NULL;
+            return 0;               /* none left */
+        }
+    }
+    return 1;
+}
+
+/* A Set-Cookie for a cookie named in dropCookies is not passed back: the
+   upstream must not be able to replace a cookie it is not shown */
+static int proxy_forward_resp_header(PROXY_CONF *conf, evhtp_kv_t *kv)
+{
+    const char *p, *eq;
+
+    if (!conf->ndropcookies || strcasecmp(kv->key, "Set-Cookie"))
+        return 1;
+    p = kv->val;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    eq = p;
+    while (*eq && *eq != '=' && *eq != ';')
+        eq++;
+    while (eq > p && (eq[-1] == ' ' || eq[-1] == '\t')) eq--;
+    {
+        int i;
+        for (i = 0; i < conf->ndropcookies; i++)
+            if (strlen(conf->dropcookies[i]) == (size_t)(eq - p) &&
+                !strncmp(conf->dropcookies[i], p, eq - p))
+                return 0;
+    }
+    return 1;
+}
+
+/* The Host header for the upstream */
+static void proxy_host_header(PROXY_CONF *conf, char *buf, size_t bufsz)
+{
+    if (conf->upstream_unix || conf->upstream_port == 80 || conf->upstream_port == 443)
+        snprintf(buf, bufsz, "%s", conf->upstream_host);
+    else
+        snprintf(buf, bufsz, "%s:%d", conf->upstream_host, conf->upstream_port);
+}
+
+#ifndef _WIN32
+/* The address of a unix socket upstream.  A symbolic link is followed at each
+   connect, so it can be pointed at another socket while the server runs. */
+static socklen_t proxy_unix_addr(PROXY_CONF *conf, struct sockaddr_un *sun)
+{
+    memset(sun, 0, sizeof(*sun));
+    sun->sun_family = AF_UNIX;
+    strcpy(sun->sun_path, conf->upstream_unix);     /* length checked at start */
+    return (socklen_t)sizeof(*sun);
+}
+#endif
+
+/* for the header iterators below */
+struct proxy_hdr_arg { evhtp_request_t *req; PROXY_CONF *conf; };
+
 /* iterator: copy request headers, skip hop-by-hop */
 static int proxy_copy_req_header(evhtp_kv_t *kv, void *arg)
 {
-    evhtp_request_t *upstream_req = (evhtp_request_t *)arg;
+    evhtp_request_t *upstream_req = ((struct proxy_hdr_arg *)arg)->req;
+    char *newval;
 
     if (!strcasecmp(kv->key, "Host") ||
         !strcasecmp(kv->key, "Connection") ||
@@ -6803,19 +7003,24 @@ static int proxy_copy_req_header(evhtp_kv_t *kv, void *arg)
         !strcasecmp(kv->key, "X-Forwarded-Host"))
         return 0;
 
+    if (!proxy_forward_req_header(((struct proxy_hdr_arg *)arg)->conf, kv, &newval))
+        return 0;
     evhtp_headers_add_header(upstream_req->headers_out,
-        evhtp_header_new(kv->key, kv->val, 1, 1));
+        evhtp_header_new(kv->key, newval ? newval : kv->val, 1, 1));
+    free(newval);
     return 0;
 }
 
 /* iterator: copy response headers, skip hop-by-hop */
 static int proxy_copy_resp_header(evhtp_kv_t *kv, void *arg)
 {
-    evhtp_request_t *client_req = (evhtp_request_t *)arg;
+    evhtp_request_t *client_req = ((struct proxy_hdr_arg *)arg)->req;
 
     if (!strcasecmp(kv->key, "Connection") ||
         !strcasecmp(kv->key, "Transfer-Encoding") ||
         !strcasecmp(kv->key, "Keep-Alive"))
+        return 0;
+    if (!proxy_forward_resp_header(((struct proxy_hdr_arg *)arg)->conf, kv))
         return 0;
 
     evhtp_headers_add_header(client_req->headers_out,
@@ -6954,7 +7159,10 @@ static evhtp_res proxy_upstream_headers(evhtp_request_t *upstream_req,
     if (client_req->proto != EVHTP_PROTO_11 || ps->status < 200)
         return EVHTP_RES_OK;
 
-    evhtp_headers_for_each(upstream_req->headers_in, proxy_copy_resp_header, client_req);
+    {
+        struct proxy_hdr_arg ha = { client_req, ps->conf };
+        evhtp_headers_for_each(upstream_req->headers_in, proxy_copy_resp_header, &ha);
+    }
 
     /* Close keep-alive after proxy responses so idle connections don't
        linger for the full connection timeout, tying up openconn slots. */
@@ -7133,7 +7341,10 @@ static void proxy_upstream_cb(evhtp_request_t *upstream_req, void *arg)
     else
     {
         /* copy response headers */
-        evhtp_headers_for_each(upstream_req->headers_in, proxy_copy_resp_header, client_req);
+        {
+        struct proxy_hdr_arg ha = { client_req, ps->conf };
+        evhtp_headers_for_each(upstream_req->headers_in, proxy_copy_resp_header, &ha);
+    }
 
         /* copy response body */
         if (evbuffer_get_length(upstream_req->buffer_in) > 0)
@@ -7155,6 +7366,46 @@ static void proxy_upstream_cb(evhtp_request_t *upstream_req, void *arg)
     proxy_schedule_teardown(ps);
 }
 
+/* authMod for a proxy route: a protected path is checked as a file's is,
+   with the session cookie.  -> 1 to go on; 0 when the request has been
+   answered (403, redirect, bad path) or handed to a thread that can run
+   the check. */
+static int proxy_auth(evhtp_request_t *req, void *arg, evthr_t *thread, int thrno)
+{
+    int len = (int)strlen(req->uri->path->full), sp, protect, ok;
+    char *s = duk_rp_url_decode(req->uri->path->full, &len);
+
+    /* the upstream may decode and normalize the path: check that form too,
+       or another spelling of a protected path would pass unchecked */
+    sp = safepath(s);
+    if (sp != 0)
+    {
+        free(s);
+        if (sp == -2) send404(req); else send400(req);
+        return 0;
+    }
+    free(s);
+    s = auth_protected_form(req->uri->path->full);
+    protect = s != NULL;
+    if (!protect)
+        return 1;
+    /* the check runs JavaScript: not on a proxy-only thread */
+    if (server_thread[thrno]->ctx == NULL)
+    {
+        evthr_t *js_thr = pick_js_thread();
+
+        free(s);
+        if (js_thr)
+            redispatch_request(req, arg, thread, js_thr, 2);
+        else
+            proxy_send_error(req, 503, "Service Unavailable");
+        return 0;
+    }
+    ok = auth_check_request(server_thread[thrno]->ctx, req, -1, thrno, s);
+    free(s);
+    return ok != 0;     /* 0: denied, and answered */
+}
+
 /* main proxy callback: registered with evhtp for proxy routes */
 static void proxy_callback(evhtp_request_t *req, void *arg)
 {
@@ -7171,6 +7422,11 @@ static void proxy_callback(evhtp_request_t *req, void *arg)
     char xff_buf[1024];
     const char *existing_xff;
     struct timeval tv;
+
+    thread_local_server_thread_num = thrno;
+
+    if (auth_mod_active && !proxy_auth(req, arg, thread, thrno))
+        return;
 
     /* check for WebSocket upgrade - use bidirectional relay instead of HTTP proxy */
     {
@@ -7192,6 +7448,21 @@ static void proxy_callback(evhtp_request_t *req, void *arg)
     ps->base = base;
 
     /* create outbound connection */
+#ifndef _WIN32
+    if (conf->upstream_unix)
+    {
+        struct sockaddr_un sun;
+        socklen_t slen = proxy_unix_addr(conf, &sun);
+        void *sslctx = NULL;
+#ifndef EVHTP_DISABLE_SSL
+        if (conf->use_ssl)
+            sslctx = conf->ssl_ctx;
+#endif
+        upstream_conn = evhtp_connection_new_sockaddr(base,
+            (struct sockaddr *)&sun, (int)slen, sslctx);
+    }
+    else
+#endif
 #ifndef EVHTP_DISABLE_SSL
     if (conf->use_ssl)
     {
@@ -7242,14 +7513,13 @@ static void proxy_callback(evhtp_request_t *req, void *arg)
         evhtp_hook_on_request_fini, (evhtp_hook)proxy_client_fini, ps);
 
     /* copy client headers, skipping hop-by-hop */
-    evhtp_headers_for_each(req->headers_in, proxy_copy_req_header, upstream_req);
+    {
+        struct proxy_hdr_arg ha = { upstream_req, conf };
+        evhtp_headers_for_each(req->headers_in, proxy_copy_req_header, &ha);
+    }
 
     /* set Host header to upstream */
-    if (conf->upstream_port == 80 || conf->upstream_port == 443)
-        snprintf(host_buf, sizeof(host_buf), "%s", conf->upstream_host);
-    else
-        snprintf(host_buf, sizeof(host_buf), "%s:%d",
-            conf->upstream_host, conf->upstream_port);
+    proxy_host_header(conf, host_buf, sizeof(host_buf));
     evhtp_headers_add_header(upstream_req->headers_out,
         evhtp_header_new("Host", host_buf, 0, 1));
 
@@ -7637,6 +7907,22 @@ static void proxy_ws_upgrade(evhtp_request_t *req, PROXY_CONF *conf,
         evhtp_hook_on_request_fini, (evhtp_hook)ws_proxy_client_fini, ws);
 
     /* connect to upstream */
+#ifndef _WIN32
+    if (conf->upstream_unix)
+    {
+        struct sockaddr_un sun;
+        socklen_t slen = proxy_unix_addr(conf, &sun);
+
+        if (bufferevent_socket_connect(ws->upstream_bev,
+                (struct sockaddr *)&sun, (int)slen) < 0)
+        {
+            proxy_send_error(req, 502, "Bad Gateway");
+            ws_proxy_cleanup(ws);
+            return;
+        }
+    }
+    else
+#endif
     if (dnsbase)
     {
         int ret = bufferevent_socket_connect_hostname(ws->upstream_bev,
@@ -7681,11 +7967,7 @@ static void proxy_ws_upgrade(evhtp_request_t *req, PROXY_CONF *conf,
     free(upstream_uri);
 
     /* Host header */
-    if (conf->upstream_port == 80 || conf->upstream_port == 443)
-        snprintf(host_buf, sizeof(host_buf), "%s", conf->upstream_host);
-    else
-        snprintf(host_buf, sizeof(host_buf), "%s:%d",
-            conf->upstream_host, conf->upstream_port);
+    proxy_host_header(conf, host_buf, sizeof(host_buf));
     evbuffer_add_printf(req_buf, "Host: %s\r\n", host_buf);
 
     /* copy all client headers INCLUDING WebSocket ones (Upgrade, Connection,
@@ -7699,10 +7981,20 @@ static void proxy_ws_upgrade(evhtp_request_t *req, PROXY_CONF *conf,
                 !strcasecmp(kv->key, "X-Forwarded-Proto") ||
                 !strcasecmp(kv->key, "X-Forwarded-Host"))
                 continue;
-            evbuffer_add(req_buf, kv->key, kv->klen);
-            evbuffer_add(req_buf, ": ", 2);
-            evbuffer_add(req_buf, kv->val, kv->vlen);
-            evbuffer_add(req_buf, "\r\n", 2);
+            {
+                char *newval;
+
+                if (!proxy_forward_req_header(conf, kv, &newval))
+                    continue;
+                evbuffer_add(req_buf, kv->key, kv->klen);
+                evbuffer_add(req_buf, ": ", 2);
+                if (newval)
+                    evbuffer_add(req_buf, newval, strlen(newval));
+                else
+                    evbuffer_add(req_buf, kv->val, kv->vlen);
+                evbuffer_add(req_buf, "\r\n", 2);
+                free(newval);
+            }
         }
     }
 
@@ -7781,7 +8073,9 @@ static void redispatch_to_js_thread(evthr_t *thr, void *arg, void *shared)
     /* openconn was moved to this thread by the dispatcher at defer time */
 
     /* invoke the original callback on this JS-capable thread */
-    if (rd->is_fileserver)
+    if (rd->is_fileserver == 2)
+        proxy_callback(rd->req, rd->cbarg);
+    else if (rd->is_fileserver)
         fileserver(rd->req, rd->cbarg);
     else
         http_callback(rd->req, rd->cbarg);
@@ -11764,15 +12058,18 @@ duk_ret_t duk_server_start(duk_context *ctx)
                                 const char *proxy_url = REQUIRE_STRING(ctx, -1,
                                     "server.start: map '%s' - 'proxy' must be a String (URL)", path);
                                 PROXY_CONF *pconf = NULL;
-                                char *purl, *phost, *ppath;
+                                char *purl, *phost, *ppath, *punix = NULL;
                                 int pssl = 0;
                                 uint16_t pport = 80;
 
-                                /* parse the proxy URL: http(s)://host:port/path */
+                                /* parse the proxy URL: http(s)://host:port/path, or
+                                   for a unix socket [http(s)://]unix:/socket/path[:/path] */
                                 purl = strdup(proxy_url);
                                 phost = purl;
 
-                                if (!strncmp(phost, "https://", 8))
+                                if (!strncmp(phost, "unix:", 5))
+                                    ;                       /* plain http over the socket */
+                                else if (!strncmp(phost, "https://", 8))
                                 {
                                     pssl = 1;
                                     phost += 8;
@@ -11787,9 +12084,38 @@ duk_ret_t duk_server_start(duk_context *ctx)
                                 {
                                     free(purl);
                                     duk_pop(ctx);
-                                    RP_THROW(ctx, "server.start: map '%s' - proxy URL must start with http:// or https://", path);
+                                    RP_THROW(ctx, "server.start: map '%s' - proxy URL must start with http://, https:// or unix:/", path);
                                 }
 
+                                if (!strncmp(phost, "unix:", 5))
+                                {
+#ifdef _WIN32
+                                    free(purl);
+                                    RP_THROW(ctx, "server.start: map '%s' - proxy to a unix socket is not available on Windows", path);
+#else
+                                    struct sockaddr_un sun;
+
+                                    punix = phost + 5;
+                                    /* the upstream path follows the socket's, after a colon */
+                                    ppath = strchr(punix, ':');
+                                    if (ppath)
+                                    {
+                                        *ppath++ = '\0';
+                                        if (*ppath == '/')
+                                            ppath++;
+                                    }
+                                    if (*punix != '/' || strlen(punix) >= sizeof(sun.sun_path))
+                                    {
+                                        size_t max = sizeof(sun.sun_path) - 1;
+                                        free(purl);
+                                        RP_THROW(ctx, "server.start: map '%s' - proxy to a unix socket needs an absolute path of at most %d bytes, as in \"unix:/path/to/socket\"",
+                                                 path, (int)max);
+                                    }
+                                    phost = "localhost";
+#endif
+                                }
+                                else
+                                {
                                 /* find path portion */
                                 ppath = strchr(phost, '/');
                                 if (ppath)
@@ -11797,8 +12123,10 @@ duk_ret_t duk_server_start(duk_context *ctx)
                                     *ppath = '\0';
                                     ppath++; /* now points past the '/' */
                                 }
+                                }
 
                                 /* check for port in host */
+                                if (!punix)
                                 {
                                     char *colon = strchr(phost, ':');
                                     if (colon)
@@ -11811,6 +12139,8 @@ duk_ret_t duk_server_start(duk_context *ctx)
                                 REMALLOC(pconf, sizeof(PROXY_CONF));
                                 memset(pconf, 0, sizeof(PROXY_CONF));
                                 pconf->upstream_host = strdup(phost);
+                                if (punix)
+                                    pconf->upstream_unix = strdup(punix);
                                 pconf->upstream_port = pport;
                                 pconf->use_ssl = pssl;
 
@@ -11846,23 +12176,58 @@ duk_ret_t duk_server_start(duk_context *ctx)
                                         while (duk_next(ctx, -1, 1)) { nhdrs++; duk_pop_2(ctx); }
                                         duk_pop(ctx); /* pop enum */
 
-                                        pconf->nheaders = nhdrs;
-                                        REMALLOC(pconf->hkeys, sizeof(char*) * nhdrs);
-                                        REMALLOC(pconf->hvals, sizeof(char*) * nhdrs);
+                                        /* nhdrs is the most either list can need */
+                                        REMALLOC(pconf->hkeys, sizeof(char*) * (nhdrs + 1));
+                                        REMALLOC(pconf->hvals, sizeof(char*) * (nhdrs + 1));
+                                        REMALLOC(pconf->drop,  sizeof(char*) * (nhdrs + 1));
 
                                         nhdrs = 0;
                                         duk_enum(ctx, -1, DUK_ENUM_OWN_PROPERTIES_ONLY);
                                         while (duk_next(ctx, -1, 1))
                                         {
-                                            pconf->hkeys[nhdrs] = strdup(duk_get_string(ctx, -2));
-                                            pconf->hvals[nhdrs] = strdup(duk_safe_to_string(ctx, -1));
-                                            nhdrs++;
+                                            /* null or false: the client's header is not forwarded */
+                                            if (duk_is_null(ctx, -1) || (duk_is_boolean(ctx, -1) && !duk_get_boolean(ctx, -1)))
+                                                pconf->drop[pconf->ndrop++] = strdup(duk_get_string(ctx, -2));
+                                            else
+                                            {
+                                                pconf->hkeys[nhdrs] = strdup(duk_get_string(ctx, -2));
+                                                pconf->hvals[nhdrs] = strdup(duk_safe_to_string(ctx, -1));
+                                                nhdrs++;
+                                            }
                                             duk_pop_2(ctx);
                                         }
                                         duk_pop(ctx); /* pop enum */
+                                        pconf->nheaders = nhdrs;
                                     }
                                 }
                                 duk_pop(ctx); /* pop headers (or undefined) */
+
+                                /* optional dropCookies: names of cookies the upstream
+                                   is neither sent nor allowed to set */
+                                if (duk_get_prop_string(ctx, -1, "dropCookies"))
+                                {
+                                    duk_uarridx_t ci, cn;
+
+                                    if (duk_is_string(ctx, -1))
+                                    {
+                                        duk_push_array(ctx);
+                                        duk_pull(ctx, -2);
+                                        duk_put_prop_index(ctx, -2, 0);
+                                    }
+                                    if (!duk_is_array(ctx, -1))
+                                        RP_THROW(ctx, "server.start: map '%s' - 'dropCookies' must be a String or an Array of Strings (cookie names)", path);
+                                    cn = (duk_uarridx_t)duk_get_length(ctx, -1);
+                                    REMALLOC(pconf->dropcookies, sizeof(char*) * (cn + 1));
+                                    for (ci = 0; ci < cn; ci++)
+                                    {
+                                        duk_get_prop_index(ctx, -1, ci);
+                                        if (!duk_is_string(ctx, -1) || !duk_get_length(ctx, -1))
+                                            RP_THROW(ctx, "server.start: map '%s' - 'dropCookies' must be a String or an Array of Strings (cookie names)", path);
+                                        pconf->dropcookies[pconf->ndropcookies++] = strdup(duk_get_string(ctx, -1));
+                                        duk_pop(ctx);
+                                    }
+                                }
+                                duk_pop(ctx);
 
                                 /* optional timeout */
                                 if (duk_get_prop_string(ctx, -1, "timeout"))
@@ -11897,6 +12262,12 @@ duk_ret_t duk_server_start(duk_context *ctx)
                                     }
                                 }
 #endif
+                                if (pconf->upstream_unix)
+                                    fprintf(access_fh, "mapping %s path to proxy     %-20s ->    %sunix:%s:%s\n",
+                                        pathtypes[cbtype], s,
+                                        pssl ? "https://" : "http://",
+                                        pconf->upstream_unix, pconf->upstream_path);
+                                else
                                 fprintf(access_fh, "mapping %s path to proxy     %-20s ->    %s%s:%d%s\n",
                                     pathtypes[cbtype], s,
                                     pssl ? "https://" : "http://",

@@ -2563,12 +2563,22 @@ The value of a proxy mapping is an :green:`Object` that accepts the
 following properties:
 
 * ``proxy`` - A :green:`String` (required).  The upstream URL to which
-  requests will be forwarded.  Must begin with ``http://`` or ``https://``.
+  requests will be forwarded.  Must begin with ``http://`` or ``https://``,
+  or name a unix socket (see `Proxying to a Unix Socket`_ below).
 
 * ``headers`` - An :green:`Object` (optional).  Additional headers to
-  inject into the request sent to the upstream server.  These are added
-  alongside the original client headers and will override any client header
-  with the same name.
+  inject into the request sent to the upstream server.  A header given
+  here replaces any header of the same name sent by the client.  A value
+  of ``null`` or ``false`` removes the client's header instead
+  (``headers: {Cookie: null}``).
+
+* ``dropCookies`` - A :green:`String` or an :green:`Array` of
+  :green:`Strings` (optional).  Names of cookies that are kept from the
+  upstream server.  They are removed from the ``Cookie`` header of each
+  request (the header is left out if no cookie remains), and a
+  ``Set-Cookie`` for one of them in the upstream's reply is not passed
+  back to the client.  Other cookies are unaffected.  See
+  `Proxying an Untrusted Server`_ below.
 
 * ``timeout`` - A :green:`Number` (optional).  Seconds to wait for the
   upstream server's response headers, and after that the longest the
@@ -2620,7 +2630,71 @@ forwarded to the upstream server:
 * ``X-Forwarded-Host`` - The contents of the ``Host`` header from the
   original client request.
 
-All other client headers are forwarded to the upstream unmodified.
+All other client headers are forwarded to the upstream unmodified, apart
+from those changed with the ``headers`` and ``dropCookies`` options.
+
+Proxying to a Unix Socket
+"""""""""""""""""""""""""
+
+The upstream may be a unix socket instead of a host and port.  Give the
+absolute path of the socket after ``unix:``.  To add a path prefix on the
+upstream, follow the socket's path with a colon and the prefix.  With
+``https://`` in front, TLS is used over the socket.
+
+.. code-block:: javascript
+
+   server.start({
+       bind: "0.0.0.0:8088",
+       map: {
+           "/app/":  { proxy: "unix:/var/run/app.sock" },
+           "/api/":  { proxy: "http://unix:/var/run/app.sock:/v1/" },
+           "/tls/":  { proxy: "https://unix:/var/run/tls.sock", insecure: true }
+       }
+   });
+
+Here ``/app/users`` is sent to the socket as ``/users``, and
+``/api/users`` as ``/v1/users``.  The upstream receives ``Host: localhost``.
+
+The socket is looked up for each request, so it does not have to exist
+when the server starts, and a symbolic link may be given.  Pointing the
+link at another socket changes where the next request goes, with no
+restart.  While there is no socket at the path, or nothing is listening on
+it, requests get ``502 Bad Gateway``.
+
+The path may not contain a colon, and its length is limited by the
+operating system (to about 100 bytes).  Not available on Windows.
+
+Proxying an Untrusted Server
+""""""""""""""""""""""""""""
+
+A browser sends a site's cookies to every port of its host.  A server
+that is proxied from the same host as an application with a login would
+therefore be sent that application's session cookie.  When the upstream
+is not trusted with it (a development preview, or code written by someone
+else), name the cookie in ``dropCookies``:
+
+.. code-block:: javascript
+
+   map: {
+       "/": { proxy: "unix:/path/to/preview.sock",
+              dropCookies: ["my_session"] }
+   }
+
+The upstream then never receives ``my_session``, and cannot set a cookie
+of that name through its replies.  Two things remain possible and are
+outside the proxy's control: a ``Set-Cookie`` sent in the reply to a
+WebSocket upgrade is relayed as it is, and JavaScript in a page served by
+the upstream can set cookies for the host in the browser.
+
+Authentication
+""""""""""""""
+
+When :ref:`authMod <rampart-server:Option reference>` is in use, a proxy
+route under a protected path requires a valid session, as a file under it
+would: without one the reply is ``403``, or the configured redirect.  This
+applies to WebSocket upgrades as well, at the time of the upgrade.  The
+upstream does not see the result of the check.  A proxy route that is not
+under a protected path is open to anyone who can reach the server.
 
 Error Handling
 """"""""""""""

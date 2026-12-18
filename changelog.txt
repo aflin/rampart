@@ -63,7 +63,19 @@ v0.7.8
                             irm https://rampart.dev/install.ps1 | iex
                             fork() and daemon() are not available there.
                             See "Rampart on Windows" in the documentation.
-    -rampart-server         bind accepts "unix:/path" (a unix socket) and
+    -rampart-server         SECURITY: with authMod, a protected file, app
+                            or function could be reached without login
+                            by another spelling of its path ("/a/../admin/",
+                            "//admin/", or a percent-encoded letter).
+                            The reverse proxy can use a unix socket
+                            (proxy: "unix:/path"), followed through a
+                            symbolic link at each request.  New proxy
+                            option dropCookies; headers: {Name: null}
+                            removes a client header, and a configured
+                            header now replaces the client's.
+                            CHANGE: authMod applies to proxy routes under
+                            a protected path.
+                            bind accepts "unix:/path" (a unix socket) and
                             "fd:N" (a socket inherited from the program
                             that started rampart), alone or with ip
                             addresses.  Bind errors now give the reason.
