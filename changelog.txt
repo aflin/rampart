@@ -87,6 +87,10 @@ v0.7.8
                             must use the same one.  By default it is found
                             on ports 40713 down to 40700, so another
                             program on 40713 no longer stops it.
+    -rampart-almanac        almanac.weather and almanac.holidays can be
+                            used in server callbacks and threads when the
+                            module is loaded at the top of the script.
+                            Each thread loads its own copy on first use.
     -rampart-webserver      New bindUnix and bindFd: also listen on a unix
                             socket or an inherited socket.  port:false (or
                             ipPort/ipv6Port, ipAddr/ipv6Addr) turns the ip

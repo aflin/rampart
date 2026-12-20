@@ -319,6 +319,37 @@ duk_ret_t weather_err(duk_context *ctx)
     return 0;
 }
 
+/* The exports of a JavaScript module, loaded once in this thread and kept in
+   its stash (which, unlike a property, is not copied to other threads).
+   If it cannot be loaded: a function that says so when called, as before. */
+static duk_ret_t get_js_part(duk_context *ctx, const char *file, const char *key, duk_c_function errfunc)
+{
+    duk_idx_t stash;
+
+    duk_push_global_stash(ctx);
+    stash = duk_get_top_index(ctx);
+    if (duk_get_prop_string(ctx, stash, key))
+        return 1;
+    duk_pop(ctx);
+    if (duk_rp_resolve(ctx, file) == 1)
+        duk_get_prop_string(ctx, -1, "exports");
+    else
+        duk_push_c_function(ctx, errfunc, 0);
+    duk_dup(ctx, -1);
+    duk_put_prop_string(ctx, stash, key);
+    return 1;
+}
+
+static duk_ret_t get_holidays(duk_context *ctx)
+{
+    return get_js_part(ctx, "rampart-date-holidays.js", DUK_HIDDEN_SYMBOL("almanac_holidays"), holiday_err);
+}
+
+static duk_ret_t get_weather(duk_context *ctx)
+{
+    return get_js_part(ctx, "rampart-open-meteo.js", DUK_HIDDEN_SYMBOL("almanac_weather"), weather_err);
+}
+
 /* **************************************************
    Initialize module
    ************************************************** */
@@ -350,35 +381,18 @@ duk_ret_t duk_open_module(duk_context *ctx)
     duk_push_c_function(ctx, get_planets, 3);
     duk_put_prop_string(ctx, -2, "celestials");
 
-    int ret = duk_rp_resolve(ctx, "rampart-date-holidays.js");
+    /* holidays and weather are JavaScript modules.  They are read through
+       getters, which load them in the thread that asks: a copy of this
+       object in a server or rampart.thread thread could not use functions
+       loaded in another (they would arrive without their module's
+       variables). */
+    duk_push_string(ctx, "holidays");
+    duk_push_c_function(ctx, get_holidays, 0);
+    duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_GETTER | DUK_DEFPROP_SET_ENUMERABLE | DUK_DEFPROP_SET_CONFIGURABLE);
 
-    if(ret==1)
-    {
-        duk_get_prop_string(ctx, -1, "exports");
-        duk_put_prop_string(ctx, -3, "holidays");
-    }
-    else
-    {
-        duk_push_c_function(ctx, holiday_err, 0);
-        duk_put_prop_string(ctx, -3, "holidays");
-    }
-
-    duk_pop(ctx);
-
-    ret = duk_rp_resolve(ctx, "rampart-open-meteo.js");
-
-    if(ret==1)
-    {
-        duk_get_prop_string(ctx, -1, "exports");
-        duk_put_prop_string(ctx, -3, "weather");
-    }
-    else
-    {
-        duk_push_c_function(ctx, weather_err, 0);
-        duk_put_prop_string(ctx, -3, "weather");
-    }
-
-    duk_pop(ctx);
+    duk_push_string(ctx, "weather");
+    duk_push_c_function(ctx, get_weather, 0);
+    duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_GETTER | DUK_DEFPROP_SET_ENUMERABLE | DUK_DEFPROP_SET_CONFIGURABLE);
 
     return 1;
 }

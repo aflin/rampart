@@ -40,6 +40,41 @@ Loading the module is a simple matter of using the ``require()`` function:
 
     var almanac = require("rampart-almanac");
 
+Use in Threads and in the Server
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The module may be loaded once, at the top of a script, and then used in
+:ref:`rampart-server <rampart-server:The rampart-server HTTP module>`
+callbacks and in :ref:`rampart.thread <rampart-thread:Thread Functions>`
+functions through the same variable:
+
+.. code-block:: javascript
+
+    var server  = require("rampart-server");
+    var almanac = require("rampart-almanac");
+
+    server.start({
+        map: {
+            "/now": function(req) {
+                var res = almanac.weather.current(37.77, -122.42);
+                return { json: res };
+            }
+        }
+    });
+
+``almanac.holidays`` and ``almanac.weather`` are written in JavaScript.
+Each thread loads its own copy of them the first time it reads
+``almanac.holidays`` or ``almanac.weather``, so:
+
+* Read them through the ``almanac`` variable inside the function, as above.
+  A copy saved in a global variable of its own before the thread was
+  created (``var weather = almanac.weather;`` at the top of the script) is
+  not usable in the thread.
+
+* Settings made with `almanac.weather.configure()`_ apply to the thread
+  that made them.  In a server, call it in the callback, or in each thread.
+
+* ``almanac.holidays`` and ``almanac.weather`` cannot be assigned to.
 
 
 Celestial Positions

@@ -112,6 +112,7 @@
 </li>
 <li class="toctree-l2"><a class="reference internal" href="#loading-and-using-the-module">Loading and Using the Module</a><ul>
 <li class="toctree-l3"><a class="reference internal" href="#loading">Loading</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#use-in-threads-and-in-the-server">Use in Threads and in the Server</a></li>
 </ul>
 </li>
 <li class="toctree-l2"><a class="reference internal" href="#celestial-positions">Celestial Positions</a><ul>
@@ -245,6 +246,38 @@ rampart-date-holidays.js which calculates holidays for a particular locale and y
 <div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">almanac</span> <span class="o">=</span> <span class="nx">require</span><span class="p">(</span><span class="s2">&quot;rampart-almanac&quot;</span><span class="p">);</span>
 </pre></div>
 </div>
+</div>
+<div class="section" id="use-in-threads-and-in-the-server">
+<h3>Use in Threads and in the Server<a class="headerlink" href="#use-in-threads-and-in-the-server" title="Permalink to this headline">¶</a></h3>
+<p>The module may be loaded once, at the top of a script, and then used in
+<a class="reference internal" href="rampart-server.html#the-rampart-server-http-module"><span class="std std-ref">rampart-server</span></a>
+callbacks and in <a class="reference internal" href="rampart-thread.html#thread-functions"><span class="std std-ref">rampart.thread</span></a>
+functions through the same variable:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">server</span>  <span class="o">=</span> <span class="nx">require</span><span class="p">(</span><span class="s2">&quot;rampart-server&quot;</span><span class="p">);</span>
+<span class="kd">var</span> <span class="nx">almanac</span> <span class="o">=</span> <span class="nx">require</span><span class="p">(</span><span class="s2">&quot;rampart-almanac&quot;</span><span class="p">);</span>
+
+<span class="nx">server</span><span class="p">.</span><span class="nx">start</span><span class="p">({</span>
+    <span class="nx">map</span><span class="o">:</span> <span class="p">{</span>
+        <span class="s2">&quot;/now&quot;</span><span class="o">:</span> <span class="kd">function</span><span class="p">(</span><span class="nx">req</span><span class="p">)</span> <span class="p">{</span>
+            <span class="kd">var</span> <span class="nx">res</span> <span class="o">=</span> <span class="nx">almanac</span><span class="p">.</span><span class="nx">weather</span><span class="p">.</span><span class="nx">current</span><span class="p">(</span><span class="mf">37.77</span><span class="p">,</span> <span class="o">-</span><span class="mf">122.42</span><span class="p">);</span>
+            <span class="k">return</span> <span class="p">{</span> <span class="nx">json</span><span class="o">:</span> <span class="nx">res</span> <span class="p">};</span>
+        <span class="p">}</span>
+    <span class="p">}</span>
+<span class="p">});</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">almanac.holidays</span></code> and <code class="docutils literal notranslate"><span class="pre">almanac.weather</span></code> are written in JavaScript.
+Each thread loads its own copy of them the first time it reads
+<code class="docutils literal notranslate"><span class="pre">almanac.holidays</span></code> or <code class="docutils literal notranslate"><span class="pre">almanac.weather</span></code>, so:</p>
+<ul class="simple">
+<li>Read them through the <code class="docutils literal notranslate"><span class="pre">almanac</span></code> variable inside the function, as above.
+A copy saved in a global variable of its own before the thread was
+created (<code class="docutils literal notranslate"><span class="pre">var</span> <span class="pre">weather</span> <span class="pre">=</span> <span class="pre">almanac.weather;</span></code> at the top of the script) is
+not usable in the thread.</li>
+<li>Settings made with <a class="reference internal" href="#almanac-weather-configure">almanac.weather.configure()</a> apply to the thread
+that made them.  In a server, call it in the callback, or in each thread.</li>
+<li><code class="docutils literal notranslate"><span class="pre">almanac.holidays</span></code> and <code class="docutils literal notranslate"><span class="pre">almanac.weather</span></code> cannot be assigned to.</li>
+</ul>
 </div>
 </div>
 <div class="section" id="celestial-positions">

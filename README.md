@@ -60,10 +60,20 @@ Pre-built binaries are available for:
 - macOS Apple Silicon and Intel, Big Sur and up
 - FreeBSD 14 (experimental)
 
-Prefer to place the files yourself? Grab a tarball from
-[rampart.dev/downloads/](https://rampart.dev/downloads/) and either run the bundled
-`./install.sh` or run it in place — Rampart needs no installation step as long as the
-extracted directory structure is intact.
+Prefer to place the files yourself? Download the installer for your platform,
+`rampart-install-<version>-<platform>`, from
+[rampart.dev/downloads/latest/](https://rampart.dev/downloads/latest/) and run it with
+`--prefix`:
+
+```sh
+chmod +x rampart-install-<version>-<platform>
+./rampart-install-<version>-<platform> --prefix ~/rampart
+```
+
+Everything goes into that directory and nothing outside it is changed: no links in
+`/usr/local/bin` and no shell profile edits. Run `~/rampart/bin/rampart`, or add
+`~/rampart/bin` to your PATH. On Linux, pick a `linux-2_28` build for glibc 2.28 or
+newer, and `linux-2_17` otherwise.
 
 The base install carries the core modules. The rest — Python interop, langtools,
 tree-sitter, chromeview and so on — are fetched on demand:
