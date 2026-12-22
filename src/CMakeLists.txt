@@ -749,6 +749,15 @@ else()
 
 endif()
 
+# The vendored faiss is renamed to rp_sql_faiss (extern/faiss/CMakeLists.txt).
+# Any faiss:: symbol left in rampart-sql.so means a source missed the rename
+# and would bind to rampart-faiss's copy at run time: fail the build.
+if(NOT RP_NO_FAISS AND NOT APPLE AND NOT WIN32)
+    add_custom_command(TARGET rampart-sql POST_BUILD
+        COMMAND sh -c "if nm -D $<TARGET_FILE:rampart-sql> | grep -q 5faiss; then echo 'rampart-sql.so: faiss:: symbols not renamed' >&2; rm -f $<TARGET_FILE:rampart-sql>; exit 1; fi"
+        VERBATIM)
+endif()
+
 add_custom_command(
     OUTPUT ${CMAKE_BINARY_DIR}/src/texislockd
     COMMENT "Copying texislockd"

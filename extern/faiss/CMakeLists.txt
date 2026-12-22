@@ -81,14 +81,19 @@ target_compile_definitions(faiss_ivfpq PRIVATE FINTEGER=int)
 # which is itself loaded into rampart's shared modules.
 set_target_properties(faiss_ivfpq PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# Rename the faiss namespace in this copy.  rampart-langtools' rampart-faiss
+# exports its own faiss::, and modules load RTLD_GLOBAL, so with both loaded
+# the two copies shared global objects and destroyed them twice at exit
+# (crash on FreeBSD/armv7).  PUBLIC so every source that includes these
+# headers (texisapi's vecindex_ivfpq.cpp) gets the same name.
+target_compile_definitions(faiss_ivfpq PUBLIC faiss=rp_sql_faiss)
+
 # NOTE: do NOT set CXX_VISIBILITY_PRESET=hidden here.  C++ RTTI
 # (typeinfo / vtable symbols) for classes used across the lib boundary
 # would become invisible to vecindex_ivfpq.cpp in libtexisapi, leading
 # to runtime "undefined symbol: _ZTIN5faiss5IndexE" failures when
-# rampart-sql.so loads.  FAISS has many polymorphic types — the cost
-# of restricting visibility per-class is high and the namespace clash
-# with rampart-langtools' separate FAISS copy is benign in practice
-# (each .so has its own copy).
+# rampart-sql.so loads.  FAISS has many polymorphic types, so the
+# namespace rename above is what keeps this copy apart from others.
 
 # Release-style optimization.  Honour parent CMAKE_BUILD_TYPE; if not
 # set, force Release since FAISS code is heavily optimization-sensitive.
