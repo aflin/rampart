@@ -163,7 +163,11 @@ var owned = {}, ownedDirs = {};
 var packages = manifest.packages || {};
 for (var pkg in packages) {
     (packages[pkg].files || []).forEach(function (entry) {
-        entry = fwd(entry);
+        /* rampart --install before 0.8 recorded tar listings with a CR on
+           each line; one ending "/\r" was a folder entry, never meant to be
+           recorded (a trailing "/" here means "remove the whole folder") */
+        if (/\/\r$/.test(entry)) return;
+        entry = fwd(entry.replace(/\r$/, ""));
         var abs = isAbs(entry) ? entry : prefix + "/" + entry;
         if (abs.charAt(abs.length - 1) === "/") ownedDirs[stripSlash(abs)] = true;
         else if (!scaffoldSet[abs.toLowerCase()]) owned[abs] = true;

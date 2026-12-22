@@ -15,6 +15,7 @@
 #include "duktape.h"
 #include "module.h"
 #include "rampart.h"
+#include "version.h"
 #include "rp_zip.h"
 #include "rp_transpile.h"
 
@@ -849,6 +850,32 @@ static int load_so_module(duk_context *ctx, const char *file, duk_idx_t module_i
     addhandle_to_close(lib);
 
     duk_c_function init = (duk_c_function)dlsym(lib, "duk_open_module");
+
+    /* RP_MODULE_VERSION: only this module's own, not one dlsym found in a
+       library it links; refuse one made for another major.minor */
+    const char *modver = (const char *)dlsym(lib, "rp_module_version");
+    if (modver && init)
+    {
+        Dl_info vi, ii;
+        if (!dladdr((void *)modver, &vi) || !dladdr((void *)init, &ii) ||
+            vi.dli_fbase != ii.dli_fbase)
+            modver = NULL;
+    }
+    if (modver)
+    {
+        int vmaj = -1, vmin = -1;
+        if (!strncmp(modver, RP_MODULE_VERSION_TAG, strlen(RP_MODULE_VERSION_TAG)))
+            modver += strlen(RP_MODULE_VERSION_TAG);
+        if (sscanf(modver, "%d.%d", &vmaj, &vmin) != 2 ||
+            vmaj != RAMPART_VERSION_MAJOR || vmin != RAMPART_VERSION_MINOR)
+        {
+            pthread_mutex_unlock(&modlock);
+            RP_THROW(ctx, "Error loading module '%s': it is version %s, made for rampart %d.%d;"
+                          " this is rampart %d.%d.%d.  Install a version of the module made for %d.%d.",
+                     file, modver, vmaj, vmin, RAMPART_VERSION_MAJOR, RAMPART_VERSION_MINOR,
+                     RAMPART_VERSION_PATCH, RAMPART_VERSION_MAJOR, RAMPART_VERSION_MINOR);
+        }
+    }
     pthread_mutex_unlock(&modlock);
     if (init != NULL)
     {
@@ -863,6 +890,12 @@ static int load_so_module(duk_context *ctx, const char *file, duk_idx_t module_i
         {
             RP_THROW(ctx, "Error loading module '%s' - %s", file, duk_to_string(ctx, -1));
             return 0;
+        }
+        /* exports.version, unless the module set its own */
+        if (modver && duk_is_object(ctx, -1) && !duk_has_prop_string(ctx, -1, "version"))
+        {
+            duk_push_string(ctx, modver);
+            duk_put_prop_string(ctx, -2, "version");
         }
         duk_put_prop_string(ctx, module_idx, "exports");
     }

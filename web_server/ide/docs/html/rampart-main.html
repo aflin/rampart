@@ -146,6 +146,7 @@
 <li class="toctree-l2"><a class="reference internal" href="#using-the-require-function-to-import-modules">Using the require Function to Import Modules</a><ul>
 <li class="toctree-l3"><a class="reference internal" href="#resolution-order">Resolution order</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#requiring-a-directory">Requiring a directory</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#module-versions">Module versions</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#example-creating-a-javascript-module">Example creating a JavaScript module</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#example-creating-a-c-module">Example creating a C module</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#module-search-path">Module Search Path</a></li>
@@ -1346,6 +1347,21 @@ file and a directory share a name:</p>
 </pre></div>
 </div>
 </div>
+<div class="section" id="module-versions">
+<h3>Module versions<a class="headerlink" href="#module-versions" title="Permalink to this headline">¶</a></h3>
+<p>A module can have its own version, separate from <code class="docutils literal notranslate"><span class="pre">rampart.version</span></code>.
+The modules that come with Rampart do, and a release that changes only
+some of them raises only their versions, so a module can be newer than
+Rampart itself.  A module that has a version reports it as <code class="docutils literal notranslate"><span class="pre">version</span></code>:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">Sql</span> <span class="o">=</span> <span class="nx">require</span><span class="p">(</span><span class="s2">&quot;rampart-sql&quot;</span><span class="p">);</span>
+<span class="nx">printf</span><span class="p">(</span><span class="s2">&quot;%s %s\n&quot;</span><span class="p">,</span> <span class="nx">rampart</span><span class="p">.</span><span class="nx">version</span><span class="p">,</span> <span class="nx">Sql</span><span class="p">.</span><span class="nx">version</span><span class="p">);</span>   <span class="cm">/* e.g. &quot;0.8.0 0.8.1&quot; */</span>
+</pre></div>
+</div>
+<p>Modules made for one minor version of Rampart work with every release
+of it: any 0.8.x module with any 0.8.x Rampart.  A C module made for a
+different minor version (a 0.9 module in a 0.8 Rampart, say) is not
+loaded; <code class="docutils literal notranslate"><span class="pre">require()</span></code> throws an error naming both versions.</p>
+</div>
 <div class="section" id="example-creating-a-javascript-module">
 <h3>Example creating a JavaScript module<a class="headerlink" href="#example-creating-a-javascript-module" title="Permalink to this headline">¶</a></h3>
 <p>If you have an often used function, or a function used for serving web pages
@@ -1427,6 +1443,16 @@ the stack (when <code class="docutils literal notranslate"><span class="pre">duk
 the return value of the <code class="docutils literal notranslate"><span class="pre">require()</span></code> function in JavaScript.</p>
 <p>The <code class="docutils literal notranslate"><span class="pre">duk_open_module</span></code> alternatively can push an <span class="green">Object</span> which
 contains functions and/or other JavaScript variables.</p>
+<p>A module can give its version, once, near the top of its file, after
+<code class="docutils literal notranslate"><span class="pre">#include</span> <span class="pre">&quot;rampart.h&quot;</span></code>:</p>
+<div class="highlight-C notranslate"><div class="highlight"><pre><span></span><span class="n">RP_MODULE_VERSION</span><span class="p">(</span><span class="s">&quot;0.8.0&quot;</span><span class="p">);</span>
+</pre></div>
+</div>
+<p>Rampart then sets <code class="docutils literal notranslate"><span class="pre">version</span></code> on what <code class="docutils literal notranslate"><span class="pre">require()</span></code> returns, unless it
+already has one, and refuses to load the module into a Rampart of a
+different minor version, since a module is built against that version’s
+C interface.  Raise the version when the module changes.  A module
+without one loads into any version.</p>
 <p>This could be compiled with GCC as follows:</p>
 <p><code class="docutils literal notranslate"><span class="pre">cc</span> <span class="pre">-I/usr/local/rampart/include</span> <span class="pre">-fPIC</span> <span class="pre">-shared</span> <span class="pre">-Wl,-soname,times3.so</span> <span class="pre">-o</span> <span class="pre">times3.so</span> <span class="pre">times3.c</span></code></p>
 <p>On MacOs, the following might be used:</p>

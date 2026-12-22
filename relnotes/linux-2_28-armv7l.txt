@@ -15,6 +15,18 @@ Optional packages
   rampart --install all         install everything except the opt-in
                                 langtools variant below
 
+Upgrading
+---------
+  rampart --upgrade --check     list what a newer 0.8.x release changes
+  rampart --upgrade             download and install just those parts
+
+Only the parts that changed are downloaded: rampart itself, the modules
+that came with it, and any you added with --install.  Your own files,
+the starter web site included, are left alone.  A running server keeps
+the old code until it is restarted.  A new minor version (0.9) needs a
+fresh install using curl -fsSL https://get.rampart.dev/ | sh; --upgrade
+says so when there is one.
+
 Faster langtools on a Pi 3 or newer
 -----------------------------------
 `rampart --install all` installs the ARMv6 build, which runs on any Pi.

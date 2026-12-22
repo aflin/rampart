@@ -1,4 +1,6 @@
 "noTranspile";
+/* this module's version; bump it when the module changes, to the next release */
+var RP_MODULE_VERSION = "0.8.0";
 /* Internal — does the actual scheduling work.  `actionVerb` is
  * 'optimize' or 'rebuild'; it ends up in SYSUPDATE.PARAMS as a JSON
  * field the daemon reads to decide which ALTER INDEX statement to
@@ -591,7 +593,8 @@ if(module && module.exports)
     module.exports={
         launchUpdater: launchUpdater,
         scheduleUpdate: scheduleUpdate,
-        scheduleRebuild: scheduleRebuild
+        scheduleRebuild: scheduleRebuild,
+        version: RP_MODULE_VERSION
     }
 else {
     rampart.globalize(rampart.utils);

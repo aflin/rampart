@@ -877,6 +877,23 @@ RPPATH rp_get_home_path(char *file, char *subdir);
    No-op if called outside module load. */
 void rp_module_no_unload(void);
 
+/* A module's own version, once at the top of its main file:
+       RP_MODULE_VERSION("0.8.1");
+   rampart refuses to load a module whose major.minor is not its own, and
+   sets the module's `version` export from it.  Bump it when the module
+   changes, to the next release number. */
+#define RP_MODULE_VERSION_TAG "@(#)rampart-module "
+#if defined(__GNUC__) && !defined(_WIN32)
+#define RP_MODULE_VERSION(v) \
+    extern const char rp_module_version[]; \
+    __attribute__((used, visibility("default"))) \
+    const char rp_module_version[] = RP_MODULE_VERSION_TAG v
+#else
+#define RP_MODULE_VERSION(v) \
+    extern const char rp_module_version[]; \
+    const char rp_module_version[] = RP_MODULE_VERSION_TAG v
+#endif
+
 
 /* ****************** babelize in cmdline.c **************** */
 extern char *main_babel_opt;

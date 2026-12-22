@@ -1,4 +1,6 @@
 "noTranspile";
+/* this module's version; bump it when the module changes, to the next release */
+var RP_MODULE_VERSION = "0.8.0";
 /*
     rampart-email.js - Send email via SMTP using rampart-curl
 
@@ -407,4 +409,4 @@ function send(opts) {
     };
 }
 
-module.exports = { send: send };
+module.exports = { send: send, version: RP_MODULE_VERSION };

@@ -37,7 +37,14 @@
  *                                          // until later
  *     notes     : "..."                    // optional free-text
  *     win       : { ... }                  // (3)
+ *     version   : "0.8.1"                  // (4)
  * }
+ *
+ *  (4) The component's own version, for components that are not a module
+ *      carrying RP_MODULE_VERSION in its main file (the first .so or .js
+ *      in `files`).  The binary's comes from version.h.  Bump it, to the
+ *      next release number, when the component changes: mkrp refuses to
+ *      publish a changed component whose version did not go up.
  *
  *  (1) in_bundle entries are listed for completeness so the build script
  *      and the runtime both know "this is real, already present, don't
@@ -58,6 +65,14 @@
  *
  * ARTIFACT NAMING ON THE SERVER
  * -----------------------------
+ * With a manifest (build-packages.js --manifest, the normal mkrp flow):
+ *   <plat>/manifest.json                               every component's file,
+ *                                                      version and sha256
+ *   <plat>/files/<pkg>-<ver>-<hash>[-<plat>].<ext>      never overwritten
+ * In-bundle entries with `files` are published too, as tar.gz, so that
+ * `rampart --upgrade` can replace them.
+ *
+ * Without a manifest (older installs, Windows):
  *   <plat>/packages/<pkg>-<ver>-<plat>.{so,tar.gz}    (arch: "dep")
  *   <plat>/packages/<pkg>-<ver>.js                    (arch: "indep")
  *   <plat>/packages/<pkg>-<ver>.tar.gz                (arch: "indep")
@@ -76,31 +91,69 @@ module.exports = {
      * "already installed" and silently skips them.
      * ============================================================= */
 
-    "rampart-cmark":      { in_bundle: true },
-    "rampart-crypto":     { in_bundle: true },
-    "rampart-curl":       { in_bundle: true },
-    "rampart-html":       { in_bundle: true },
-    "rampart-lmdb":       { in_bundle: true },
-    "rampart-net":        { in_bundle: true,
+    /* `files` on an in_bundle entry makes it a core component: published
+       on its own (as a tar.gz) so that `rampart --upgrade` can replace it.
+       `from` maps an installed path to a different source path. */
+    "rampart":            { in_bundle: true, files: ["bin/rampart"],
+                            win:   { files: ["bin/rampart.exe"] },
+                            notes: "the rampart executable" },
+    "texis-tools":        { in_bundle: true, version: "0.8.0",
+                            files: ["bin/addtable", "bin/backref", "bin/kdbfchk",
+                                    "bin/metamorph", "bin/rex", "bin/texislockd",
+                                    "bin/tsql"],
+                            win:   { files: ["bin/addtable.exe", "bin/backref.exe", "bin/kdbfchk.exe",
+                                             "bin/metamorph.exe", "bin/rex.exe", "bin/texislockd.exe",
+                                             "bin/tsql.exe"] },
+                            notes: "texis command-line tools" },
+    "installer-tools":    { in_bundle: true, version: "0.8.0",
+                            files: ["bin/rampart-install.js", "bin/rampart-uninstall.js"],
+                            from:  { "bin/rampart-install.js":   "install/rampart-install.js",
+                                     "bin/rampart-uninstall.js": "install/uninstall.js" },
+                            win:   { files: ["bin/rampart-install.js", "bin/rampart-uninstall.js",
+                                             "bin/rampart-path.ps1"],
+                                     from:  { "bin/rampart-install.js":   "install/rampart-install.js",
+                                              "bin/rampart-uninstall.js": "install/uninstall_win.js",
+                                              "bin/rampart-path.ps1":     "install/rampart-path.ps1" } },
+                            notes: "rampart --install / --upgrade and the uninstaller" },
+    /* what Windows cannot take from the system: the OpenMP runtime that
+       rampart-sql and tsql use, the CA bundle and the time-zone data */
+    "windows-runtime":    { in_bundle: true, version: "0.8.0", platforms: /^windows-/,
+                            files: ["bin/libomp.dll", "etc/ca-bundle.crt", "share/zoneinfo/"],
+                            notes: "Windows runtime files" },
+    "licenses":           { in_bundle: true, version: "0.8.0",
+                            files: ["licenses/", "LICENSE", "LICENSE-tsal.txt"],
+                            exclude: ["licenses/rampart-license.txt",
+                                      "licenses/rampart-sql-license.txt"] },
+    "rampart-cmark":      { in_bundle: true, files: ["modules/rampart-cmark.so"] },
+    "rampart-crypto":     { in_bundle: true, files: ["modules/rampart-crypto.so"] },
+    "rampart-curl":       { in_bundle: true, files: ["modules/rampart-curl.so"] },
+    "rampart-html":       { in_bundle: true, files: ["modules/rampart-html.so"] },
+    "rampart-lmdb":       { in_bundle: true, files: ["modules/rampart-lmdb.so"] },
+    "rampart-net":        { in_bundle: true, files: ["modules/rampart-net.so"],
                             notes: "internally loads rampart-crypto" },
-    "rampart-server":     { in_bundle: true,
+    "rampart-server":     { in_bundle: true, files: ["modules/rampart-server.so"],
                             notes: "internally loads rampart-crypto" },
-    "rampart-sql":        { in_bundle: true,
+    "rampart-sql":        { in_bundle: true, files: ["modules/rampart-sql.so"],
                             notes: "soft-requires rampart-llamacpp only" +
                                    " for vector-embedding SQL paths;" +
                                    " throws when used without it" },
-    "rampart-totext":     { in_bundle: true,
+    "rampart-totext":     { in_bundle: true, files: ["modules/rampart-totext.so"],
                             notes: "embeds require('rampart-cmark')" +
                                    " and require('rampart-html');" +
                                    " both bundled" },
-    "rampart-sqlUpdate":  { in_bundle: true },
-    "rampart-webserver":  { in_bundle: true },
-    "babel":              { in_bundle: true },
-    "babel-polyfill":     { in_bundle: true },
+    "rampart-sqlUpdate":  { in_bundle: true, files: ["modules/rampart-sqlUpdate.js"] },
+    "rampart-webserver":  { in_bundle: true, files: ["modules/rampart-webserver.js"] },
+    "babel":              { in_bundle: true, version: "0.8.0", files: ["modules/babel.js"] },
+    "babel-polyfill":     { in_bundle: true, version: "0.8.0", files: ["modules/babel-polyfill.js"] },
     /* web_server/ (starter site + Mini IDE + docs) ships in the bundle.
-       Kept listed so `rampart --install web-server` still resolves and
-       says "already installed" instead of "unknown package". */
-    "web-server":         { in_bundle: true,
+       Only the Mini IDE is a core component: upgrades never touch the
+       site scaffolding, which may by then be the user's own site. */
+    "web-server":         { in_bundle: true, version: "0.8.0",
+                            files: ["web_server/ide/", "web_server/mini-ide-conf.js",
+                                    "web_server/start-mini-ide.sh"],
+                            exclude: ["web_server/ide/html/docs", "web_server/ide/data/docs",
+                                      "web_server/ide/data/ide-settings.json",
+                                      "web_server/ide/*.pid"],
                             notes: "starter site, Mini IDE and docs" },
 
     /* =============================================================
@@ -163,6 +216,7 @@ module.exports = {
     },
 
     "rampart-llm": {
+        version: "0.8.0",
         kind:  "js",
         arch:  "indep",
         files: ["modules/rampart-llm.js"],
@@ -171,6 +225,7 @@ module.exports = {
     },
 
     "rampart-chromeview": {
+        version: "0.8.0",
         kind:  "js",
         arch:  "indep",
         files: ["modules/rampart-chromeview.js"],
@@ -211,6 +266,7 @@ module.exports = {
     },
 
     "rampart-iroh": {
+        version: "0.8.0",
         kind:  "tar.gz",
         arch:  "dep",
         files: ["modules/rampart-iroh.so",
@@ -228,6 +284,7 @@ module.exports = {
        and the oven install removes the unsuffixed .so so the picker can
        never be shadowed. */
     "rampart-webview": {
+        version: "0.8.0",
         kind:  "tar.gz",
         arch:  "dep",
         files: ["modules/rampart-webview.so",
@@ -318,6 +375,7 @@ module.exports = {
     },
 
     "rampart-langtools": {
+        version: "0.8.0",
         kind:  "tar.gz",
         arch:  "dep",
         /* CPU (universal) langtools.  Per-platform naming:
@@ -420,6 +478,7 @@ module.exports = {
        armv7 platform, so `--install` on any other platform simply finds
        no such package. */
     "rampart-langtools-arm8a": {
+        version: "0.8.0",
         kind:  "tar.gz",
         arch:  "dep",
         files: ["modules/rampart-faiss_arm8a.so",
@@ -446,6 +505,7 @@ module.exports = {
        Built only for linux-*-x86_64 tiers; the `platforms` regex on each
        keeps them out of --list and refuses them on other platforms. */
     "rampart-langtools-cu11": {
+        version: "0.8.0",
         kind:  "tar.gz",
         arch:  "dep",
         /* onnx has no cu11 GPU runtime -- cu11 carries the CPU-floor
@@ -488,6 +548,7 @@ module.exports = {
     },
 
     "rampart-langtools-cu12": {
+        version: "0.8.0",
         kind:  "tar.gz",
         arch:  "dep",
         /* GPU onnx: the sibling modules/onnx-cu12/ runtime dir ships
@@ -571,6 +632,7 @@ module.exports = {
     },
 
     "rampart-langtools-cu13": {
+        version: "0.8.0",
         kind:  "tar.gz",
         arch:  "dep",
         /* GPU onnx: sibling modules/onnx-cu13/ dir ships verbatim; no
@@ -655,6 +717,7 @@ module.exports = {
      * ============================================================= */
 
     "unsupported-extras": {
+        version: "0.8.0",
         kind:  "tar.gz",
         arch:  "indep",
         files: ["unsupported_extras/"],
@@ -663,6 +726,7 @@ module.exports = {
     },
 
     "test": {
+        version: "0.8.0",
         kind:  "tar.gz",
         arch:  "indep",
         files: ["run_tests.sh", "test/"],
@@ -685,6 +749,7 @@ module.exports = {
     },
 
     "derivations": {
+        version: "0.8.0",
         kind:  "tar.gz",
         arch:  "indep",
         files: ["derivations/"],

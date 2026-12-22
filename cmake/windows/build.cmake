@@ -45,6 +45,9 @@ message("install = ${CMAKE_INSTALL_PREFIX}")
 # the toolchain's DLLs being findable.  Modules get the pthread API from
 # rampart.exe, not from a copy of their own: see rampart-pthread.def below.
 add_link_options(-static)
+# No link time in the PE header or debug directory, so that rebuilding
+# unchanged sources gives identical files (mkrp publishes only what changed).
+add_link_options(-Wl,--no-insert-timestamp)
 
 set(RP_SRC        ${CMAKE_SOURCE_DIR}/src)
 set(RP_EXTERN     ${CMAKE_SOURCE_DIR}/extern)

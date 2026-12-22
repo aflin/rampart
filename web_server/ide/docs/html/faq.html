@@ -306,18 +306,23 @@ same installer.  To remove the install, run <code class="docutils literal notran
 from the install folder.</p>
 <p>See <a class="reference internal" href="rampart-main.html#rampart-on-windows"><span class="std std-ref">Rampart on Windows</span></a> for what
 is different there.</p>
-<p>To place the files yourself instead, download a <code class="docutils literal notranslate"><span class="pre">.tar.gz</span></code> for your
+<p>To place the files yourself instead, download the installer for your
 platform from
-<a class="reference external" href="https://rampart.dev/downloads/latest/">rampart.dev/downloads/latest/</a>
-and extract it:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>tar xzf rampart-&lt;version&gt;-&lt;platform&gt;.tar.gz
-<span class="nb">cd</span> rampart
+<a class="reference external" href="https://rampart.dev/downloads/latest/">rampart.dev/downloads/latest/</a>.
+It is a single file named <code class="docutils literal notranslate"><span class="pre">rampart-install-&lt;version&gt;-&lt;platform&gt;</span></code>, with a
+matching <code class="docutils literal notranslate"><span class="pre">.sha1</span></code> for checking the download.  On Linux, pick a
+<code class="docutils literal notranslate"><span class="pre">linux-2_28</span></code> build if your system has glibc 2.28 or newer, and a
+<code class="docutils literal notranslate"><span class="pre">linux-2_17</span></code> build otherwise.  Run it with <code class="docutils literal notranslate"><span class="pre">--prefix</span></code> and the directory
+to install into:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>chmod +x rampart-install-&lt;version&gt;-&lt;platform&gt;
+./rampart-install-&lt;version&gt;-&lt;platform&gt; --prefix ~/rampart
 </pre></div>
 </div>
-<p>From there, either run the bundled <code class="docutils literal notranslate"><span class="pre">./install.sh</span></code>, or run in place —
-Rampart needs no installation step so long as the extracted directory
-structure is kept intact.  Run <code class="docutils literal notranslate"><span class="pre">./bin/rampart</span></code> directly, or add the
-<code class="docutils literal notranslate"><span class="pre">bin/</span></code> directory to your <code class="docutils literal notranslate"><span class="pre">PATH</span></code>.</p>
+<p>Everything goes into that directory, and nothing outside it is changed:
+no links in <code class="docutils literal notranslate"><span class="pre">/usr/local/bin</span></code> and no edits to your shell startup files.
+Run <code class="docutils literal notranslate"><span class="pre">~/rampart/bin/rampart</span></code> directly, or add <code class="docutils literal notranslate"><span class="pre">~/rampart/bin</span></code> to your
+<code class="docutils literal notranslate"><span class="pre">PATH</span></code>.  Add <code class="docutils literal notranslate"><span class="pre">--auto</span></code> to skip the final confirmation; <code class="docutils literal notranslate"><span class="pre">--help</span></code> lists
+the other options.</p>
 <p><strong>Adding optional modules.</strong>  The base install carries the core
 modules.  Others — Python interop, langtools, tree-sitter, chromeview
 and so on — are downloaded on demand:</p>
@@ -341,6 +346,22 @@ return to the CPU builds, run
 install script and the download page provide.  A Rampart you compiled
 yourself will refuse, since the distribution packages are not
 necessarily ABI-compatible with it.</p>
+<p><strong>Upgrading.</strong>  <code class="docutils literal notranslate"><span class="pre">rampart</span> <span class="pre">--install</span></code> always installs the module versions
+released together with your copy of Rampart.  To move to a newer
+release, run:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>rampart --upgrade --check     <span class="c1"># list what would change</span>
+rampart --upgrade             <span class="c1"># download and install it</span>
+</pre></div>
+</div>
+<p>Only the parts that changed are downloaded: Rampart itself, the modules
+that came with it, and any modules you added with <code class="docutils literal notranslate"><span class="pre">--install</span></code>.  Your
+own files, including the starter web site, are left alone.  A running
+server keeps the old code until it is restarted.</p>
+<p>Releases that share their first two version numbers (all 0.8.x releases,
+for example) work with each other’s modules, so <code class="docutils literal notranslate"><span class="pre">--upgrade</span></code> moves within
+them.  A new minor version (0.9) needs a fresh install with the install
+script; <code class="docutils literal notranslate"><span class="pre">--upgrade</span></code> says so when one is available.  Installs made before
+0.8.0 have no <code class="docutils literal notranslate"><span class="pre">--upgrade</span></code>: reinstall with the install script.</p>
 </div>
 <div class="section" id="what-is-rampart-and-how-does-it-differ-from-node-js">
 <h3>What is Rampart and how does it differ from Node.js?<a class="headerlink" href="#what-is-rampart-and-how-does-it-differ-from-node-js" title="Permalink to this headline">¶</a></h3>

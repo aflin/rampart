@@ -53,7 +53,10 @@ add_compile_options(-Wall -g -O2)
 
 #https://stackoverflow.com/questions/24292898/compile-date-and-time-using-cmake
 make_directory(${CMAKE_BINARY_DIR}/include)
-FILE (WRITE ${CMAKE_BINARY_DIR}/include/timestamp.cmake "STRING(TIMESTAMP TIMEZ UTC)\n")
+# rampart.versionDate: when version.h last changed, not the build time, so
+# that rebuilding unchanged sources gives an identical binary (mkrp publishes
+# only components whose bytes changed).
+FILE (WRITE ${CMAKE_BINARY_DIR}/include/timestamp.cmake "FILE(TIMESTAMP \"${CMAKE_CURRENT_SOURCE_DIR}/include/version.h\" TIMEZ \"%Y-%m-%dT%H:%M:%SZ\" UTC)\n")
 # Read /usr/local/rampart-build at *build* time (not configure time) so that
 # editing the marker file and re-running `make` updates rampart.buildPlatform
 # without needing a full `cmake .` re-configure.  Bracket-arg syntax [[ ... ]]

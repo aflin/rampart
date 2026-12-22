@@ -31,6 +31,9 @@
 #include <unistd.h>
 #include <errno.h>
 #include "rampart.h"
+
+/* this module's version; bump it when the module changes (see rampart.h) */
+RP_MODULE_VERSION("0.8.0");
 #include "../core/module.h"
 
 /* per-thread LMDB instance, cached in a global hidden symbol */

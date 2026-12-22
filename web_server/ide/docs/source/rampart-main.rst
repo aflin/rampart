@@ -1167,6 +1167,24 @@ file and a directory share a name:
    var a = require("./mymod");    // mymod.js
    var b = require("./mymod/");   // mymod/index.js
 
+Module versions
+"""""""""""""""
+
+A module can have its own version, separate from ``rampart.version``.
+The modules that come with Rampart do, and a release that changes only
+some of them raises only their versions, so a module can be newer than
+Rampart itself.  A module that has a version reports it as ``version``:
+
+.. code-block:: javascript
+
+   var Sql = require("rampart-sql");
+   printf("%s %s\n", rampart.version, Sql.version);   /* e.g. "0.8.0 0.8.1" */
+
+Modules made for one minor version of Rampart work with every release
+of it: any 0.8.x module with any 0.8.x Rampart.  A C module made for a
+different minor version (a 0.9 module in a 0.8 Rampart, say) is not
+loaded; ``require()`` throws an error naming both versions.
+
 Example creating a JavaScript module
 """"""""""""""""""""""""""""""""""""
 
@@ -1263,6 +1281,19 @@ the return value of the ``require()`` function in JavaScript.
 
 The ``duk_open_module`` alternatively can push an :green:`Object` which
 contains functions and/or other JavaScript variables.
+
+A module can give its version, once, near the top of its file, after
+``#include "rampart.h"``:
+
+.. code-block:: C
+
+   RP_MODULE_VERSION("0.8.0");
+
+Rampart then sets ``version`` on what ``require()`` returns, unless it
+already has one, and refuses to load the module into a Rampart of a
+different minor version, since a module is built against that version's
+C interface.  Raise the version when the module changes.  A module
+without one loads into any version.
 
 This could be compiled with GCC as follows:
 

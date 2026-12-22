@@ -19,6 +19,9 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include "rampart.h"
+
+/* this module's version; bump it when the module changes (see rampart.h) */
+RP_MODULE_VERSION("0.8.0");
 #include "rp_zip.h"
 #include "event.h"
 #include "event2/bufferevent_ssl.h"

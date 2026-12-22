@@ -304,6 +304,18 @@ cp "$DRIVER" "$STAGE/entry_script.js"
 cp "$UNINST" "$STAGE/uninstall.js"
 cp "$INSTPK" "$STAGE/rampart-install.js"
 cp "$PKGMAN" "$STAGE/packages.js"
+# MANIFEST (set by mkrp): the published component manifest.  The install
+# keeps it as bin/manifest.json; `rampart --install` and `--upgrade` read it.
+MANIFEST_ARG=""
+if [ -n "${MANIFEST:-}" ]; then
+    if [ ! -f "$MANIFEST" ]; then
+        echo "build-installer: MANIFEST=$MANIFEST not found" >&2
+        exit 1
+    fi
+    cp "$MANIFEST" "$STAGE/manifest.json"
+    MANIFEST_ARG="manifest.json"
+    echo "build-installer: embedding manifest $MANIFEST"
+fi
 # Windows: the script that adds <prefix>\bin to PATH and takes it out again
 WIN_EXTRA=""
 if [ "$WIN" = 1 ]; then
@@ -486,10 +498,10 @@ if [ "$WIN" = 1 ]; then
     rmdir "$STAGE/lib"
     WINTAR="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe"
     [ -x "$WINTAR" ] || { echo "build-installer: $WINTAR not found" >&2; exit 1; }
-    ( cd "$STAGE" && "$WINTAR" -a -cf payload.zip entry_script.js uninstall.js rampart-install.js packages.js $WIN_EXTRA bin modules licenses LICENSE LICENSE-tsal.txt $RELEASE_NOTES_ARG web_server )
+    ( cd "$STAGE" && "$WINTAR" -a -cf payload.zip entry_script.js uninstall.js rampart-install.js packages.js $MANIFEST_ARG $WIN_EXTRA bin modules licenses LICENSE LICENSE-tsal.txt $RELEASE_NOTES_ARG web_server )
     corezip=$(filesize "$STAGE/payload.zip")
 else
-( cd "$STAGE" && zip -qr payload.zip entry_script.js uninstall.js rampart-install.js packages.js bin modules lib licenses LICENSE LICENSE-tsal.txt $RELEASE_NOTES_ARG )
+( cd "$STAGE" && zip -qr payload.zip entry_script.js uninstall.js rampart-install.js packages.js $MANIFEST_ARG bin modules lib licenses LICENSE LICENSE-tsal.txt $RELEASE_NOTES_ARG )
 corezip=$(filesize "$STAGE/payload.zip")
 
 # web_server goes in as a second pass with -y, which stores symlinks as

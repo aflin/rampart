@@ -20,6 +20,16 @@
  *   --source    where to read files from (default /usr/local/rampart)
  *   --quiet     suppress per-file chatter
  *
+ * Manifest mode (what mkrp uses):
+ *   --manifest <file>   write a manifest of every component, including the
+ *                       in-bundle ones that list `files`
+ *   --previous <file>   the currently published manifest.  A component whose
+ *                       content is unchanged keeps its entry and produces no
+ *                       file; changed ones are written to <outdir> as
+ *                       <pkg>-<ver>-<hash>[-<os>].<ext>, with no .sha1
+ *   --base <url>        recorded in the manifest: where files/ lives
+ *   --channel <name>    recorded in the manifest
+ *
  * Exit non-zero if any required file is missing from <source>.
  */
 
@@ -40,10 +50,15 @@ var OS      = argv[3];
 var OUTDIR  = argv[4];
 var SOURCE  = "/usr/local/rampart";
 var QUIET   = false;
+var MANIFEST_OUT = null, PREVIOUS = null, BASE_URL = "", CHANNEL = "";
 
 for (var ai = 5; ai < argv.length; ai++) {
     if (argv[ai] === "--source") SOURCE = argv[++ai];
     else if (argv[ai] === "--quiet") QUIET = true;
+    else if (argv[ai] === "--manifest") MANIFEST_OUT = argv[++ai];
+    else if (argv[ai] === "--previous") PREVIOUS = argv[++ai];
+    else if (argv[ai] === "--base") BASE_URL = argv[++ai];
+    else if (argv[ai] === "--channel") CHANNEL = argv[++ai];
     else { fprintf(stderr, "unknown arg: %s\n", argv[ai]); process.exit(1); }
 }
 if (VERSION === "-") VERSION = rampart.version;
@@ -96,6 +111,146 @@ function sha1OfFile(path) {
     return r.stdout.split(/\s+/)[0];
 }
 
+/* ---------- manifest mode ---------- */
+
+var MANIFEST = !!MANIFEST_OUT;
+var MINOR = VERSION.split(".").slice(0, 2).join(".");   /* the compatibility line */
+var PREV = {};          /* name -> previously published component */
+if (MANIFEST && PREVIOUS && fileExists(PREVIOUS)) {
+    var prevm;
+    try { prevm = JSON.parse(readFile(PREVIOUS, true)); }
+    catch (e) { fail("could not parse --previous " + PREVIOUS + ": " + e.message); }
+    /* a new minor rebuilds and republishes everything */
+    if (prevm.minor === MINOR) PREV = prevm.components || {};
+    else printf("previous manifest is for %s, not %s: every component is built\n", prevm.minor, MINOR);
+}
+var VERSION_ERRORS = [];
+
+function versionCmp(a, b) {
+    var x = String(a).split("."), y = String(b).split(".");
+    for (var i = 0; i < 3; i++) {
+        var d = (parseInt(x[i], 10) || 0) - (parseInt(y[i], 10) || 0);
+        if (d) return d;
+    }
+    return 0;
+}
+
+/* A component's version: `version` in its packages.js entry, the binary's
+   own for "rampart", else the RP_MODULE_VERSION in its main file (the
+   first .so or .js it lists, or `versionFrom`). */
+function componentVersion(name, entry) {
+    if (entry.version) return entry.version;
+    if (name === "rampart") {
+        var r = run(SOURCE + "/bin/rampart" + (WIN ? ".exe" : ""), ["-c", "console.log(rampart.version)"]);
+        return r.stdout.replace(/\s+$/, "");
+    }
+    var files = entry.versionFrom ? [entry.versionFrom] : (entry.files || []);
+    for (var i = 0; i < files.length; i++) {
+        var f = sourceOf(entry, files[i]), m;
+        if (!fileExists(f)) continue;
+        if (/\.so$/.test(f)) {
+            var g = exec("grep", "-a", "-o", "@(#)rampart-module [0-9][0-9.]*", f);
+            if (g && (m = /rampart-module ([0-9.]+)/.exec(g.stdout || ""))) return m[1];
+            return null;
+        }
+        if (/\.js$/.test(f)) {
+            m = /^var RP_MODULE_VERSION = "([0-9.]+)";/m.exec(readFile(f, true));
+            return m ? m[1] : null;
+        }
+    }
+    return null;
+}
+var COMPONENTS = {};    /* name -> component, written out as the manifest */
+var crypto = MANIFEST ? require("rampart-crypto") : null;
+
+function sha256File(path) {
+    var h = new crypto.HashStream("sha256");
+    var fh = fopen(path, "r"), chunk;
+    while ((chunk = fh.fread(1048576)) && chunk.byteLength) h.update(chunk);
+    fh.fclose();
+    return h.final();
+}
+
+/* The package entry as the manifest carries it: platform choice made,
+   nothing that does not survive JSON (the `platforms` regex). */
+function cleanEntry(entry) {
+    var out = {};
+    for (var k in entry) if (k !== "platforms" && k !== "win") out[k] = entry[k];
+    return out;
+}
+
+/* Identity of a component's contents: every path, its type and mode, and
+   each file's sha256 or link's target -- not timestamps, so a rebuild or
+   `make install` of unchanged files hashes the same.  The entry itself is
+   included so that a changed file list also counts as a change. */
+function treeHash(stage, entry) {
+    var lines = [];
+    function walk(rel) {
+        var p = rel ? stage + "/" + rel : stage;
+        var names = readdir(p).sort();
+        for (var i = 0; i < names.length; i++) {
+            var r = rel ? rel + "/" + names[i] : names[i];
+            var st = lstat(stage + "/" + r);
+            var perm = (st.mode & 4095).toString(8);
+            if (st.isSymbolicLink)  lines.push("l " + r + " " + readlink(stage + "/" + r));
+            else if (st.isDirectory) { lines.push("d " + r + " " + perm); walk(r); }
+            else lines.push("f " + r + " " + perm + " " + sha256File(stage + "/" + r));
+        }
+    }
+    walk("");
+    return crypto.sha256(JSON.stringify(hashEntry(entry)) + "\n" + lines.join("\n"));
+}
+
+/* the entry as hashed: its version is a label, not content */
+function hashEntry(entry) {
+    var out = cleanEntry(entry);
+    delete out.version;
+    delete out._version;
+    return out;
+}
+
+/* Named by the sha256 of the file itself, not of its contents: a rebuilt
+   tarball can differ in bytes, and a name already on the server is never
+   uploaded again, so the same name must always mean the same bytes. */
+function hashedName(name, entry, ext, fileSha) {
+    var arch = (entry.arch === "dep" || entry.in_bundle) ? "-" + OS : "";
+    return name + "-" + entry._version + "-" + fileSha.substring(0, 10) + arch + "." + ext;
+}
+
+/* Record a changed or new component under its own version. */
+function recordComponent(name, entry, hash, artifact, fileSha) {
+    var e = cleanEntry(entry);
+    delete e._version;
+    COMPONENTS[name] = {
+        core:        !!entry.in_bundle,
+        version:     entry._version,
+        file:        basename(artifact),
+        sha256:      fileSha,
+        size:        stat(artifact).size,
+        contentHash: hash,
+        entry:       e
+    };
+}
+
+/* True (and the published entry kept) if the contents are unchanged since
+   --previous.  A changed component must have a higher version. */
+function unchanged(name, entry, hash) {
+    var prev = PREV[name];
+    if (prev && prev.contentHash === hash) {
+        COMPONENTS[name] = prev;
+        if (entry._version !== prev.version)
+            printf("WARN: %s: version is %s but its contents are those of the published %s;" +
+                   " keeping %s\n", name, entry._version, prev.version, prev.version);
+        else
+            info(sprintf("  unchanged since %s (%s)", prev.version, prev.file));
+        return true;
+    }
+    if (prev && versionCmp(entry._version, prev.version) <= 0)
+        VERSION_ERRORS.push(name + " changed but its version is still " + entry._version +
+                            " (published: " + prev.version + ")");
+    return false;
+}
+
 /* ---------- per-kind producers ---------- */
 
 function suffixedName(name, kind, archDep, ext) {
@@ -108,6 +263,16 @@ function copySingle(name, entry, ext) {
     if (!fileExists(src)) {
         info("  SKIP " + name + " (source missing: " + src + ")");
         return null;
+    }
+    if (MANIFEST) {
+        var fsha = sha256File(src);
+        var hash = crypto.sha256(JSON.stringify(hashEntry(entry)) + "\n" + fsha);
+        if (unchanged(name, entry, hash)) return null;
+        var hdst = OUTDIR + "/" + hashedName(name, entry, ext, fsha);
+        run("cp", ["-p", src, hdst]);
+        recordComponent(name, entry, hash, hdst, fsha);
+        info(sprintf("  built  %-50s (%d bytes)", basename(hdst), stat(hdst).size));
+        return hdst;
     }
     var dst = OUTDIR + "/" + suffixedName(name, entry.kind, entry.arch === "dep", ext);
     run("cp", ["-p", src, dst]);
@@ -265,10 +430,19 @@ function macRewriteForBundle(filePath, bundledSonames, isOwnLib) {
     run("codesign", ["--force", "--sign", "-", filePath]);
 }
 
+function _realpath(p) {
+    return run("sh", ["-c", "cd " + q(p) + " && pwd -P"]).stdout.replace(/\s+$/, "");
+}
+
+/* where an entry's file comes from: its own path unless `from` maps it */
+function sourceOf(entry, rel) {
+    return SOURCE + "/" + ((entry.from && entry.from[rel]) || rel);
+}
+
 function buildTarball(name, entry) {
     var anyExists = false;
     for (var i = 0; i < entry.files.length; i++) {
-        if (fileExists(SOURCE + "/" + entry.files[i])) { anyExists = true; break; }
+        if (fileExists(sourceOf(entry, entry.files[i].replace(/\/+$/, "")))) { anyExists = true; break; }
     }
     if (!anyExists) {
         info("  SKIP " + name + " (no source files present)");
@@ -298,7 +472,7 @@ function buildTarball(name, entry) {
      */
     for (var fi = 0; fi < entry.files.length; fi++) {
         var rel = entry.files[fi].replace(/\/+$/, "");   /* drop trailing / */
-        var src = SOURCE + "/" + rel;
+        var src = sourceOf(entry, rel);
         if (!fileExists(src)) {
             info("    skip missing: " + rel);
             continue;
@@ -316,9 +490,25 @@ function buildTarball(name, entry) {
        test/, which would otherwise swallow the langtools tests and their
        corpora (they live in the same dir but ship with langtools). */
     if (entry.exclude) {
+        /* never delete through a symlink: a staged copy of a link points
+           back into the source tree, and rm -rf would follow it there */
+        var realStage = _realpath(stage);
+        function insideStage(p) {
+            var dir = p.replace(/\/[^\/]*$/, "");
+            while (!fileExists(dir)) dir = dir.replace(/\/[^\/]*$/, "");
+            var r = _realpath(dir);
+            return r === realStage || r.indexOf(realStage + "/") === 0;
+        }
         for (var xi = 0; xi < entry.exclude.length; xi++) {
             var xrel = entry.exclude[xi].replace(/\/+$/, "");
             var xdst = stage + "/" + xrel;
+            if (!insideStage(xdst))
+                fail(name + ": exclude " + xrel + " resolves outside the staging directory " +
+                     "(a staged path is a symlink); refusing to delete there");
+            if (/[*?]/.test(xrel)) {        /* a glob, e.g. web_server/ide/*.pid */
+                run("sh", ["-c", "rm -rf " + q(stage) + "/" + xrel]);
+                continue;
+            }
             if (!fileExists(xdst)) continue;
             run("rm", ["-rf", xdst]);
             info("    excluded: " + xrel);
@@ -672,8 +862,18 @@ function buildTarball(name, entry) {
         info("  bundled GraphicsMagick config from " + mgkSrc);
     }
 
-    var tarball = OUTDIR + "/" + suffixedName(name, "tar.gz",
-                                              entry.arch === "dep", "tar.gz");
+    var hash = null;
+    if (MANIFEST) {
+        hash = treeHash(stage, entry);
+        if (unchanged(name, entry, hash)) {
+            run("rm", ["-rf", stage]);
+            return null;
+        }
+    }
+    /* in manifest mode, named once its sha256 is known (below) */
+    var tarball = OUTDIR + "/" + (MANIFEST ? name + ".building.tar.gz"
+                                           : suffixedName(name, "tar.gz",
+                                                          entry.arch === "dep", "tar.gz"));
     /* dedupe paths so tar doesn't warn about double-archive */
     var seen = {};
     var unique = [];
@@ -683,8 +883,15 @@ function buildTarball(name, entry) {
     /* (GNU tar reads "C:/..." as a host name without --force-local) */
     run("sh", ["-c", "cd " + q(stage) + " && tar " + (WIN ? "--force-local " : "") +
                "-czf " + q(tarball) + " " + unique.join(" ")]);
-    run("sh", ["-c", "cd " + q(OUTDIR) + " && sha1sum " +
-               basename(tarball) + " > " + basename(tarball) + ".sha1"]);
+    if (MANIFEST) {
+        var tsha = sha256File(tarball);
+        var named = OUTDIR + "/" + hashedName(name, entry, "tar.gz", tsha);
+        rename(tarball, named);
+        tarball = named;
+        recordComponent(name, entry, hash, tarball, tsha);
+    } else
+        run("sh", ["-c", "cd " + q(OUTDIR) + " && sha1sum " +
+                   basename(tarball) + " > " + basename(tarball) + ".sha1"]);
 
     run("rm", ["-rf", stage]);
     info(sprintf("  built  %-50s (%d bytes, %d entries)",
@@ -706,8 +913,15 @@ for (var name in packages) {
     var entry = forPlatform(packages[name]);
 
     if (entry.in_bundle) {
-        counts.bundle++;
-        continue;
+        /* in manifest mode, an in-bundle entry with files is a core
+           component, published as a tar.gz for `rampart --upgrade` */
+        if (!MANIFEST || !entry.files) {
+            counts.bundle++;
+            continue;
+        }
+        if (entry.platforms && !entry.platforms.test(OS)) continue;   /* e.g. windows-runtime */
+        entry = cleanEntry(entry);
+        entry.kind = "tar.gz";
     }
 
     /* `platforms` names the ONLY platforms an entry is built for (the
@@ -733,6 +947,20 @@ for (var name in packages) {
     info("[" + name + "]");
     var artifact = null;
 
+    if (MANIFEST) {
+        entry._version = componentVersion(name, entry);
+        var have = (entry.files || []).some(function (f) {
+            return fileExists(sourceOf(entry, f.replace(/\/+$/, "")));
+        });
+        if (!entry._version) {
+            if (have) VERSION_ERRORS.push(name + " has no version: add RP_MODULE_VERSION to its " +
+                                          "main file, or version: to its packages.js entry");
+            entry._version = "0.0.0";
+        } else if (entry._version.split(".").slice(0, 2).join(".") !== MINOR) {
+            VERSION_ERRORS.push(name + " is version " + entry._version + ", not made for " + MINOR);
+        }
+    }
+
     if (entry.kind === "so") {
         artifact = copySingle(name, entry, "so");
         if (artifact) counts.so++;
@@ -751,6 +979,17 @@ for (var name in packages) {
     }
 
     if (artifact) produced.push(artifact);
+
+    if (MANIFEST && !artifact) {
+        if (COMPONENTS[name]) {
+            counts.unchanged = (counts.unchanged || 0) + 1;
+            counts.skip--;
+        } else if (PREV[name]) {
+            /* sources absent on this build host: keep what is published */
+            COMPONENTS[name] = PREV[name];
+            info("  keeping the published " + PREV[name].file);
+        }
+    }
 }
 
 printf("\nSummary:\n");
@@ -758,5 +997,33 @@ printf("  in_bundle (no artifact):  %d\n", counts.bundle);
 printf("  .so packages produced:     %d\n", counts.so);
 printf("  .js packages produced:     %d\n", counts.js);
 printf("  .tar.gz packages produced: %d\n", counts.tar);
+if (MANIFEST)
+    printf("  unchanged (not rebuilt):   %d\n", counts.unchanged || 0);
 printf("  skipped (sources missing): %d\n", counts.skip);
 printf("\n%d artifacts in %s\n", produced.length, OUTDIR);
+
+if (MANIFEST && VERSION_ERRORS.length) {
+    fprintf(stderr, "\nERROR: versions need fixing before this can be published:\n");
+    VERSION_ERRORS.forEach(function (e) { fprintf(stderr, "  %s\n", e); });
+    process.exit(1);
+}
+
+if (MANIFEST) {
+    /* the release is the highest version of any component */
+    var release = "0.0.0";
+    for (var cn in COMPONENTS)
+        if (versionCmp(COMPONENTS[cn].version, release) > 0) release = COMPONENTS[cn].version;
+    var manifest = {
+        schema:     1,
+        release:    release,
+        minor:      MINOR,
+        platform:   OS,
+        channel:    CHANNEL,
+        base:       BASE_URL,
+        generated:  new Date().toISOString(),
+        components: COMPONENTS
+    };
+    fwrite(MANIFEST_OUT, JSON.stringify(manifest, null, 1) + "\n");
+    printf("manifest: %s (release %s, %d components)\n", MANIFEST_OUT, release,
+           Object.keys(COMPONENTS).length);
+}

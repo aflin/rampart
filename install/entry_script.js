@@ -603,6 +603,32 @@ function makeSymlinks(prefix) {
 
 /* ============== installed.json manifest ============== */
 
+/* The component manifest this bundle was built with (bin/manifest.json
+   once installed), or null for a bundle made without one. */
+var _bundleManifest;
+function bundleManifest() {
+    if (_bundleManifest !== undefined) return _bundleManifest;
+    _bundleManifest = null;
+    var pl = payloadList();
+    if (pl && pl["manifest.json"]) {
+        try { _bundleManifest = JSON.parse(rampart.utils.bufferToString(payloadGet("manifest.json"))); }
+        catch (e) { printf("  WARN: the bundle's manifest.json is unreadable: %s\n", e.message); }
+    }
+    return _bundleManifest;
+}
+
+/* What `rampart --upgrade` compares against: the core components exactly
+   as this bundle installed them. */
+function componentBaseline() {
+    var m = bundleManifest(), out = {};
+    if (!m || !m.components) return out;
+    Object.keys(m.components).forEach(function (k) {
+        var c = m.components[k];
+        if (c.core) out[k] = { version: c.version, contentHash: c.contentHash };
+    });
+    return out;
+}
+
 function buildManifest(prefix, isSystem, rcFilesTouched, symlinksMade, haveWs) {
     /* Schema v2: every file is stored by its ABSOLUTE path -- the
        uninstaller iterates `files` and rm's each entry, with no
@@ -627,7 +653,8 @@ function buildManifest(prefix, isSystem, rcFilesTouched, symlinksMade, haveWs) {
     var pl = payloadList();
     for (var name in pl) {
         if (name.charAt(name.length-1) === "/") continue;  /* dir markers */
-        if (name === "entry_script.js" || name === "uninstall.js") continue;
+        if (name === "entry_script.js" || name === "uninstall.js" ||
+            name === "manifest.json") continue;
         /* web_server/ is handled below -- not file-by-file */
         if (name.indexOf("web_server/") === 0) continue;
         coreFiles.push(prefix + "/" + name);
@@ -649,6 +676,7 @@ function buildManifest(prefix, isSystem, rcFilesTouched, symlinksMade, haveWs) {
     coreFiles.push(prefix + "/bin/rampart-uninstall.js");
     coreFiles.push(prefix + "/bin/rampart-install.js");
     coreFiles.push(prefix + "/bin/packages.js");
+    if (bundleManifest()) coreFiles.push(prefix + "/bin/manifest.json");
 
     /* env files only for user installs */
     if (!isSystem) {
@@ -660,9 +688,13 @@ function buildManifest(prefix, isSystem, rcFilesTouched, symlinksMade, haveWs) {
     coreFiles.sort();
 
     var nowIso = new Date().toISOString();
+    var bm = bundleManifest();
     return {
         schema:          2,
         rampart_version: rampart.version,
+        release:         bm ? bm.release : rampart.version,
+        channel:         bm ? bm.channel : undefined,
+        components:      componentBaseline(),
         installed_at:    nowIso,
         prefix:          prefix,
         profile:         PREFIX ? "prefix" : isSystem ? "system" : "user",
@@ -706,6 +738,10 @@ function writeUninstallScripts(prefix) {
     chmod(prefix + "/bin/rampart-install.js",    "644");
     fwrite(prefix + "/bin/packages.js",          payloadGet("packages.js"));
     chmod(prefix + "/bin/packages.js",           "644");
+    if (bundleManifest()) {
+        fwrite(prefix + "/bin/manifest.json",    payloadGet("manifest.json"));
+        chmod(prefix + "/bin/manifest.json",     "644");
+    }
 
     /* Single-quote the prefix for embedding in /bin/sh.  Single-quoted
        strings can't contain a single quote, so split-and-rejoin any

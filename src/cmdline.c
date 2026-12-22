@@ -4414,6 +4414,7 @@ static void print_help(char *argv0)
         --install <pkg> [<pkg> ...]        - install one or more rampart modules (official builds only)\n\
         --install all                      - install all installable modules\n\
         --install --list                   - list available modules\n\
+        --upgrade [--check]                - upgrade rampart and installed modules (--check: only list)\n\
         --                                 - do not process any arguments following (but pass to script)\n\
         -h, --help, -?, --?                - this help message\n\n\
     \"file_name\" or \"script\" may be '-' for stdin\n\n\
@@ -4764,10 +4765,6 @@ int main(int argc, char *argv[])
                 printf("%s", serverscript);
                 exit(0);
             }
-/*
-            else if(!strcmp(opt,"--upgrade"))
-                upgrade_check=1;
-*/
             else if(!strcmp(opt,"--use-transpiler"))
                 duk_rp_globaltranspile=1;
             else if(!strcmp(opt,"--server"))
@@ -4800,8 +4797,10 @@ int main(int argc, char *argv[])
                 }
                 scriptarg=argi;
             }
-            else if(!strcmp(opt,"--install"))
+            else if(!strcmp(opt,"--install") || !strcmp(opt,"--upgrade"))
             {
+                /* `rampart --upgrade [...]` is `rampart --install --upgrade [...]` */
+                int is_upgrade = !strcmp(opt,"--upgrade");
                 /* `rampart --install <pkg> [...flags...]` is equivalent to
                    `rampart <prefix>/bin/rampart-install.js <pkg> [...]`.
                    We splice the script path into argv at index 1 (same
@@ -4838,11 +4837,13 @@ int main(int argc, char *argv[])
                 {
                     /* New argv: [program, rp_install_path, <args after --install>] */
                     char **new_argv = (char **)malloc(
-                        sizeof(char *) * (argc - argi + 2));
+                        sizeof(char *) * (argc - argi + 3));
                     int k, n = 0;
 
                     new_argv[n++] = rampart_argv[0];
                     new_argv[n++] = rp_install_path;
+                    if (is_upgrade)
+                        new_argv[n++] = "--upgrade";
                     for (k = argi + 1; k < argc; k++)
                         new_argv[n++] = argv[k];
 

@@ -56,20 +56,25 @@ from the install folder.
 See :ref:`Rampart on Windows <rampart-main:Rampart on Windows>` for what
 is different there.
 
-To place the files yourself instead, download a ``.tar.gz`` for your
+To place the files yourself instead, download the installer for your
 platform from
-`rampart.dev/downloads/latest/ <https://rampart.dev/downloads/latest/>`_
-and extract it:
+`rampart.dev/downloads/latest/ <https://rampart.dev/downloads/latest/>`_.
+It is a single file named ``rampart-install-<version>-<platform>``, with a
+matching ``.sha1`` for checking the download.  On Linux, pick a
+``linux-2_28`` build if your system has glibc 2.28 or newer, and a
+``linux-2_17`` build otherwise.  Run it with ``--prefix`` and the directory
+to install into:
 
 .. code-block:: bash
 
-    tar xzf rampart-<version>-<platform>.tar.gz
-    cd rampart
+    chmod +x rampart-install-<version>-<platform>
+    ./rampart-install-<version>-<platform> --prefix ~/rampart
 
-From there, either run the bundled ``./install.sh``, or run in place —
-Rampart needs no installation step so long as the extracted directory
-structure is kept intact.  Run ``./bin/rampart`` directly, or add the
-``bin/`` directory to your ``PATH``.
+Everything goes into that directory, and nothing outside it is changed:
+no links in ``/usr/local/bin`` and no edits to your shell startup files.
+Run ``~/rampart/bin/rampart`` directly, or add ``~/rampart/bin`` to your
+``PATH``.  Add ``--auto`` to skip the final confirmation; ``--help`` lists
+the other options.
 
 **Adding optional modules.**  The base install carries the core
 modules.  Others — Python interop, langtools, tree-sitter, chromeview
@@ -98,6 +103,26 @@ Note that ``--install`` works only on official builds — the ones the
 install script and the download page provide.  A Rampart you compiled
 yourself will refuse, since the distribution packages are not
 necessarily ABI-compatible with it.
+
+**Upgrading.**  ``rampart --install`` always installs the module versions
+released together with your copy of Rampart.  To move to a newer
+release, run:
+
+.. code-block:: bash
+
+    rampart --upgrade --check     # list what would change
+    rampart --upgrade             # download and install it
+
+Only the parts that changed are downloaded: Rampart itself, the modules
+that came with it, and any modules you added with ``--install``.  Your
+own files, including the starter web site, are left alone.  A running
+server keeps the old code until it is restarted.
+
+Releases that share their first two version numbers (all 0.8.x releases,
+for example) work with each other's modules, so ``--upgrade`` moves within
+them.  A new minor version (0.9) needs a fresh install with the install
+script; ``--upgrade`` says so when one is available.  Installs made before
+0.8.0 have no ``--upgrade``: reinstall with the install script.
 
 
 What is Rampart and how does it differ from Node.js?

@@ -1,4 +1,27 @@
-v0.7.8
+v0.8.0
+    -Install                New `rampart --upgrade` updates an install in
+                            place.  Each release now publishes rampart, its
+                            modules and the Mini IDE as separate parts, and
+                            only the parts that changed get a new version;
+                            an upgrade downloads just those, rather than
+                            the whole installer.  `--upgrade --check` lists
+                            them first.  On Windows it works while rampart
+                            is running: files in use are set aside and
+                            removed on a later upgrade.
+                            Releases with the same first two version numbers
+                            (0.8.x) work with each other's modules; a new
+                            minor version (0.9) needs a full install.
+                            `rampart --install` installs the package
+                            versions released with the installed rampart,
+                            and replaces a module file without disturbing a
+                            running server that has it loaded.
+                            Each module has its own version, e.g.
+                            require("rampart-sql").version, which can be
+                            newer than rampart.version.  rampart refuses to
+                            load a module made for a different minor
+                            version, with a message saying so.
+
+v0.7.8 (unpublished)
     -rampart-auth           SECURITY: an empty reset token could set an
                             account's password.  Update any copies of
                             apps/auth.js and auth-plugins.  Fixed races in
@@ -97,7 +120,7 @@ v0.7.8
                             listeners off.  A bind given in the config is
                             now used as given.  A failed start reports why.
 
-v0.7.7
+v0.7.7 (unpublished)
     -TextDecoder            utf-8 decoding is now native: a 450 KB file
                             decodes in milliseconds instead of ~30
                             seconds.  Invalid input with {fatal:true}

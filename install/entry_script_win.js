@@ -376,6 +376,32 @@ function runPathScript(prefix, scope, remove) {
 
 /* ============== installed.json manifest ============== */
 
+/* The component manifest this bundle was built with (bin\manifest.json
+   once installed), or null for a bundle made without one. */
+var _bundleManifest;
+function bundleManifest() {
+    if (_bundleManifest !== undefined) return _bundleManifest;
+    _bundleManifest = null;
+    var pl = payloadList();
+    if (pl && pl["manifest.json"]) {
+        try { _bundleManifest = JSON.parse(bufferToString(payloadGet("manifest.json"))); }
+        catch (e) { printf("  WARN: the bundle's manifest.json is unreadable: %s\n", e.message); }
+    }
+    return _bundleManifest;
+}
+
+/* What `rampart --upgrade` compares against: the core components exactly
+   as this bundle installed them. */
+function componentBaseline() {
+    var m = bundleManifest(), out = {};
+    if (!m || !m.components) return out;
+    Object.keys(m.components).forEach(function (k) {
+        var c = m.components[k];
+        if (c.core) out[k] = { version: c.version, contentHash: c.contentHash };
+    });
+    return out;
+}
+
 function buildManifest(prefix, pathScope, haveWs) {
     /* Schema v2, as entry_script.js writes it: every file by its full path;
        a trailing slash means "a folder, removed as a whole".
@@ -389,7 +415,8 @@ function buildManifest(prefix, pathScope, haveWs) {
         if (name.charAt(name.length - 1) === "/") continue;    /* folders */
         if (name === "entry_script.js" || name === "uninstall.js" ||
             name === "rampart-path.ps1" || name === "release-notes.txt") continue;
-        if (name === "rampart-install.js" || name === "packages.js") continue;   /* land in bin\, below */
+        if (name === "rampart-install.js" || name === "packages.js" ||
+            name === "manifest.json") continue;                                 /* land in bin\, below */
         if (name.indexOf("web_server/") === 0) continue;
         coreFiles.push(prefix + "/" + name);
     }
@@ -408,12 +435,17 @@ function buildManifest(prefix, pathScope, haveWs) {
     coreFiles.push(prefix + "/bin/rampart-path.ps1");
     coreFiles.push(prefix + "/bin/rampart-install.js");
     coreFiles.push(prefix + "/bin/packages.js");
+    if (bundleManifest()) coreFiles.push(prefix + "/bin/manifest.json");
     coreFiles.sort();
 
     var nowIso = new Date().toISOString();
+    var bm = bundleManifest();
     return {
         schema:          2,
         rampart_version: rampart.version,
+        release:         bm ? bm.release : rampart.version,
+        channel:         bm ? bm.channel : undefined,
+        components:      componentBaseline(),
         installed_at:    nowIso,
         prefix:          prefix,
         profile:         PREFIX ? "prefix" : pathScope === "machine" ? "system" : "user",
@@ -438,6 +470,8 @@ function writeUninstallScripts(prefix) {
     fwrite(prefix + "/bin/rampart-path.ps1",     payloadGet("rampart-path.ps1"));
     fwrite(prefix + "/bin/rampart-install.js",   payloadGet("rampart-install.js"));
     fwrite(prefix + "/bin/packages.js",          payloadGet("packages.js"));
+    if (bundleManifest())
+        fwrite(prefix + "/bin/manifest.json",    payloadGet("manifest.json"));
 
     /* A program cannot delete itself while it runs, and cmd reads a batch
        file as it goes.  So the shim copies rampart.exe and the uninstall

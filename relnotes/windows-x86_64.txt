@@ -21,6 +21,20 @@ Optional packages
   rampart --install all         install everything except the opt-in
                                 langtools variants below
 
+Upgrading
+---------
+  rampart --upgrade --check     list what a newer 0.8.x release changes
+  rampart --upgrade             download and install just those parts
+
+Only the parts that changed are downloaded: rampart itself, the modules
+that came with it, and any you added with --install.  Your own files,
+the starter web site included, are left alone.  Upgrading works while
+rampart is running: files in use are set aside and removed on a later
+upgrade.  A running server keeps the old code until it is restarted.
+A new minor version (0.9) needs a fresh install using
+irm https://rampart.dev/install.ps1 | iex; --upgrade says so when there
+is one.
+
 Local LLM / vector search / embeddings (rampart-langtools)
 ----------------------------------------------------------
 `rampart --install all` installs the CPU build.  It works everywhere and
@@ -35,8 +49,8 @@ machine:
 
 Installing one replaces rampart-llamacpp.so, rampart-faiss.so and
 rampart-clip.so with copies of its own builds (Windows has no symbolic
-links for this).  Close any running rampart first: a module in use
-cannot be replaced.  To go back to the CPU build:
+links for this).  When switching variants, close any running rampart
+first: a module in use cannot be replaced.  To go back to the CPU build:
 
   rampart --install rampart-langtools --force
 

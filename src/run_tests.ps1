@@ -41,6 +41,45 @@ if (-not ((Test-Path "bin\cygwin1.dll") -or (Test-Path "bin\msys-2.0.dll"))) {
         Write-Host "Git for Windows was not found: the tests that need its bash, cat and sleep are skipped."
     }
 
+    # Run one test, showing its output as it is written -- a partial line too,
+    # as when a test prints its name and then the result -- and collecting its
+    # lines.  Piping the program into PowerShell would hold back each line
+    # until its newline.  cmd joins stderr to stdout, in the order written.
+    function Invoke-Test([string]$exe, [string]$file, $lines) {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $env:ComSpec
+        $psi.Arguments = '/d /s /c ""' + $exe + '" "' + $file + '" 2>&1"'
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.WorkingDirectory = (Get-Location).Path
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $in = $p.StandardOutput.BaseStream
+        $dec = [System.Text.Encoding]::UTF8.GetDecoder()
+        $buf = New-Object byte[] 8192
+        $chars = New-Object char[] 8200
+        $pending = New-Object System.Text.StringBuilder
+        while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+            $s = [string]::new($chars, 0, $dec.GetChars($buf, 0, $n, $chars, 0))
+            [Console]::Out.Write($s)
+            [Console]::Out.Flush()
+            [void]$pending.Append($s)
+            $t = $pending.ToString()
+            $i = $t.LastIndexOf("`n")
+            if ($i -ge 0) {
+                foreach ($l in $t.Substring(0, $i).Split("`n")) { $lines.Add($l.TrimEnd("`r")) }
+                [void]$pending.Clear()
+                [void]$pending.Append($t.Substring($i + 1))
+            }
+        }
+        if ($pending.Length -gt 0) { $lines.Add($pending.ToString().TrimEnd("`r")) }
+        $p.WaitForExit()
+        return $p.ExitCode
+    }
+
+    # rampart writes UTF-8 (and switches the console to it while it runs)
+    $prevEncoding = [Console]::OutputEncoding
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+
     $failed = 0
     $passed = 0
     $failLines = 0
@@ -54,8 +93,7 @@ if (-not ((Test-Path "bin\cygwin1.dll") -or (Test-Path "bin\msys-2.0.dll"))) {
         Write-Host ""
         Write-Host $test.Name
         $out = New-Object System.Collections.Generic.List[string]
-        & $rampart $test.FullName 2>&1 | ForEach-Object { $l = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }; $out.Add($l); Write-Host $l }
-        $code = $LASTEXITCODE
+        $code = Invoke-Test $rampart $test.FullName $out
         # a test can report failures and still exit 0
         $bad = @($out | Where-Object { $_ -match '>>>>> FAILED <<<<<' })
         if ($code -ne 0 -or $bad.Count -gt 0) {
@@ -72,6 +110,7 @@ if (-not ((Test-Path "bin\cygwin1.dll") -or (Test-Path "bin\msys-2.0.dll"))) {
         }
     }
     Remove-Item -Recurse -Force (Join-Path $testDir "tmp-test") -ErrorAction SilentlyContinue
+    [Console]::OutputEncoding = $prevEncoding
 
     Write-Host ""
     if ($failed -gt 0) {

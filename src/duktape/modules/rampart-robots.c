@@ -6,6 +6,9 @@
 
 #include "rampart.h"
 
+/* this module's version; bump it when the module changes (see rampart.h) */
+RP_MODULE_VERSION("0.8.0");
+
 int rp_rbt_allowed(char *robots_txt, char *uagent, char *iurl );
 
 static duk_ret_t allowed(duk_context *ctx)

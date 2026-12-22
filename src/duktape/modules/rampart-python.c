@@ -28,6 +28,9 @@
 #include "event.h"
 #include "rampart.h"
 
+/* this module's version; bump it when the module changes (see rampart.h) */
+RP_MODULE_VERSION("0.8.0");
+
 #ifdef __CYGWIN__
 /* Cygwin pipes have text/binary mode issues with pickled binary data.
    Use socketpair() for the Python helper IPC - sockets are always binary. */

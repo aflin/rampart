@@ -1,4 +1,6 @@
 "noTranspile";
+/* this module's version; bump it when the module changes, to the next release */
+var RP_MODULE_VERSION = "0.8.0";
 /* When running from a single-file bundle (process.scriptPath === ':zip:'),
    writable defaults (logs, dataRoot, runtime pid files) cannot live inside
    the zip.  Substitute the directory next to the bundle binary so the user's
@@ -2146,7 +2148,8 @@ if(module && module.exports){
         status:status,
         dumpConfig: dumpConfig,
         cmdLine: cmdLine,
-        web_server_conf: web_server_conf
+        web_server_conf: web_server_conf,
+        version: RP_MODULE_VERSION
     }
 
 } else {

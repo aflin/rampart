@@ -104,6 +104,8 @@ var PREFIX  = null;
 var FROM    = null;
 var FORCE   = false;
 var LIST    = false;
+var UPGRADE = false;
+var CHECK   = false;
 
 for (var i = 2; i < argv.length; i++) {
     var a = argv[i];
@@ -111,15 +113,18 @@ for (var i = 2; i < argv.length; i++) {
     else if (a === "--from") FROM   = argv[++i];
     else if (a === "--force") FORCE = true;
     else if (a === "--list" || a === "-l") LIST = true;
+    else if (a === "--upgrade") UPGRADE = true;
+    else if (a === "--check") CHECK = true;
     else if (a.charAt(0) === "-")
         fail("unknown flag: " + a);
     else TARGETS.push(a);
 }
 
-if (!LIST && !TARGETS.length)
+if (!LIST && !UPGRADE && !TARGETS.length)
     fail("Usage: rampart --install <pkg> [<pkg> ...] [--prefix PATH] [--from DIR|URL] [--force]\n" +
          "       rampart --install all\n" +
-         "       rampart --install --list");
+         "       rampart --install --list\n" +
+         "       rampart --upgrade [--check]");
 
 /* default prefix: install into the same tree this rampart binary lives
    in.  process.installPath is the binary's directory minus the trailing
@@ -171,10 +176,91 @@ if (FROM == null) {
     FROM = "@@FROM_URL@@";
 }
 
-/* ---------- load manifest ---------- */
+/* ---------- load manifest ----------
+ * An install made from a bundle with a component manifest has
+ * bin/manifest.json: every package's exact file, version and sha256, as
+ * released together with this rampart.  It is what --install uses, and
+ * only --upgrade replaces it.  Older installs (and Windows, for now) have
+ * only packages.js, and build file names from rampart.version. */
 
-var manifest = require(process.scriptPath + "/packages.js");
-Object.keys(manifest).forEach(function (k) { manifest[k] = forPlatform(manifest[k]); });
+var DIST = null;
+var DIST_PATH = process.scriptPath + "/manifest.json";
+if (fileExists(DIST_PATH)) {
+    try { DIST = JSON.parse(readFile(DIST_PATH, true)); }
+    catch (e) { fail("could not parse " + DIST_PATH + ": " + e.message); }
+}
+var FROM_GIVEN = (FROM != null);
+
+var manifest;
+function loadEntries() {
+    manifest = {};
+    Object.keys(DIST.components).forEach(function (k) {
+        manifest[k] = DIST.components[k].entry || {};
+    });
+    if (!FROM_GIVEN) FROM = DIST.base;
+}
+if (DIST) {
+    loadEntries();
+} else {
+    manifest = require(process.scriptPath + "/packages.js");
+    Object.keys(manifest).forEach(function (k) { manifest[k] = forPlatform(manifest[k]); });
+}
+
+/* installed.json, read fresh each time (installOne rewrites it) */
+function readInstalled() {
+    var mp = PREFIX + "/installed.json";
+    if (!fileExists(mp)) return null;
+    try { return JSON.parse(readFile(mp, true)); }
+    catch (e) { fail("could not parse " + mp + ": " + e.message); }
+}
+function writeInstalled(live) {
+    var mp = PREFIX + "/installed.json";
+    fwrite(mp + ".new", JSON.stringify(live, null, 2) + "\n");
+    rename(mp + ".new", mp);
+}
+
+function sha256File(path) {
+    var h = new (require("rampart-crypto").HashStream)("sha256");
+    var fh = fopen(path, "r"), chunk;
+    while ((chunk = fh.fread(1048576)) && chunk.byteLength) h.update(chunk);
+    fh.fclose();
+    return h.final();
+}
+
+/* Replace dst with src by rename, so a program or module that is running
+   keeps its old file until it exits.  Both must be on one filesystem. */
+function replaceFile(src, dst) {
+    var slash = dst.lastIndexOf("/");
+    if (slash > 0) mkdir(dst.substring(0, slash), true);
+    if (!WIN) { run("mv", ["-f", src, dst]); return; }
+    /* Windows will not replace a running rampart.exe or a loaded module,
+       but it will rename one: move it aside, put the new file in its place,
+       and delete the old one if nothing has it open (else oldFilesCleanup
+       does, next time) */
+    if (fileExists(dst)) {
+        var aside = dst + ".old";
+        try { rampart.utils.rm(aside, {force: true}); } catch (e) {}
+        if (fileExists(aside)) aside = dst + ".old-" + process.getpid();
+        try { rename(dst, aside); }
+        catch (e) { fail("cannot replace " + dst + ": " + e.message); }
+        try { rampart.utils.rm(aside, {force: true}); } catch (e) {}
+    }
+    try { rename(src, dst); }
+    catch (e) { fail("cannot put " + dst + " in place: " + e.message); }
+}
+
+/* Windows: delete what replaceFile set aside on an earlier run */
+function oldFilesCleanup() {
+    if (!WIN) return;
+    ["bin", "modules"].forEach(function (d) {
+        var names;
+        try { names = readdir(PREFIX + "/" + d) || []; } catch (e) { return; }
+        names.forEach(function (n) {
+            if (/\.old(-[0-9]+)?$/.test(n))
+                try { rampart.utils.rm(PREFIX + "/" + d + "/" + n, {force: true}); } catch (e) {}
+        });
+    });
+}
 
 /* An entry may carry `platforms: /regex/` -- a test against PLAT naming
    the ONLY platforms it is built for (the cuNN variants are x86_64-only,
@@ -509,14 +595,41 @@ function installOne(name, optional) {
              " (no auto-resolution yet)");
     }
 
-    var aname  = artifactName(name, entry);
-    var src    = FROM + "/" + aname;
-    var shaSrc = src + ".sha1";
-
     /* Stage downloads in a process-local tmp dir; clean up before return. */
     var tmpdir = TMPBASE + "/rampart-install-" + process.getpid() + "-" + name;
     rmrf(tmpdir);
     mkdir(tmpdir, true);
+
+    var comp = null, src, remoteSha = null, localArtifact;
+    if (DIST) {
+        /* the manifest names the exact file and its sha256 */
+        comp = DIST.components[name];
+        if (!comp) {
+            rmrf(tmpdir);
+            if (optional) { warn(name + " is not published for " + PLAT + ", skipping"); return null; }
+            fail(name + " is not published for " + PLAT + ".  See `rampart --install --list`.");
+        }
+        var live1 = readInstalled();
+        var have = live1 && live1.packages && live1.packages[name];
+        if (!FORCE && have && have.contentHash === comp.contentHash) {
+            info("  already at " + comp.version + " (use --force to reinstall)");
+            rmrf(tmpdir);
+            return null;
+        }
+        src = FROM + "/files/" + comp.file;
+        localArtifact = tmpdir + "/" + comp.file;
+        info("  fetching " + src);
+        fetchTo(src, localArtifact, false);
+        var got = sha256File(localArtifact);
+        if (got !== comp.sha256)
+            fail("sha256 mismatch for " + comp.file + ": expected " + comp.sha256 + ", got " + got);
+        info("  sha256 OK (" + got.substring(0, 12) + "...)");
+        return placeArtifact(name, entry, comp, src, null, localArtifact, tmpdir);
+    }
+
+    var aname  = artifactName(name, entry);
+    src        = FROM + "/" + aname;
+    var shaSrc = src + ".sha1";
 
     /* Fetch the (cheap) sha1 first.  If it matches what installed.json
        already records for this package, skip the artifact download
@@ -526,7 +639,6 @@ function installOne(name, optional) {
        when the whole package is absent the skip message says it all. */
     var haveSha = fetchTo(shaSrc, localSha, true);
 
-    var remoteSha = null;
     if (haveSha) {
         remoteSha = _trim(readFile(localSha, true).split(/\s+/)[0]);
     }
@@ -547,7 +659,7 @@ function installOne(name, optional) {
         }
     }
 
-    var localArtifact = tmpdir + "/" + aname;
+    localArtifact = tmpdir + "/" + aname;
     info("  fetching " + src);
     if (!fetchTo(src, localArtifact, optional)) {
         /* Reached only via `all`: the package is in the manifest but was
@@ -571,7 +683,12 @@ function installOne(name, optional) {
                  ", got " + actual);
         info("  sha1 OK (" + actual.substring(0,12) + "...)");
     }
+    return placeArtifact(name, entry, null, src, remoteSha, localArtifact, tmpdir);
+}
 
+/* Put a downloaded, verified package in place and record it in
+   installed.json.  comp is its manifest entry (null without a manifest). */
+function placeArtifact(name, entry, comp, src, remoteSha, localArtifact, tmpdir) {
     mkdir(PREFIX, true);
     mkdir(PREFIX + "/modules", true);
     mkdir(PREFIX + "/bin", true);
@@ -587,13 +704,16 @@ function installOne(name, optional) {
         var ext = (entry.kind === "so") ? ".so" : ".js";
         var basenameOut = name + ext;
         var dst = PREFIX + "/modules/" + basenameOut;
-        cpFile(localArtifact, dst);
+        /* copy beside it, then rename over it: a running server keeps the
+           module it has loaded instead of crashing on a rewritten file */
+        cpFile(localArtifact, dst + ".new");
+        replaceFile(dst + ".new", dst);
         installedFiles.push(dst);
         info("  installed: " + dst);
     } else {
         /* tar.gz -> extract under PREFIX, list extracted entries */
         var listOut = run(TAR, ["-tzf", localArtifact]).stdout;
-        var entries = listOut.split("\n").filter(function (s) { return s.length; });
+        var entries = listOut.split(/\r?\n/).filter(function (s) { return s.length; });
         /* clear stale langtools symlinks / preserve hand-installed
            files, and hand ownership of shared files to this install
            (no-op for non-langtools packages) */
@@ -712,18 +832,219 @@ function installOne(name, optional) {
     live.packages[name] = {
         installed_by: "rampart --install",
         installed_at: new Date().toISOString(),
-        version:      rampart.version,
+        version:      comp ? comp.version : rampart.version,
         source:       src,
-        sha1:         remoteSha,
         files:        installedFiles
     };
-    fwrite(manifestPath, JSON.stringify(live, null, 2) + "\n");
+    if (comp) live.packages[name].contentHash = comp.contentHash;
+    else      live.packages[name].sha1 = remoteSha;
+    writeInstalled(live);
     info("  manifest updated: " + manifestPath);
 
     /* clean staged downloads */
     rmrf(tmpdir);
 
     return installedFiles;
+}
+
+/* ---------- upgrade ----------
+ * Fetch the current manifest for this install's channel and minor version,
+ * replace every core component and installed package whose contents
+ * changed, then install the new manifest.  Core components go in by
+ * rename, so running programs keep the files they have open.  installed.json
+ * is updated after each component and the manifest is written last, so an
+ * interrupted upgrade is finished by running it again. */
+
+function versionCmp(a, b) {
+    var x = String(a).split("."), y = String(b).split(".");
+    for (var i = 0; i < 3; i++) {
+        var d = (parseInt(x[i], 10) || 0) - (parseInt(y[i], 10) || 0);
+        if (d) return d;
+    }
+    return 0;
+}
+
+/* Replace one core component from its downloaded tarball. */
+function applyCore(name, comp, artifact, work) {
+    var ex = work + "/x-" + name;
+    rmrf(ex);
+    mkdir(ex, true);
+    run(TAR, ["-xzf", artifact, "-C", ex]);
+    var entries = run(TAR, ["-tzf", artifact]).stdout.split(/\r?\n/)
+                  .filter(function (s) { return s.length && s.charAt(s.length - 1) !== "/"; });
+    entries.forEach(function (rel) {
+        replaceFile(ex + "/" + rel, PREFIX + "/" + rel);
+    });
+    rmrf(ex);
+    /* new IDE docs: drop the copies start-mini-ide.sh built from the old ones */
+    if (name === "web-server")
+        ["web_server/ide/html/docs", "web_server/ide/data/docs"].forEach(function (d) {
+            if (fileExists(PREFIX + "/" + d)) rmrf(PREFIX + "/" + d);
+        });
+    return entries.map(function (rel) { return PREFIX + "/" + rel; });
+}
+
+/* the command for a full (re)install from this install's channel */
+function reinstallCommand() {
+    var testing = DIST && DIST.channel === "testing";
+    if (WIN) return "irm https://rampart.dev/install" + (testing ? "-testing" : "") + ".ps1 | iex";
+    return "curl -fsSL https://" + (testing ? "rampart.dev/install-testing.sh" : "get.rampart.dev/") + " | sh";
+}
+
+function upgrade() {
+    if (!DIST)
+        fail("this install has no component manifest (bin/manifest.json); it was\n" +
+             "installed before rampart --upgrade existed.  Reinstall with:\n" +
+             "    " + reinstallCommand());
+
+    var noWrite = PREFIX + " is not writable by this user.  " +
+                  (WIN ? "Run the upgrade from a prompt opened with\n\"Run as administrator\"."
+                       : "Run the upgrade as the\nuser that owns the install, or with sudo.");
+    var pst = stat(PREFIX);
+    if (!pst || !pst.writable) fail(noWrite);
+
+    /* same filesystem as the install, so files go in by rename.  Creating it
+       is also the real write test: on Windows `writable` does not see ACLs. */
+    var work = PREFIX + "/.rampart-upgrade";
+    rmrf(work);
+    try { mkdir(work, true); } catch (e) { fail(noWrite); }
+    oldFilesCleanup();
+
+    var src = FROM + "/manifest.json";
+    info("Checking " + src);
+    fetchTo(src, work + "/manifest.json", false);
+    var NEW;
+    try { NEW = JSON.parse(readFile(work + "/manifest.json", true)); }
+    catch (e) { fail("the published manifest is unreadable: " + e.message); }
+
+    if (NEW.platform !== DIST.platform)
+        fail("the published manifest is for " + NEW.platform + ", not " + DIST.platform);
+    if (NEW.minor !== DIST.minor) {
+        if (versionCmp(NEW.release, DIST.release) > 0) {
+            info("rampart " + NEW.release + " is available.  It is a new minor version, which");
+            info("needs a full install rather than an upgrade:");
+            info("    " + reinstallCommand());
+        } else {
+            info("Nothing newer for " + DIST.minor + " (the channel now has " + NEW.release + ").");
+        }
+        rmrf(work);
+        return;
+    }
+
+    var live = readInstalled() || {};
+    var baseline = live.components || {}, pkgs = live.packages || {};
+    var core = [], extra = [];
+    Object.keys(NEW.components).sort().forEach(function (k) {
+        var c = NEW.components[k];
+        if (c.core) {
+            if (!baseline[k] || baseline[k].contentHash !== c.contentHash) core.push(k);
+        } else if (pkgs[k] && pkgs[k].contentHash !== c.contentHash) {
+            extra.push(k);
+        }
+    });
+    /* the binary first: newer modules may need it */
+    core.sort(function (a, b) { return (a === "rampart" ? -1 : 0) - (b === "rampart" ? -1 : 0); });
+
+    info("Installed: " + DIST.release + "    Available: " + NEW.release +
+         (NEW.channel ? "  (" + NEW.channel + ")" : ""));
+    var all = core.concat(extra);
+    if (!all.length) {
+        info("Everything installed is up to date.");
+    } else {
+        info("To be upgraded:");
+        all.forEach(function (k) {
+            var c = NEW.components[k];
+            var was = baseline[k] || pkgs[k];
+            printf("  %-26s %s -> %s  (%.1f MB)\n", k, was && was.version ? was.version : "?",
+                   c.version, c.size / 1048576);
+        });
+    }
+    if (CHECK) { rmrf(work); return; }
+
+    /* Update the updater first: when the installer scripts changed, put them
+       in place (after the binary, if that changed too) and let the new
+       rampart-install.js do the rest in this process, so that a fix in it
+       applies to this upgrade.  A new binary runs from the next command. */
+    var handoff = core.indexOf("installer-tools") >= 0 &&
+                  typeof __rpUpgradeHandoff === "undefined";
+    if (handoff)
+        core = core.filter(function (k) { return k === "rampart" || k === "installer-tools"; });
+
+    /* fetch and verify every core file before changing anything */
+    var got = {};
+    core.forEach(function (k) {
+        var c = NEW.components[k], dst = work + "/" + c.file;
+        info("  fetching " + c.file);
+        fetchTo(FROM + "/files/" + c.file, dst, false);
+        var h = sha256File(dst);
+        if (h !== c.sha256) fail("sha256 mismatch for " + c.file + ": expected " + c.sha256 + ", got " + h);
+        got[k] = dst;
+    });
+
+    /* and that every file they replace can be replaced */
+    var blocked = [];
+    core.forEach(function (k) {
+        run(TAR, ["-tzf", got[k]]).stdout.split(/\r?\n/).forEach(function (rel) {
+            if (!rel || rel.charAt(rel.length - 1) === "/") return;
+            var dir = (PREFIX + "/" + rel).replace(/\/[^\/]*$/, "");
+            while (!fileExists(dir)) dir = dir.replace(/\/[^\/]*$/, "");
+            var st = stat(dir);
+            if (!st.writable && blocked.indexOf(dir) < 0) blocked.push(dir);
+        });
+    });
+    if (blocked.length) {
+        rmrf(work);
+        fail("cannot replace files in:\n    " + blocked.join("\n    ") +
+             "\nRun the upgrade as the user that owns the install, or with sudo.");
+    }
+
+    core.forEach(function (k) {
+        var c = NEW.components[k];
+        var files = applyCore(k, c, got[k], work);
+        info("  upgraded " + k + " to " + c.version);
+        /* record it at once, so an interrupted run resumes after it */
+        live = readInstalled() || {};
+        live.components = live.components || {};
+        live.components[k] = { version: c.version, contentHash: c.contentHash };
+        if (live.packages && live.packages.core && live.packages.core.files) {
+            var cf = live.packages.core.files;
+            files.forEach(function (f) { if (cf.indexOf(f) < 0) cf.push(f); });
+        }
+        writeInstalled(live);
+    });
+
+    if (handoff) {
+        rmrf(work);
+        info("Continuing with the new installer...");
+        __rpUpgradeHandoff = true;         /* it must not hand off again */
+        (0, eval)(readFile(PREFIX + "/bin/rampart-install.js", true));
+        process.exit(0);
+    }
+
+    /* packages added with --install: reinstall from the new manifest */
+    DIST = NEW;
+    loadEntries();
+    extra.forEach(function (k) {
+        info("Upgrading " + k + "...");
+        installOne(k, false);
+    });
+
+    /* the new manifest last: until it is in place, a rerun redoes the rest */
+    fwrite(DIST_PATH + ".new", readFile(work + "/manifest.json", false));
+    rename(DIST_PATH + ".new", DIST_PATH);
+    live = readInstalled() || {};
+    var oldRelease = live.release;
+    live.release = NEW.release;
+    writeInstalled(live);
+    rmrf(work);
+
+    if (all.length) {
+        info("");
+        info("Upgraded to " + NEW.release + ".  Running rampart servers keep the old code");
+        info("until they are restarted.");
+    } else if (NEW.release !== oldRelease) {
+        info("Manifest updated to " + NEW.release + ".");
+    }
 }
 
 /* ---------- list mode ---------- */
@@ -775,6 +1096,7 @@ function showList() {
     printf("  %-28s%-8s%s\n", "----", "----", "-----");
     avail.forEach(function (p) {
         var tags = [];
+        if (DIST && DIST.components[p.name]) tags.push(DIST.components[p.name].version);
         if (installed[p.name]) tags.push("* installed");
         var note = shortNote(p.entry.notes);
         if (note) tags.push(note);
@@ -802,12 +1124,21 @@ function showList() {
     info("Install all:      rampart --install all   (everything except `test`)");
     info("Force reinstall:    add --force");
     info("Custom prefix:      add --prefix <path>");
+    if (DIST) {
+        info("Upgrade:          rampart --upgrade   (--check to only list what would change)");
+        info("Release:          " + DIST.release + (DIST.channel ? " (" + DIST.channel + ")" : ""));
+    }
 }
 
 /* ---------- run ---------- */
 
 if (LIST) {
     showList();
+    process.exit(0);
+}
+
+if (UPGRADE) {
+    upgrade();
     process.exit(0);
 }
 
