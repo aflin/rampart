@@ -746,19 +746,20 @@ Version and Build Information
 The ``rampart`` global carries the following read-only values which
 describe the running executable:
 
-* ``rampart.version`` - a :green:`String`, the version (e.g. ``"0.7.8"``).
+* ``rampart.version`` - a :green:`String`, the version (e.g. ``"0.8.0"``).
 
 * ``rampart.versionNumber`` - a :green:`Number`, the same version as
-  ``major * 10000 + minor * 100 + patch`` (e.g. ``708``), convenient for
+  ``major * 10000 + minor * 100 + patch`` (e.g. ``800``), convenient for
   comparisons.
 
 * ``rampart.versionBits`` - a :green:`Number`, ``64`` or ``32``.
 
-* ``rampart.versionDate`` - a :green:`Date`, when the executable was
-  built.
+* ``rampart.versionDate`` - a :green:`Date`, when this version was set
+  in the source.  It is not the build time, so rebuilding the same
+  source gives an identical executable.
 
 * ``rampart.versionBuild`` - a :green:`String` combining the above (e.g.
-  ``"0.7.8_64bit+2026-12-13T09:54:45Z"``).
+  ``"0.8.0_64bit+2026-12-22T15:07:09Z"``).
 
 * ``rampart.buildCC`` - a :green:`String`, the C compiler the executable
   was built with.

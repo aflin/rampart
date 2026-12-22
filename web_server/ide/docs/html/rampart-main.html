@@ -8,7 +8,7 @@
   
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   
-  <title>Introduction to Rampart &mdash; Rampart 0.7.8 documentation</title>
+  <title>Introduction to Rampart &mdash; Rampart 0.8.0 documentation</title>
   
 
   
@@ -37,7 +37,7 @@
         <link rel="index" title="Index"
               href="genindex.html"/>
         <link rel="search" title="Search" href="search.html"/>
-    <link rel="top" title="Rampart 0.7.8 documentation" href="index.html"/>
+    <link rel="top" title="Rampart 0.8.0 documentation" href="index.html"/>
         <link rel="next" title="rampart.utils" href="rampart-utils.html"/>
         <link rel="prev" title="Welcome to Rampart’s documentation." href="index.html"/> 
 
@@ -993,15 +993,16 @@ the csv data is passed as a parameter.</p>
 <p>The <code class="docutils literal notranslate"><span class="pre">rampart</span></code> global carries the following read-only values which
 describe the running executable:</p>
 <ul class="simple">
-<li><code class="docutils literal notranslate"><span class="pre">rampart.version</span></code> - a <span class="green">String</span>, the version (e.g. <code class="docutils literal notranslate"><span class="pre">&quot;0.7.8&quot;</span></code>).</li>
+<li><code class="docutils literal notranslate"><span class="pre">rampart.version</span></code> - a <span class="green">String</span>, the version (e.g. <code class="docutils literal notranslate"><span class="pre">&quot;0.8.0&quot;</span></code>).</li>
 <li><code class="docutils literal notranslate"><span class="pre">rampart.versionNumber</span></code> - a <span class="green">Number</span>, the same version as
-<code class="docutils literal notranslate"><span class="pre">major</span> <span class="pre">*</span> <span class="pre">10000</span> <span class="pre">+</span> <span class="pre">minor</span> <span class="pre">*</span> <span class="pre">100</span> <span class="pre">+</span> <span class="pre">patch</span></code> (e.g. <code class="docutils literal notranslate"><span class="pre">708</span></code>), convenient for
+<code class="docutils literal notranslate"><span class="pre">major</span> <span class="pre">*</span> <span class="pre">10000</span> <span class="pre">+</span> <span class="pre">minor</span> <span class="pre">*</span> <span class="pre">100</span> <span class="pre">+</span> <span class="pre">patch</span></code> (e.g. <code class="docutils literal notranslate"><span class="pre">800</span></code>), convenient for
 comparisons.</li>
 <li><code class="docutils literal notranslate"><span class="pre">rampart.versionBits</span></code> - a <span class="green">Number</span>, <code class="docutils literal notranslate"><span class="pre">64</span></code> or <code class="docutils literal notranslate"><span class="pre">32</span></code>.</li>
-<li><code class="docutils literal notranslate"><span class="pre">rampart.versionDate</span></code> - a <span class="green">Date</span>, when the executable was
-built.</li>
+<li><code class="docutils literal notranslate"><span class="pre">rampart.versionDate</span></code> - a <span class="green">Date</span>, when this version was set
+in the source.  It is not the build time, so rebuilding the same
+source gives an identical executable.</li>
 <li><code class="docutils literal notranslate"><span class="pre">rampart.versionBuild</span></code> - a <span class="green">String</span> combining the above (e.g.
-<code class="docutils literal notranslate"><span class="pre">&quot;0.7.8_64bit+2026-12-13T09:54:45Z&quot;</span></code>).</li>
+<code class="docutils literal notranslate"><span class="pre">&quot;0.8.0_64bit+2026-12-22T15:07:09Z&quot;</span></code>).</li>
 <li><code class="docutils literal notranslate"><span class="pre">rampart.buildCC</span></code> - a <span class="green">String</span>, the C compiler the executable
 was built with.</li>
 <li><code class="docutils literal notranslate"><span class="pre">rampart.buildPlatform</span></code> - a <span class="green">String</span> describing the system the
@@ -2532,7 +2533,7 @@ an inert string-literal statement.</p>
     <script type="text/javascript">
         var DOCUMENTATION_OPTIONS = {
             URL_ROOT:'./',
-            VERSION:'0.7.8',
+            VERSION:'0.8.0',
             COLLAPSE_INDEX:false,
             FILE_SUFFIX:'.html',
             HAS_SOURCE:  true,
