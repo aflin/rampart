@@ -2,6 +2,8 @@
 ; entry point rampart looks up explicitly: modules that link against another
 ; module's import library (server, net and curl use rampart-crypto's) see a
 ; duk_open_module there too, and the linker's automatic export then leaves
-; their own out.
+; their own out.  rp_module_version is the module's RP_MODULE_VERSION, which
+; rampart reads when it loads the module.
 EXPORTS
     duk_open_module
+    rp_module_version

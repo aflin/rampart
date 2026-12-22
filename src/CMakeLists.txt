@@ -1514,6 +1514,11 @@ set_target_properties(rampart-treesitter PROPERTIES
     C_STANDARD 11
     C_STANDARD_REQUIRED ON
 )
+# rampart-treesitter.c calls pthread_atfork, which glibc < 2.34 provides only
+# in libpthread_nonshared.a; without -lpthread it stays unresolved (fatal on arm64)
+if(NOT APPLE AND NOT WIN32 AND NOT CYGWIN)
+  target_link_libraries(rampart-treesitter pthread)
+endif()
 # The vendored/generated grammar sources (parser.c/scanner.c) trip a few
 # -Wunused-* warnings we won't fix upstream. Silence them on those sources
 # only, so rampart-treesitter.c keeps full warnings. All three flags are
