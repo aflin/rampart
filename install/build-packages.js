@@ -149,7 +149,10 @@ function componentVersion(name, entry) {
         var f = sourceOf(entry, files[i]), m;
         if (!fileExists(f)) continue;
         if (/\.so$/.test(f)) {
-            var g = exec("grep", "-a", "-o", "@(#)rampart-module [0-9][0-9.]*", f);
+            /* LC_ALL=C: older BSD grep (macOS 11) matches nothing in a binary
+               under a UTF-8 locale */
+            var g = exec("grep", {env: {LC_ALL: "C"}, appendEnv: true},
+                         "-a", "-o", "@(#)rampart-module [0-9][0-9.]*", f);
             if (g && (m = /rampart-module ([0-9.]+)/.exec(g.stdout || ""))) return m[1];
             return null;
         }
