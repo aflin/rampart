@@ -8,7 +8,7 @@
   
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   
-  <title>rampart.utils &mdash; Rampart 0.8.0 documentation</title>
+  <title>rampart.utils &mdash; Rampart 0.8.1 documentation</title>
   
 
   
@@ -37,7 +37,7 @@
         <link rel="index" title="Index"
               href="genindex.html"/>
         <link rel="search" title="Search" href="search.html"/>
-    <link rel="top" title="Rampart 0.8.0 documentation" href="index.html"/>
+    <link rel="top" title="Rampart 0.8.1 documentation" href="index.html"/>
         <link rel="next" title="Rampart Thread Functions" href="rampart-thread.html"/>
         <link rel="prev" title="Introduction to Rampart" href="rampart-main.html"/> 
 
@@ -1634,6 +1634,11 @@ or <code class="docutils literal notranslate"><span class="pre">false</span></co
 <li><code class="docutils literal notranslate"><span class="pre">background</span></code> - <span class="green">Boolean</span>.  Whether to execute detached and return
 immediately.  If <code class="docutils literal notranslate"><span class="pre">true</span></code>, <code class="docutils literal notranslate"><span class="pre">stdout</span></code> and <code class="docutils literal notranslate"><span class="pre">stderr</span></code> below will be set to <code class="docutils literal notranslate"><span class="pre">null</span></code>.  Any <code class="docutils literal notranslate"><span class="pre">timeout</span></code>
 value is ignored.</li>
+<li><code class="docutils literal notranslate"><span class="pre">keepFds</span></code> - <span class="green">Array</span> of <span class="green">Numbers</span>.  File descriptors
+(e.g. from <a class="reference internal" href="#open"><span class="std std-ref">open()</span></a>) that the program may
+also inherit.  By default it is given only its standard input, output
+and error: every other file, pipe and socket this process has open is
+closed for it.  At most 32.  Not used on Windows.</li>
 <li><code class="docutils literal notranslate"><span class="pre">env</span></code> - <span class="green">Object</span>. Key/value pairs to be used as environment variables for the executed process.
 Default, if not provided is <a class="reference internal" href="rampart-main.html#env"><span class="std std-ref">process.env</span></a>.  An empty <span class="green">Object</span>
 (<code class="docutils literal notranslate"><span class="pre">{}</span></code>) removes all environment variables.</li>
@@ -1812,6 +1817,9 @@ passed to the shell and <code class="docutils literal notranslate"><span class="
 <p>Since <code class="docutils literal notranslate"><span class="pre">$SHELL</span></code> takes precedence, a command that relies on <code class="docutils literal notranslate"><span class="pre">bash</span></code>
 features may fail for a user whose shell is <code class="docutils literal notranslate"><span class="pre">dash</span></code>, <code class="docutils literal notranslate"><span class="pre">zsh</span></code> or similar.
 Where the shell matters, name it: <code class="docutils literal notranslate"><span class="pre">exec(&quot;/bin/bash&quot;,</span> <span class="pre">&quot;-c&quot;,</span> <span class="pre">shellcmd)</span></code>.</p>
+<p>As with <a class="reference internal" href="#exec">exec</a>, the shell and the commands it runs are given only their
+standard input, output and error.  Other open files, pipes and sockets are
+not inherited unless listed in the <code class="docutils literal notranslate"><span class="pre">keepFds</span></code> option.</p>
 <dl class="docutils">
 <dt>Return Value:</dt>
 <dd>Same as <a class="reference internal" href="#exec">exec</a>().</dd>
@@ -1950,7 +1958,9 @@ available on Windows.)</p>
 <div class="section" id="forkpty">
 <h3>forkpty<a class="headerlink" href="#forkpty" title="Permalink to this headline">¶</a></h3>
 <p>Run an executable file in a pseudo-terminal with unbuffered IO.  IO is
-performed asynchronously in the event loop of the current thread.</p>
+performed asynchronously in the event loop of the current thread.  The
+pseudo-terminal is the program’s standard input, output and error; no
+other open files, pipes or sockets of this process are inherited.</p>
 <p>Usage:</p>
 <div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">pty</span> <span class="o">=</span> <span class="nx">rampart</span><span class="p">.</span><span class="nx">utils</span><span class="p">.</span><span class="nx">forkpty</span><span class="p">(</span><span class="nx">command</span> <span class="p">[,</span> <span class="nx">options</span><span class="p">]</span> <span class="p">[,</span><span class="nx">arg1</span><span class="p">,</span> <span class="nx">arg2</span><span class="p">,</span> <span class="p">...,</span> <span class="nx">argn</span><span class="p">]</span> <span class="p">);</span>
 </pre></div>
@@ -5771,7 +5781,7 @@ the <cite>hll</cite> to disk using a command such as <a class="reference interna
     <script type="text/javascript">
         var DOCUMENTATION_OPTIONS = {
             URL_ROOT:'./',
-            VERSION:'0.8.0',
+            VERSION:'0.8.1',
             COLLAPSE_INDEX:false,
             FILE_SUFFIX:'.html',
             HAS_SOURCE:  true,

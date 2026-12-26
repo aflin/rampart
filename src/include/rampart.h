@@ -1139,6 +1139,85 @@ int clock_gettime(clockid_t type, struct timespec *rettime);
 int  rp_pipe_cloexec(int *fds);
 void rp_fd_keep_on_exec(int fd);
 
+/* rp_launch(path, argv, keepfds, nkeep): fork, and in the child close every
+ * descriptor except 0-2 and the `nkeep' listed in `keepfds', then execv.
+ * Evaluates to the child's pid in the parent, or -1 if fork failed.
+ *
+ * A long-lived child must not inherit what other threads have open: a
+ * client connection it holds is never seen as closed by the peer, and a
+ * pipe it holds never reaches EOF.  Close-on-exec at each open() cannot
+ * cover third-party libraries, so close everything here instead.
+ *
+ * A macro, not a function in the rampart executable, so a module built
+ * with it still loads on an older rampart 0.8.x.  The child uses only
+ * async-signal-safe calls (the parent is multi-threaded). */
+#ifndef RP_WINDOWS
+
+/* rp_launch_closefrom_(lo): close every descriptor >= lo.  One call where
+ * the system has one; a loop over the descriptor limit can be 200,000+
+ * close()s (65ms measured on FreeBSD), so it is only the fallback, and
+ * then stops at RP_LAUNCH_MAXFD. */
+#define RP_LAUNCH_MAXFD 65536
+#define rp_launch_closeloop_(lo) do {\
+    long rl_max_ = sysconf(_SC_OPEN_MAX);\
+    int rl_c_;\
+    if (rl_max_ < 0 || rl_max_ > RP_LAUNCH_MAXFD)\
+        rl_max_ = RP_LAUNCH_MAXFD;\
+    for (rl_c_ = (lo); rl_c_ < rl_max_; rl_c_++) close(rl_c_);\
+} while (0)
+
+#if defined(__FreeBSD__)
+#define rp_launch_closefrom_(lo) closefrom(lo)
+#elif defined(__linux__)
+#include <sys/syscall.h>
+#ifdef SYS_close_range
+#define RP_SYS_close_range_ SYS_close_range
+#else
+#define RP_SYS_close_range_ 436     /* the same number on every architecture */
+#endif
+/* kernel 5.9+; ENOSYS before that */
+#define rp_launch_closefrom_(lo) do {\
+    if (syscall(RP_SYS_close_range_, (unsigned int)(lo), ~0U, 0U) != 0)\
+        rp_launch_closeloop_(lo);\
+} while (0)
+#else
+#define rp_launch_closefrom_(lo) rp_launch_closeloop_(lo)
+#endif
+
+/* rp_close_fds_except(keepfds, nkeep): for a child between fork() and
+ * exec().  Closes every descriptor above 2 except the `nkeep' listed, and
+ * makes those survive the exec. */
+#define rp_close_fds_except(keepfds, nkeep) do {\
+    const int *rc_keep_ = (keepfds);\
+    int rc_nkeep_ = (nkeep), rc_fd_, rc_i_, rc_hi_ = 2;\
+    for (rc_i_ = 0; rc_i_ < rc_nkeep_; rc_i_++)\
+        if (rc_keep_[rc_i_] > rc_hi_) rc_hi_ = rc_keep_[rc_i_];\
+    /* one by one up to the highest kept, then all the rest at once */\
+    for (rc_fd_ = 3; rc_fd_ < rc_hi_; rc_fd_++) {\
+        for (rc_i_ = 0; rc_i_ < rc_nkeep_; rc_i_++)\
+            if (rc_keep_[rc_i_] == rc_fd_) break;\
+        if (rc_i_ == rc_nkeep_) close(rc_fd_);\
+    }\
+    rp_launch_closefrom_(rc_hi_ + 1);\
+    for (rc_i_ = 0; rc_i_ < rc_nkeep_; rc_i_++)\
+        rp_fd_keep_on_exec(rc_keep_[rc_i_]);\
+} while (0)
+
+#define rp_launch(path, argv, keepfds, nkeep) ({\
+    const char *rl_path_ = (path);\
+    char *const *rl_argv_ = (argv);\
+    const int *rl_keep_ = (keepfds);\
+    int rl_nkeep_ = (nkeep);\
+    pid_t rl_pid_ = fork();\
+    if (rl_pid_ == 0) {\
+        rp_close_fds_except(rl_keep_, rl_nkeep_);\
+        execv(rl_path_, rl_argv_);\
+        _exit(127);\
+    }\
+    rl_pid_;\
+})
+#endif
+
 /* Ask for SIGCHLD auto-reap (SIG_IGN) process-wide.  Use instead of
    signal(SIGCHLD, SIG_IGN): it is deferred while any utils.exec() is
    waiting on a child, which needs SIG_DFL to get its exit status. */

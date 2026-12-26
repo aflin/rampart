@@ -1189,6 +1189,29 @@ testFeature("deepCopy - Error inside Map value", function() {
     return got instanceof TypeError && got.message === "inMap";
 });
 
+/* a program run by exec()/shell() inherits stdin/stdout/stderr and keepFds only.
+   The child shell tries to use our descriptor: it can only if it has it. */
+if (_hasShell && !isWindows) {
+    var keptFd = open(process.script, 0);
+    var childHas = function(opts) {
+        return shell("exec 2>/dev/null; : <&" + keptFd, opts || {}).exitStatus === 0;
+    };
+    testFeature("exec - other descriptors are not inherited", function() {
+        return childHas() === false;
+    });
+    testFeature("exec - keepFds passes a descriptor on", function() {
+        return childHas({keepFds: [keptFd]}) === true;
+    });
+    testFeature("exec - bad keepFds throws", function() {
+        var bad = 0;
+        [{keepFds: 5}, {keepFds: ["x"]}, {keepFds: [-1]}, {keepFds: [1.5]}].forEach(function(o) {
+            try { shell("true", o); } catch (e) { bad++; }
+        });
+        return bad === 4;
+    });
+    close(keptFd);
+}
+
 /* checkProc: a known child process, pid 1 (another user's unless root), and bad input */
 /* the child is a sleep, which native Windows has only with Git for Windows on PATH */
 var cpHasSleep = testFeature.unixTools() !== null;

@@ -29,7 +29,7 @@
 #include "rampart.h"
 
 /* this module's version; bump it when the module changes (see rampart.h) */
-RP_MODULE_VERSION("0.8.0");
+RP_MODULE_VERSION("0.8.1");
 #include "rp_zip.h"
 #include "api3.h"
 #include "../globals/csv_parser.h"
@@ -1811,7 +1811,23 @@ static SFI *check_fork(DB_HANDLE *h, int create)
             finfo->childpid = rpc_spawn(rampart_exec, hargv, &so);
         }
 #else
-        finfo->childpid = fork();
+        /* The helper is forked once then talks over pipes.  It gets its two
+         * pipe ends and the two shared maps BY NUMBER (in the script text,
+         * and over the pipe by fork_setmem and fork_seterr), so those four
+         * survive the exec; rp_launch() closes everything else, so the
+         * helper holds none of the other threads' connections or pipes. */
+        {
+            char script[1024];
+            char *hargv[] = { rampart_exec, "-c", script, NULL };
+            int keep[4];
+
+            keep[0] = par2child[0];
+            keep[1] = child2par[1];
+            keep[2] = finfo->mapfd;
+            keep[3] = finfo->errfd;
+            sprintf(script, scr_txt, par2child[0], child2par[1], h->forknum);
+            finfo->childpid = rp_launch(rampart_exec, hargv, keep, 4);
+        }
 #endif
 
         if (finfo->childpid < 0)
@@ -1821,26 +1837,6 @@ static SFI *check_fork(DB_HANDLE *h, int create)
             return NULL;
         }
 
-        if(finfo->childpid == 0)
-        { /* child is forked once then talks over pipes. */
-            char script[1024];
-
-            close(child2par[0]);
-            close(par2child[1]);
-
-            /* rp_pipe() makes both ends close-on-exec so they never leak
-             * into unrelated subprocesses.  These two are handed to the
-             * helper BY NUMBER in the script text below, so they must
-             * survive our execl -- clear the flag here, in the child
-             * only: doing it in the parent would leak them again. */
-            rp_fd_keep_on_exec(par2child[0]);
-            rp_fd_keep_on_exec(child2par[1]);
-
-            sprintf(script, scr_txt, par2child[0], child2par[1], h->forknum);
-            execl(rampart_exec, rampart_exec, "-c", script, NULL);
-            exit(0);
-        }
-        else
         {
             pid_t *pidarg=NULL;
 

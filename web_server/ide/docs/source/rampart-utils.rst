@@ -1432,6 +1432,12 @@ Where:
       immediately.  If ``true``, ``stdout`` and ``stderr`` below will be set to ``null``.  Any ``timeout``
       value is ignored.
 
+   *  ``keepFds`` - :green:`Array` of :green:`Numbers`.  File descriptors
+      (e.g. from :ref:`open() <rampart-utils:open>`) that the program may
+      also inherit.  By default it is given only its standard input, output
+      and error: every other file, pipe and socket this process has open is
+      closed for it.  At most 32.  Not used on Windows.
+
    *  ``env`` - :green:`Object`. Key/value pairs to be used as environment variables for the executed process.
       Default, if not provided is :ref:`process.env <rampart-main:env>`.  An empty :green:`Object`
       (``{}``) removes all environment variables.
@@ -1641,6 +1647,10 @@ Since ``$SHELL`` takes precedence, a command that relies on ``bash``
 features may fail for a user whose shell is ``dash``, ``zsh`` or similar.
 Where the shell matters, name it: ``exec("/bin/bash", "-c", shellcmd)``.
 
+As with `exec`_\ , the shell and the commands it runs are given only their
+standard input, output and error.  Other open files, pipes and sockets are
+not inherited unless listed in the ``keepFds`` option.
+
 Return Value:
    Same as `exec`_\ ().
 
@@ -1791,7 +1801,9 @@ forkpty
 '''''''
 
 Run an executable file in a pseudo-terminal with unbuffered IO.  IO is
-performed asynchronously in the event loop of the current thread.
+performed asynchronously in the event loop of the current thread.  The
+pseudo-terminal is the program's standard input, output and error; no
+other open files, pipes or sockets of this process are inherited.
 
 Usage:
 

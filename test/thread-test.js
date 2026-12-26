@@ -72,6 +72,7 @@ var mthr=[];
 var niv=0;
 
 var total=0;
+var helperSince=0;
 
 function global_do_in_thread(arg){
     var x=arg.x;
@@ -87,15 +88,22 @@ function global_report_result(res){
         var ret=true;
         niv++;
         if(total == nruns){
-            total++; // only once
-            clearInterval(iv);
             if(_hasShell) {
                 var ps = shell(`ps ax -o ppid,command | grep rampart | grep [s]ql_helper | grep ${process.getpid()}`);
                 if(ps.stdout.length) {
+                    /* closing a thread only signals its helper: give it
+                       up to 2 seconds to exit before calling it a leak */
+                    if(!helperSince) helperSince=Date.now();
+                    if(Date.now() - helperSince < 2000) {
+                        niv--;   /* not a tick towards the timeout below */
+                        return;
+                    }
                     error="Not all sql_helpers were terminated:\n"+ps.stdout;
                     ret=false;
                 }
             }
+            total++; // only once
+            clearInterval(iv);
             testFeature("thread - multiple threads with sql forks", ret );
             thread.put("SQLDONE", true);
         } else if(total>nruns) {

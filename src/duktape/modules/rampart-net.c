@@ -21,7 +21,7 @@
 #include "rampart.h"
 
 /* this module's version; bump it when the module changes (see rampart.h) */
-RP_MODULE_VERSION("0.8.0");
+RP_MODULE_VERSION("0.8.1");
 #include "rp_zip.h"
 #include "event.h"
 #include "event2/bufferevent_ssl.h"
@@ -4737,7 +4737,9 @@ static int listen_addrs(duk_context *ctx, RPSOCK *sinfo, int nlisteners, int por
             sinfo->listeners[nlisteners]=NULL;
 
             sinfo->listeners[nlisteners-1] = evconnlistener_new_bind(
-                sinfo->base, listener_callback, sinfo, LEV_OPT_CLOSE_ON_FREE | LEV_OPT_REUSEABLE|ipv6_flag,
+                sinfo->base, listener_callback, sinfo,
+                /* CLOSE_ON_EXEC: keep accepted sockets out of subprocesses */
+                LEV_OPT_CLOSE_ON_FREE | LEV_OPT_REUSEABLE | LEV_OPT_CLOSE_ON_EXEC | ipv6_flag,
                 backlog, res->ai_addr, (int)res->ai_addrlen
             );
             if(!sinfo->listeners[nlisteners-1])

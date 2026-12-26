@@ -116,32 +116,27 @@ pthread_mutex_t thr_list_lock;
 #define LISTLOCK    RP_PTLOCK(&thr_list_lock)
 #define LISTUNLOCK  RP_PTUNLOCK(&thr_list_lock)
 
-/* lock to prevent new rampart locks before a fork */
+/* The fork gate: held by a thread while it collects every lock for a fork,
+   so that no other thread starts on a lock meanwhile.  The mutex is
+   permanent.  rp_fork_lock points to it only while a fork is being set up
+   and is the "gate is closed" switch; a thread that read the pointer just
+   before the gate opened still locks a valid mutex. */
+static pthread_mutex_t rp_fork_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_mutex_t *rp_fork_lock=NULL;
 
-/* Snapshot rp_fork_lock at FORKLOCK time into a function-scoped local so
-   FORKUNLOCK uses the same pointer.  Without this, the global can be
-   initialized (FORKLOCK_INIT) by a fork-prep thread BETWEEN our FORKLOCK
-   (which read NULL) and our FORKUNLOCK (which would read non-NULL and
-   try to unlock a mutex we never held).  On Linux's default PTHREAD_
-   MUTEX_NORMAL ownership isn't checked, so the bug is silent; on
-   FreeBSD pthread_mutex_unlock returns EPERM and RP_PTUNLOCK exits.
-
-   Caller declares the local via DECLARE_FORKLOCK at function top, then
-   uses FORKLOCK / FORKUNLOCK freely (including inside conditionals).
-   Used in: rp_lock, _rp_trylock, rp_unlock (paired in one function).
-   For the fork-prep lifecycle (rp_claim_all_locks acquires; later
-   rp_unlock_all_locks releases — across two functions) we don't go
-   through these macros; that path manages rp_fork_lock directly.    */
+/* FORKLOCK keeps the pointer it read in a local, so FORKUNLOCK releases
+   exactly what was locked (or nothing, if the gate was open).  Caller
+   declares the local with DECLARE_FORKLOCK.  Used in rp_lock, _rp_trylock.
+   rp_claim_all_locks closes the gate and rp_unlock_all_locks opens it. */
 #define DECLARE_FORKLOCK  pthread_mutex_t *_my_forklock = NULL
 
 #define FORKLOCK \
     do { \
-        _my_forklock = rp_fork_lock; \
+        _my_forklock = __atomic_load_n(&rp_fork_lock, __ATOMIC_ACQUIRE); \
         while (_my_forklock && pthread_mutex_trylock(_my_forklock)) { \
             rp_debug_printf("TRYING to get forklock\n"); \
             usleep(1000000); \
-            _my_forklock = rp_fork_lock; /* re-snapshot in case it changed */ \
+            _my_forklock = __atomic_load_n(&rp_fork_lock, __ATOMIC_ACQUIRE); \
         } \
     } while (0)
 
@@ -149,18 +144,6 @@ pthread_mutex_t *rp_fork_lock=NULL;
     do { \
         if (_my_forklock) { RP_PTUNLOCK(_my_forklock); _my_forklock = NULL; } \
     } while (0)
-
-#define FORKLOCK_INIT do{\
-    REMALLOC(rp_fork_lock, sizeof(pthread_mutex_t));\
-    RP_PTINIT(rp_fork_lock);\
-} while(0)
-
-#define FORKLOCK_DESTROY do{\
-    while(pthread_mutex_trylock(rp_fork_lock)) usleep(10000);\
-    pthread_mutex_unlock(rp_fork_lock);\
-    free(rp_fork_lock);\
-    rp_fork_lock=NULL;\
-} while(0)
 
 // locks for manipulating the individual locks in the *rampart_locks list
 #ifdef RP_USE_LOCKLOCKS
@@ -471,9 +454,12 @@ void rp_unlock_all_locks(int isparent)
         if (!thrlock)
             break;
     }
-    /* Paired with the direct acquire in rp_claim_all_locks above. */
-    pthread_mutex_unlock(rp_fork_lock);
-    FORKLOCK_DESTROY;
+    /* open the gate, then let go of it (taken in rp_claim_all_locks) */
+    if (__atomic_load_n(&rp_fork_lock, __ATOMIC_ACQUIRE))
+    {
+        __atomic_store_n(&rp_fork_lock, NULL, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&rp_fork_mutex);
+    }
 }
 
 /*
@@ -487,16 +473,9 @@ void rp_claim_all_locks()
     RPTHR_LOCK *thrlock=rampart_locks;
     int nlocked_elsewhere=0, nuser_locked_elsewhere=0, lres, nattempts=0;
 
-    FORKLOCK_INIT;
-    /* Acquire rp_fork_lock directly here (rather than via the FORKLOCK
-       macro) because the release is in rp_unlock_all_locks - a different
-       function.  The macro relies on a function-scoped local that's
-       paired in the same function; for this cross-function lifecycle,
-       go straight to the global.                                       */
-    while (pthread_mutex_trylock(rp_fork_lock)) {
-        rp_debug_printf("TRYING to get forklock (claim_all)\n");
-        usleep(1000000);
-    }
+    /* take the gate, then close it; opened in rp_unlock_all_locks */
+    RP_PTLOCK(&rp_fork_mutex);
+    __atomic_store_n(&rp_fork_lock, &rp_fork_mutex, __ATOMIC_RELEASE);
     // obtain every lock
     while(1)
     {
@@ -1793,7 +1772,9 @@ duk_ret_t rp_thread_put(duk_context *ctx)
 
     for (i=0;i<nrpthreads;i++)
     {
-        RPTHR *thr=rpthread[i];
+        RPTHR *thr=__atomic_load_n(&rpthread[i], __ATOMIC_ACQUIRE);
+        if( !thr )
+            continue;   /* being created by another thread */
         if( RPTHR_TEST(thr, RPTHR_FLAG_WAITING) )
         {
             thrwrite(&len, sizeof(duk_size_t));
@@ -2648,7 +2629,10 @@ static void remove_from_parent(RPTHR *thr)
     RPTHR *pthr=thr->parent;
     int i=0, lasti=-1;
 
-    if(!pthr)
+    /* The parent may already have closed (process.exit and thr.terminate()
+       close an idle parent before its busy children): its list is then
+       freed and its count 0.  Called under THRLOCK. */
+    if(!pthr || !pthr->children || !pthr->nchildren)
         return;
     // several children could be attempting to do this at once
     rp_debug_printf("thread %d has %d children, removing %p\n", (int)pthr->index, pthr->nchildren, thr);
@@ -2663,6 +2647,9 @@ static void remove_from_parent(RPTHR *thr)
         else if(pthr->children[i] == thr)
             lasti=i;  //if last loop, no matter, we leave it there and decrement count anyway.  It will be freed/realloced later
     }
+
+    if(lasti == -1)
+        return;     /* not in the list: nothing to take off the count */
 
     pthr->nchildren--;
     rp_debug_printf("now have %d children\n", pthr->nchildren);
@@ -2936,7 +2923,6 @@ RPTHR *rp_new_thread(uint16_t flags, duk_context *ctx)
             return NULL;
         }
 
-        nrpthreads++;
         /* The table is allocated once, at its largest: other threads read
            rpthread[n] without THRLOCK (get_current_thread()), and growing
            it with realloc() moved it under them -- a read of the freed
@@ -2947,9 +2933,15 @@ RPTHR *rp_new_thread(uint16_t flags, duk_context *ctx)
             memset(rpthread, 0, sizeof(RPTHR*) * RP_MAX_THREADS);
         }
         REMALLOC(ret, sizeof(RPTHR) );
-        rpthread[thread_no]=ret;
+        memset(ret, 0, sizeof(RPTHR));
         ret->index=(uint16_t)thread_no;
         RP_PTINIT(&ret->flaglock);
+        /* Publish the entry only when it is complete, and count it last.
+           Lock-free readers loop to nrpthreads; they must still skip an
+           empty slot (plain stores are not ordered between threads:
+           thread.put() crashed on a NULL one). */
+        __atomic_store_n(&rpthread[thread_no], ret, __ATOMIC_RELEASE);
+        __atomic_store_n(&nrpthreads, (uint16_t)(thread_no + 1), __ATOMIC_RELEASE);
     }
 
 
@@ -3185,6 +3177,24 @@ static void thread_doevent(evutil_socket_t fd, short events, void* arg)
         put_to_clipboard(ctx, -1, key);
     }
 
+    /* The parent may have closed while we ran (process.exit or
+     * thr.terminate() does not wait for a busy child): its base is then
+     * gone.  rp_close_thread() frees it under THRLOCK, so check and queue
+     * under the same lock, and drop the result if there is no parent. */
+    THRLOCK;
+    if(!RPTHR_TEST(info->parent_thr, RPTHR_FLAG_IN_USE) || !info->parent_thr->base)
+    {
+        THRUNLOCK;
+        if(info->varindex > -1)
+        {
+            char key[16];
+
+            snprintf(key, 16, "\xff%d", (int) info->varindex);
+            _thread_get_del(ctx, key, GET_DEL); // discard the stored result
+        }
+        goto end;
+    }
+
     rp_debug_printf("inserting event for parent callback for thread %d\n",info->parent_thr->index);
     info->e=event_new(info->parent_thr->base, -1, 0, do_parent_callback, info);
     /* ev_add PUBLISHES `info' to the parent's event loop: with the
@@ -3193,13 +3203,14 @@ static void thread_doevent(evutil_socket_t fd, short events, void* arg)
      * not be touched after this line (was a use-after-free reading
      * info->index below; ASan-caught). */
     ev_add(info->e, &immediate);
+    THRUNLOCK;
     event_free(tev);
     RP_EMPTY_STACK(ctx);
     return;
 
     end:
-    // goto sites above only jump here when there is NO parent callback
-    // (info->index == -1): free everything ourselves.
+    // reached when there is no parent callback (info->index == -1) or no
+    // parent left to run it: free everything ourselves.
     info=clean_info(info); //includes event_free((tev|info->e));
 
     RP_EMPTY_STACK(ctx);
@@ -3315,8 +3326,9 @@ int rp_thread_close_children()
     RPTHR *thr;
     for (i=1;i<nrpthreads;i++)
     {
-        thr = rpthread[i];
+        thr = __atomic_load_n(&rpthread[i], __ATOMIC_ACQUIRE);
         if(
+            thr &&      /* else being created by another thread */
             RPTHR_TEST(thr, RPTHR_FLAG_IN_USE) &&
             RPTHR_TEST(thr, RPTHR_FLAG_BASE  ) &&
          !  RPTHR_TEST(thr, RPTHR_FLAG_SERVER) &&   //server threads never exit

@@ -4664,7 +4664,9 @@ evhtp_accept_socket(evhtp_t * htp, evutil_socket_t sock, int backlog)
         htp->servers[htp->nservers -1] = evconnlistener_new(htp->evbase,
             htp__accept_cb_,
             htp,
-            LEV_OPT_CLOSE_ON_FREE | LEV_OPT_REUSEABLE,
+            /* CLOSE_ON_EXEC: else every subprocess (sql_helper, exec())
+             * inherits client connections and holds them open */
+            LEV_OPT_CLOSE_ON_FREE | LEV_OPT_REUSEABLE | LEV_OPT_CLOSE_ON_EXEC,
             backlog,
             sock);
 

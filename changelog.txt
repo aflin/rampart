@@ -1,3 +1,32 @@
+rampart 0.8.1, rampart-server 0.8.1, rampart-net 0.8.1,
+rampart-sql 0.8.1, rampart-python 0.8.1
+    -rampart                Fixed crashes on process.exit() or
+                            thr.terminate() while a thread created inside
+                            another thread was still running a job or
+                            closing.
+                            Fixed a crash in thread.put(), rampart.event
+                            triggers and thread cleanup when another
+                            thread was being created at the same moment.
+                            Fixed a rare "could not release lock" exit
+                            (seen on FreeBSD) when one thread took a
+                            lock just as another finished a fork.
+                            CHANGE: a program run with exec(), shell() or
+                            forkpty() is given only its standard input,
+                            output and error; this process's other open
+                            files, pipes and sockets are no longer
+                            inherited.  New exec() option keepFds lists
+                            any that should be.
+    -rampart-server         Fixed keep-alive requests hanging after a
+     rampart-net            subprocess (sql_helper, python helper, exec)
+                            was started: it inherited the client
+                            connections and held them open.
+    -rampart-sql            The sql and python helper processes no longer
+     rampart-python         inherit the open files, pipes and connections
+                            of the process that starts them.  A connection
+                            made with rampart-net and closed after a helper
+                            had started was never seen as closed by the
+                            other end.
+
 v0.8.0
     -Install                New `rampart --upgrade` updates an install in
                             place.  Each release now publishes rampart, its

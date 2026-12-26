@@ -5786,6 +5786,8 @@ char **make_env(duk_context *ctx, int append)
  *    timeout: 1000
  *    kill_signal: 9, background: false });
  */
+#define RP_EXEC_MAX_KEEPFDS 32
+
 duk_ret_t duk_rp_exec_raw(duk_context *ctx)
 {
     int kill_signal=SIGTERM, background=0, i=0, append=0;
@@ -5800,6 +5802,7 @@ duk_ret_t duk_rp_exec_raw(duk_context *ctx)
     int stderr_pipe[2];
     int stdin_pipe[2];
     int child2par[2];
+    int keepfds[RP_EXEC_MAX_KEEPFDS], nkeep=0;
 
     // get options
     if(duk_get_prop_string(ctx, -1, "changeDirectory")) {
@@ -5860,6 +5863,26 @@ duk_ret_t duk_rp_exec_raw(duk_context *ctx)
        stdin_txt=REQUIRE_STR_OR_BUF(ctx, -1, &stdin_sz, "exec(): stdin must be a String or Buffer");
     }
     duk_pop(ctx);
+
+    /* descriptors the program may inherit, besides its stdin/stdout/stderr */
+    if(duk_get_prop_string(ctx, -1, "keepFds") && !duk_is_undefined(ctx, -1))
+    {
+        duk_uarridx_t ki, klen;
+
+        if(!duk_is_array(ctx, -1) || (klen=(duk_uarridx_t)duk_get_length(ctx, -1)) > RP_EXEC_MAX_KEEPFDS)
+            RP_THROW(ctx, "exec(): keepFds must be an Array of at most %d descriptor Numbers", RP_EXEC_MAX_KEEPFDS);
+        for(ki=0; ki<klen; ki++)
+        {
+            duk_get_prop_index(ctx, -1, ki);
+            if(!duk_is_number(ctx, -1) || duk_get_number(ctx, -1) < 0 ||
+               duk_get_number(ctx, -1) != (double)duk_get_int(ctx, -1))
+                RP_THROW(ctx, "exec(): keepFds must be an Array of at most %d descriptor Numbers", RP_EXEC_MAX_KEEPFDS);
+            keepfds[nkeep++]=duk_get_int(ctx, -1);
+            duk_pop(ctx);
+        }
+    }
+    duk_pop(ctx);
+    (void)keepfds;      /* unused on Windows, which passes handles itself */
 
 #ifdef _WIN32
     /* as in Node: pass args[1..] to the program unquoted (cmd.exe /c needs this) */
@@ -6151,6 +6174,10 @@ duk_ret_t duk_rp_exec_raw(duk_context *ctx)
                 goto fail;
             }
         }
+
+        /* the program gets its stdin/stdout/stderr and keepFds, not
+           whatever else this process and its other threads have open */
+        rp_close_fds_except(keepfds, nkeep);
 
         if(env)
             execvpe(path, args, env);
@@ -13177,6 +13204,9 @@ duk_ret_t duk_rp_forkpty(duk_context *ctx)
     pid = forkpty (&fd, 0, 0, 0);
 #endif
     if (pid == 0) {
+#ifndef _WIN32
+        rp_close_fds_except(NULL, 0);   /* the pty is its stdin/stdout/stderr */
+#endif
         if(env)
             execvpe(path, args, env);
         else

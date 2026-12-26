@@ -684,10 +684,11 @@ static void evloop_insert(duk_context *ctx, const char *evname, const char *fnam
 
         //if(action==2) printf("Sending delete %s for thread %d\n", fname, i);
 
-        RPTHR *thr=rpthread[i];
+        RPTHR *thr=__atomic_load_n(&rpthread[i], __ATOMIC_ACQUIRE);
         struct event_base *base;
 
-        if( ! RPTHR_TEST(thr, RPTHR_FLAG_IN_USE) || !thr->base )
+        /* a NULL slot is a thread being created by another thread */
+        if( !thr || ! RPTHR_TEST(thr, RPTHR_FLAG_IN_USE) || !thr->base )
             continue;
 
         base=thr->base;

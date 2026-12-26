@@ -29,7 +29,7 @@
 #include "rampart.h"
 
 /* this module's version; bump it when the module changes (see rampart.h) */
-RP_MODULE_VERSION("0.8.0");
+RP_MODULE_VERSION("0.8.1");
 
 #ifdef __CYGWIN__
 /* Cygwin pipes have text/binary mode issues with pickled binary data.
@@ -3777,8 +3777,23 @@ static PFI *check_fork()
             rp_debug_printf(4,"starting %s -c %s\n", rampart_exec, script);
             finfo->childpid = rpc_spawn(rampart_exec, hargv, &so);
         }
+#elif defined(__CYGWIN__)
+        finfo->childpid = fork();   /* the child sets its environment below */
 #else
-        finfo->childpid = fork();
+        /* The helper is given its two pipe ends BY NUMBER in the script
+         * text; rp_launch() keeps those and closes everything else, so the
+         * helper holds none of the other threads' connections or pipes. */
+        {
+            char script[1024];
+            char *hargv[] = { rampart_exec, "-c", script, NULL };
+            int keep[2];
+
+            keep[0] = par2child[0];
+            keep[1] = child2par[1];
+            sprintf(script, scr_txt, par2child[0], child2par[1], get_thread_num());
+            rp_debug_printf(4,"executing %s -c %s\n", rampart_exec, script);
+            finfo->childpid = rp_launch(rampart_exec, hargv, keep, 2);
+        }
 #endif
         if (finfo->childpid < 0)
         {
@@ -3788,7 +3803,7 @@ static PFI *check_fork()
         }
 
         if(finfo->childpid == 0)
-        { /* child is forked once then talks over pipes. */
+        { /* Cygwin only: elsewhere rp_launch() has already exec'd the child */
             char script[1024];
             setproctitle("rampart py_helper");
 
