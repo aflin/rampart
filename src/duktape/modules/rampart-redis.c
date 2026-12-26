@@ -18,7 +18,7 @@
 #include "rampart.h"
 
 /* this module's version; bump it when the module changes (see rampart.h) */
-RP_MODULE_VERSION("0.8.0");
+RP_MODULE_VERSION("0.8.1");
 #include "../../redis/rampart-redis.h"
 #include "../../redis/resp_protocol.h"
 #include "../../redis/resp_client.h"

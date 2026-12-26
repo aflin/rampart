@@ -18,7 +18,7 @@
 #include "rampart.h"
 
 /* this module's version; bump it when the module changes (see rampart.h) */
-RP_MODULE_VERSION("0.8.0");
+RP_MODULE_VERSION("0.8.1");
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/syscall.h>     /* SYS_close_range */

@@ -20,7 +20,7 @@
 #include "rampart.h"
 
 /* this module's version; bump it when the module changes (see rampart.h) */
-RP_MODULE_VERSION("0.8.0");
+RP_MODULE_VERSION("0.8.1");
 #include "rp_zip.h"
 
 /* From rampart-url.cpp.  Both return malloc()'d strings (or NULL on

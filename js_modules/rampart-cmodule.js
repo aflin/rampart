@@ -1,6 +1,6 @@
 "noTranspile";
 /* this module's version; bump it when the module changes, to the next release */
-var RP_MODULE_VERSION = "0.8.0";
+var RP_MODULE_VERSION = "0.8.1";
 
 var topfmt = `/* **************** Rampart C Module: %s%*s******************* *\\
 

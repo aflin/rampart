@@ -97,7 +97,7 @@ module.exports = {
     "rampart":            { in_bundle: true, files: ["bin/rampart"],
                             win:   { files: ["bin/rampart.exe"] },
                             notes: "the rampart executable" },
-    "texis-tools":        { in_bundle: true, version: "0.8.0",
+    "texis-tools":        { in_bundle: true, version: "0.8.1",
                             files: ["bin/addtable", "bin/backref", "bin/kdbfchk",
                                     "bin/metamorph", "bin/rex", "bin/texislockd",
                                     "bin/tsql"],
@@ -148,7 +148,7 @@ module.exports = {
     /* web_server/ (starter site + Mini IDE + docs) ships in the bundle.
        Only the Mini IDE is a core component: upgrades never touch the
        site scaffolding, which may by then be the user's own site. */
-    "web-server":         { in_bundle: true, version: "0.8.0",
+    "web-server":         { in_bundle: true, version: "0.8.1",
                             files: ["web_server/ide/", "web_server/mini-ide-conf.js",
                                     "web_server/start-mini-ide.sh"],
                             exclude: ["web_server/ide/html/docs", "web_server/ide/data/docs",
@@ -726,7 +726,7 @@ module.exports = {
     },
 
     "test": {
-        version: "0.8.0",
+        version: "0.8.1",
         kind:  "tar.gz",
         arch:  "indep",
         files: ["run_tests.sh", "test/"],

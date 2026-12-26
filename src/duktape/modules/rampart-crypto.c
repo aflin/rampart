@@ -39,7 +39,7 @@ static const EVP_MD *rc_md_from_name(const char *name);
 #include "rampart.h"
 
 /* this module's version; bump it when the module changes (see rampart.h) */
-RP_MODULE_VERSION("0.8.0");
+RP_MODULE_VERSION("0.8.1");
 
 /* Forward decl — used by kmac/cshake before the EC section where
  * it is defined. */
