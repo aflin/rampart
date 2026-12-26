@@ -1865,7 +1865,8 @@ install(CODE "execute_process( \
 # test files
 install(DIRECTORY DESTINATION "${CMAKE_INSTALL_PREFIX}/test")
 
-file(GLOB TEST_FILES
+# CONFIGURE_DEPENDS: re-glob on every build, so a new test file is installed
+file(GLOB TEST_FILES CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/test/*.js"
     "${CMAKE_SOURCE_DIR}/test/wiki_00"
 )

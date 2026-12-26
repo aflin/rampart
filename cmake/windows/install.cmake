@@ -121,7 +121,8 @@ install(DIRECTORY ${_rp_ws}/ DESTINATION web_server
         REGEX "^${_rp_ws}/(ide/)?[^/]*\\.pid$" EXCLUDE
         REGEX "^${_rp_ws}/logs/.*\\.log.*$" EXCLUDE)
 # tests: the scripts and their data, not what a run in the source tree left
-file(GLOB _rp_test_files ${CMAKE_SOURCE_DIR}/test/*.js ${CMAKE_SOURCE_DIR}/test/wiki_00)
+# CONFIGURE_DEPENDS: re-glob on every build, so a new test file is installed
+file(GLOB _rp_test_files CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/test/*.js ${CMAKE_SOURCE_DIR}/test/wiki_00)
 list(FILTER _rp_test_files EXCLUDE REGEX "\\.(transpiled|babel)\\.js$")
 install(FILES ${_rp_test_files} DESTINATION test)
 install(DIRECTORY ${CMAKE_SOURCE_DIR}/test/convtest ${CMAKE_SOURCE_DIR}/test/treesitter-tests
