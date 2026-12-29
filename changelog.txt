@@ -1,3 +1,17 @@
+rampart 0.8.2, rampart-sql 0.8.2
+    -rampart                Single-file bundles: require() of a folder
+                            (its index.js or package.json "main") now
+                            works inside a bundle, so a server app kept
+                            as apps/name/index.js is found there as it
+                            is on disk.  A bundled module that requires
+                            another is no longer run again on every
+                            require().
+    -rampart-sql            Windows: fixed database and table paths written
+                            with backslashes.  A database could not be
+                            opened or created by such a path, and
+                            addTable() gave the table the wrong name.
+                            Also fixed in tsql and addtable.
+
 rampart 0.8.1, rampart-server 0.8.1, rampart-net 0.8.1,
 rampart-sql 0.8.1, rampart-python 0.8.1
     -rampart                Fixed crashes on process.exit() or

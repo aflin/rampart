@@ -1004,6 +1004,71 @@ static int loader_idx_for_path(const char *path)
     return js_idx;
 }
 
+/* A directory named by require(), inside a single-file bundle's zip: its
+   package.json "main", else index.js, index.json or index.so -- what the
+   directory step in resolve_id() does for one on disk.  A zip has no
+   directories to stat, only names, so the candidates are looked up
+   directly, in the places a file would be.  -> the file's path
+   (":zip:/..."), or an empty path. */
+static RPPATH zip_dir_module(const char *request_id, const char *modpath)
+{
+    static const char *idx_suffixes[] = { "/index.js", "/index.json", "/index.so" };
+    RPPATH ret = {{0}}, pkg;
+    char cand[PATH_MAX];
+    size_t n = strlen(request_id), ci;
+
+    while (n > 1 && request_id[n - 1] == '/')
+        n--;
+    if (n + 16 >= sizeof(cand))
+        return ret;
+
+    snprintf(cand, sizeof(cand), "%.*s/package.json", (int)n, request_id);
+    pkg = rp_find_zip_path(cand, "modules/", "lib/rampart_modules/", modpath);
+    if (pkg.path[0])
+    {
+        const rp_zip_entry *e = rp_zip_resolve(pkg.path + 6);
+        unsigned char *buf = NULL;
+        size_t len = 0;
+
+        if (e && rp_zip_read(e, &buf, &len) == 0 && buf)
+        {
+            /* the same simple scan as try_pkg_main() */
+            const char *end = (const char *)buf + len, *m = NULL, *q;
+            size_t dirlen = strlen(pkg.path) - strlen("/package.json");
+
+            for (q = (const char *)buf; q + 6 <= end; q++)
+                if (!memcmp(q, "\"main\"", 6)) { m = q + 6; break; }
+            while (m && m < end && *m != '"') m++;
+            if (m && m < end)
+            {
+                for (q = ++m; q < end && *q != '"'; q++);
+                if (q < end && q > m && q - m < 200)
+                {
+                    snprintf(cand, sizeof(cand), "%.*s/%.*s", (int)dirlen, pkg.path, (int)(q - m), m);
+                    ret = rp_find_zip_path(cand, NULL);
+                    if (!ret.path[0] && strlen(cand) + 4 < sizeof(cand))
+                    {
+                        strcat(cand, ".js");            /* "main": "lib/foo" */
+                        ret = rp_find_zip_path(cand, NULL);
+                    }
+                }
+            }
+        }
+        free(buf);
+        if (ret.path[0])
+            return ret;
+    }
+
+    for (ci = 0; ci < sizeof(idx_suffixes) / sizeof(idx_suffixes[0]); ci++)
+    {
+        snprintf(cand, sizeof(cand), "%.*s%s", (int)n, request_id, idx_suffixes[ci]);
+        ret = rp_find_zip_path(cand, "modules/", "lib/rampart_modules/", modpath);
+        if (ret.path[0])
+            return ret;
+    }
+    return ret;
+}
+
 /* ===== Module dependency tracking =====
    Tracks which files a module depends on (via require()) so that
    when a submodule changes on disk, the parent is also reloaded.
@@ -1035,6 +1100,10 @@ static int check_deps_current(duk_context *ctx, duk_idx_t module_obj_idx)
         duk_pop_2(ctx);  /* key, value */
 
         if (!dep_path)
+            continue;
+
+        /* a module in a bundle's zip cannot change, and has no file to stat */
+        if (!strncmp(dep_path, ":zip:/", 6))
             continue;
 
         if (stat(dep_path, &sb) == -1) {
@@ -1151,7 +1220,7 @@ int duk_rp_check_module_deps(duk_context *ctx, const char *module_id)
 static RPPATH resolve_id(duk_context *ctx, const char *request_id)
 {
     char *id = NULL;
-    int module_loader_idx;
+    int module_loader_idx, zip_dir = 0;
     RPPATH rppath={0};
     size_t extlen=0;
     const char *modpath=NULL;
@@ -1300,6 +1369,12 @@ static RPPATH resolve_id(duk_context *ctx, const char *request_id)
             duk_concat(ctx, 2);
             if (rp_has_zip_payload)
                 rppath = rp_find_zip_path((char *)duk_get_string(ctx,-1), "modules/", "lib/rampart_modules/", modpath);
+            /* the name as given may be a directory in the bundle */
+            if (!strlen(rppath.path) && rp_has_zip_payload && !extlen)
+            {
+                rppath = zip_dir_module(request_id, modpath);
+                zip_dir = strlen(rppath.path) != 0;
+            }
             if (!strlen(rppath.path))
                 rppath = rp_find_path((char *)duk_get_string(ctx,-1), "modules/", "lib/rampart_modules/", modpath);
             id = (strlen(rppath.path))?rppath.path:NULL;
@@ -1307,6 +1382,9 @@ static RPPATH resolve_id(duk_context *ctx, const char *request_id)
         }
         if (id != NULL)
         {
+            /* an index.json or index.so has its own loader */
+            if (zip_dir)
+                module_loader_idx = loader_idx_for_path(rppath.path);
             break;
         }
     }

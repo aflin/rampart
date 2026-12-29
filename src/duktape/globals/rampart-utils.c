@@ -1225,6 +1225,9 @@ RPPATH rp_find_path_zip_vari(char *file, ...)
     if (!e) return ret;
     found:
 
+    /* a directory's own entry ("dir/") is not a file to load */
+    if (e->name_len && e->name[e->name_len - 1] == '/') return ret;
+
     /* synthesize an RPPATH the rest of the loader will be happy with.
        .so entries are handled by load_so_module: extracted to /tmp,
        dlopen'd, unlinked immediately. */

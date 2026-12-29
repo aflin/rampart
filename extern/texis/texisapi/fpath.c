@@ -33,6 +33,12 @@ extern char *getcwd ARGS((char *,int));
 #define MACROCHAR  '$'
 #define MSTARTCHAR '{'
 #define MENDCHAR   '}'
+#ifdef RP_TEXIS_POSIX_WIN
+/* native Windows: '\' is a path separator, not an escape */
+#  define FP_ISESC(c) 0
+#else
+#  define FP_ISESC(c) ((c)==PATH_ESC)
+#endif
 
 static void ssr ARGS((char *,int,int));
 /**********************************************************************/
@@ -97,7 +103,7 @@ char *end, save, *s;
 #endif
             }
          }
-      }else if(*src==PATH_ESC){
+      }else if(FP_ISESC(*src)){
 			src++;
 			if(*src=='\0') src--;
 			else           *dest= *src;
@@ -184,7 +190,7 @@ char *path;
 char *s, *d;
 
    for(s=d=path;*s!='\0';){
-      if(*s==PATH_ESC){
+      if(FP_ISESC(*s)){
 			s++;
 			if(*s!='\0') *(d++)= *(s++);
       }else if(*s=='.'){
@@ -238,6 +244,9 @@ int mybuf=0;
    }
    if(expandmacro(fn,buffer,buflen)!=0) goto zerr;
 	DEBUG(printf("after expandmacro: \"%s\"\n",buffer));
+#ifdef RP_TEXIS_POSIX_WIN
+   { char *bs; for(bs=buffer;*bs!='\0';bs++) if(*bs=='\\') *bs=PATH_SEP; }
+#endif
    if(expandhome(buffer,buflen)!=0) goto zerr;
 	DEBUG(printf("after expandhome: \"%s\"\n",buffer));
    if(expanddir(buffer,buflen)!=0) goto zerr;

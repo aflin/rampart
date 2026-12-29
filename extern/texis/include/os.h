@@ -915,7 +915,11 @@ extern int strnicmp ARGS((CONST char *d1, CONST char *s2, size_t n));
 #     define TX_PATH_SEP_REX_CHAR_CLASS_LEN     3
 #     define TX_PATH_SEP_REPLACE_EXPR "/"
 #     define TX_PATH_SEP_REPLACE_EXPR_LEN       1
-#     define TX_PATH_SEP_CHARS_S        PATH_SEP_S
+#     ifdef RP_TEXIS_POSIX_WIN  /* native Windows: '\\' separates too */
+#       define TX_PATH_SEP_CHARS_S      "/\\"
+#     else
+#       define TX_PATH_SEP_CHARS_S      PATH_SEP_S
+#     endif
 #  elif defined(MVS)
 #     define PATH_SEP   '.'
 #     define PATH_SEP_S "."
