@@ -2,7 +2,9 @@
 
 srcdir=`dirname $0`
 dbranch=""
-commitsecs=`(cd $srcdir && git log -1 --format=%cd --date=raw) | cut -d" " -f 1`
+# the last commit that changed texis itself (extern/texis), not the repo's
+# latest: otherwise every rampart commit changes tsql and rampart-sql
+commitsecs=`(cd $srcdir && git log -1 --format=%cd --date=raw -- ..) | cut -d" " -f 1`
 # Try and get the date of the commit.
 # If that fails, use the current time.
 if ! [[ "$commitsecs" =~ ^[0-9]+$ ]]; then
