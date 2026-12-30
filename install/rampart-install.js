@@ -119,6 +119,9 @@ for (var i = 2; i < argv.length; i++) {
         fail("unknown flag: " + a);
     else TARGETS.push(a);
 }
+/* before the default below fills FROM in: only a --from may override the
+   source an install's manifest names */
+var FROM_GIVEN = (FROM != null);
 
 if (!LIST && !UPGRADE && !TARGETS.length)
     fail("Usage: rampart --install <pkg> [<pkg> ...] [--prefix PATH] [--from DIR|URL] [--force]\n" +
@@ -166,10 +169,10 @@ if (platStr === "" || /^(Linux|Darwin|FreeBSD|Windows)(\s|$)/.test(platStr)) {
 var PLAT = platStr;
 
 /* ---------- defaults ---------- */
-/* FROM is a build-time placeholder substituted by mkrp at bundle time:
- *   production bundle -> https://rampart.dev/downloads/rampart-<ver>/<plat>/packages
- *   testing bundle    -> https://rampart.dev/downloads/testing/<plat>/packages
- * Override per-invocation with --from <url-or-dir>.
+/* FROM is a build-time placeholder that mkrp substitutes in the bundle's
+ * copy only (the installer-tools package ships it unsubstituted).  An
+ * install with bin/manifest.json uses the manifest's base instead (see
+ * loadEntries); --from <url-or-dir> overrides either.
  */
 
 if (FROM == null) {
@@ -189,7 +192,6 @@ if (fileExists(DIST_PATH)) {
     try { DIST = JSON.parse(readFile(DIST_PATH, true)); }
     catch (e) { fail("could not parse " + DIST_PATH + ": " + e.message); }
 }
-var FROM_GIVEN = (FROM != null);
 
 var manifest;
 function loadEntries() {
@@ -197,7 +199,7 @@ function loadEntries() {
     Object.keys(DIST.components).forEach(function (k) {
         manifest[k] = DIST.components[k].entry || {};
     });
-    if (!FROM_GIVEN) FROM = DIST.base;
+    if (!FROM_GIVEN && DIST.base) FROM = DIST.base;
 }
 if (DIST) {
     loadEntries();

@@ -105,7 +105,7 @@ module.exports = {
                                              "bin/metamorph.exe", "bin/rex.exe", "bin/texislockd.exe",
                                              "bin/tsql.exe"] },
                             notes: "texis command-line tools" },
-    "installer-tools":    { in_bundle: true, version: "0.8.0",
+    "installer-tools":    { in_bundle: true, version: "0.8.3",
                             files: ["bin/rampart-install.js", "bin/rampart-uninstall.js"],
                             from:  { "bin/rampart-install.js":   "install/rampart-install.js",
                                      "bin/rampart-uninstall.js": "install/uninstall.js" },
@@ -375,7 +375,7 @@ module.exports = {
     },
 
     "rampart-langtools": {
-        version: "0.8.0",
+        version: "0.8.3",
         kind:  "tar.gz",
         arch:  "dep",
         /* CPU (universal) langtools.  Per-platform naming:
@@ -478,7 +478,7 @@ module.exports = {
        armv7 platform, so `--install` on any other platform simply finds
        no such package. */
     "rampart-langtools-arm8a": {
-        version: "0.8.0",
+        version: "0.8.3",
         kind:  "tar.gz",
         arch:  "dep",
         files: ["modules/rampart-faiss_arm8a.so",
@@ -505,7 +505,7 @@ module.exports = {
        Built only for linux-*-x86_64 tiers; the `platforms` regex on each
        keeps them out of --list and refuses them on other platforms. */
     "rampart-langtools-cu11": {
-        version: "0.8.0",
+        version: "0.8.3",
         kind:  "tar.gz",
         arch:  "dep",
         /* onnx has no cu11 GPU runtime -- cu11 carries the CPU-floor
@@ -548,7 +548,7 @@ module.exports = {
     },
 
     "rampart-langtools-cu12": {
-        version: "0.8.0",
+        version: "0.8.3",
         kind:  "tar.gz",
         arch:  "dep",
         /* GPU onnx: the sibling modules/onnx-cu12/ runtime dir ships
@@ -632,7 +632,7 @@ module.exports = {
     },
 
     "rampart-langtools-cu13": {
-        version: "0.8.0",
+        version: "0.8.3",
         kind:  "tar.gz",
         arch:  "dep",
         /* GPU onnx: sibling modules/onnx-cu13/ dir ships verbatim; no
