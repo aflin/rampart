@@ -362,6 +362,9 @@ searches the following locations by default:</p>
 <li><code class="docutils literal notranslate"><span class="pre">/usr/local/bin/chromium</span></code> (FreeBSD, alternate name)</li>
 <li><code class="docutils literal notranslate"><span class="pre">/Applications/Google</span> <span class="pre">Chrome.app/Contents/MacOS/Google</span> <span class="pre">Chrome</span></code></li>
 <li><code class="docutils literal notranslate"><span class="pre">/Applications/Chromium.app/Contents/MacOS/Chromium</span></code></li>
+<li>On Windows, Google Chrome, Chromium or Microsoft Edge where their
+installers put them.  Edge comes with Windows, so there is normally
+nothing to install.</li>
 </ul>
 <p>Passing <code class="docutils literal notranslate"><span class="pre">{executablePath:</span> <span class="pre">&quot;...&quot;}</span></code> to <code class="docutils literal notranslate"><span class="pre">launch()</span></code> overrides the
 search.</p>
@@ -556,14 +559,24 @@ matches Puppeteer.</p>
 </div>
 <div class="section" id="cleanup-of-launched-chrome-on-script-exit">
 <h3>Cleanup of launched Chrome on script exit<a class="headerlink" href="#cleanup-of-launched-chrome-on-script-exit" title="Permalink to this headline">¶</a></h3>
-<p><code class="docutils literal notranslate"><span class="pre">launch()</span></code> registers a Duktape finalizer on the returned
-<code class="docutils literal notranslate"><span class="pre">Browser</span></code> that fires on heap destruction — covering
-<code class="docutils literal notranslate"><span class="pre">process.exit()</span></code>, <code class="docutils literal notranslate"><span class="pre">SIGTERM</span></code>, <code class="docutils literal notranslate"><span class="pre">SIGINT</span></code>, parse errors, and
-natural end-of-script.  If <code class="docutils literal notranslate"><span class="pre">browser.close()</span></code> was not called
-before the script exited, Chrome is killed and the temporary
-<code class="docutils literal notranslate"><span class="pre">userDataDir</span></code> is removed.  This is best-effort: <code class="docutils literal notranslate"><span class="pre">SIGKILL</span></code> or
-segfault skips finalizers, so a <code class="docutils literal notranslate"><span class="pre">try</span></code>/<code class="docutils literal notranslate"><span class="pre">finally</span></code> around
-<code class="docutils literal notranslate"><span class="pre">browser.close()</span></code> remains the most reliable shutdown.</p>
+<p>If a script ends without calling <code class="docutils literal notranslate"><span class="pre">browser.close()</span></code> — through an
+uncaught error, <code class="docutils literal notranslate"><span class="pre">process.exit()</span></code>, <code class="docutils literal notranslate"><span class="pre">SIGTERM</span></code> or <code class="docutils literal notranslate"><span class="pre">SIGINT</span></code> —
+Chrome is killed and the temporary <code class="docutils literal notranslate"><span class="pre">userDataDir</span></code> is removed.</p>
+<p>A script that merely reaches its last line does not exit while a
+launched browser is open; it keeps running until
+<code class="docutils literal notranslate"><span class="pre">browser.close()</span></code> is called or it is stopped.</p>
+<p>The same happens, within a few seconds, if the script is ended in a
+way that gives it no chance to clean up, such as <code class="docutils literal notranslate"><span class="pre">SIGKILL</span></code> or a
+crash.  A small shell process started with Chrome watches for this.
+If everything on the system or in a container is killed at once, the
+watcher dies as well; Chrome does too, but its
+<code class="docutils literal notranslate"><span class="pre">/tmp/rampart-chromeview-*</span></code> directory may remain.</p>
+<p>On Windows there is no such process: the system itself ends Chrome when
+the script’s process ends.  The temporary directory of a script that was
+killed is removed the next time a script calls <code class="docutils literal notranslate"><span class="pre">launch()</span></code>.</p>
+<p>In versions through 0.8.3 Chrome was left running in all of these
+cases.  Scripts that must work there should call
+<code class="docutils literal notranslate"><span class="pre">browser.close()</span></code> from a <code class="docutils literal notranslate"><span class="pre">finally</span></code> block.</p>
 <p>Browsers obtained via <code class="docutils literal notranslate"><span class="pre">connect()</span></code> are intentionally left alone.
 The module did not launch Chrome and does not assume ownership of
 the process.</p>
@@ -604,7 +617,12 @@ launch.  Auto-located from the candidate list under
 <a class="reference internal" href="#prerequisites">Prerequisites</a> if omitted.</li>
 <li><code class="docutils literal notranslate"><span class="pre">userDataDir</span></code> - a <span class="green">String</span>.  Chrome’s profile
 directory.  If omitted, a fresh temporary directory is created
-and cleaned up automatically on <code class="docutils literal notranslate"><span class="pre">browser.close()</span></code>.</li>
+and cleaned up automatically on <code class="docutils literal notranslate"><span class="pre">browser.close()</span></code>.
+A temporary profile is opened with <code class="docutils literal notranslate"><span class="pre">--password-store=basic</span></code>, so
+that Chrome does not wait for the desktop keyring.  That flag is not
+set for a directory given here, because cookies already saved there
+through the keyring would become unreadable; add it with <code class="docutils literal notranslate"><span class="pre">args</span></code> if
+the first page is slow to load.</li>
 <li><code class="docutils literal notranslate"><span class="pre">args</span></code> - an <span class="green">Array</span> of <span class="green">String</span>s.  Additional
 Chrome command-line flags.</li>
 </ul>

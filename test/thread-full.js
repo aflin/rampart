@@ -194,6 +194,23 @@ t("terminate - forcibly shuts down a thread kept alive by onGet", function(){
     return true;
 });
 
+/* A persistent thread left open must not keep the main heap's finalizers
+   from running when the process exits. */
+[["uncaught error", "throw new Error('on purpose');", 1],
+ ["process.exit()", "process.exit(3);", 3]].forEach(function(c){
+    t("exit with a persistent thread open runs finalizers - " + c[0], function(){
+        var r = rampart.utils.exec(process.installPathExec, {timeout: 20000}, "-c",
+            "var u=rampart.utils, o={};"
+          + "Duktape.fin(o, function(){ u.fprintf(u.stdout, 'FINALIZED'); u.fflush(u.stdout); });"
+          + "var thr=new rampart.thread(true);"
+          + "thr.exec(function(){ setInterval(function(){}, 100); });"
+          + "u.sleep(0.2);" + c[1]);
+        t.mustEq(r.exitStatus, c[2], "exit status");
+        t.mustEq(r.stdout, "FINALIZED", "finalizer output");
+        return true;
+    });
+});
+
 /* =================== thr.getId / getCurrentId =================== */
 
 t("getId / getCurrentId - thread id consistency", function(){
@@ -311,6 +328,27 @@ t("del - returns the value and removes it from the clipboard", function(){
     return true;
 });
 
+/* in a separate rampart: a wait that never ends would stop the tests here */
+t("del - without a timeout does not wait", function(){
+    var r = exec(process.installPathExec, "-c",
+        'rampart.utils.printf("%J", rampart.thread.del("nokey") === undefined)', {timeout: 5000});
+    t.must(!r.timedOut, "it waited");
+    t.mustEq(r.stdout, "true", "returns undefined");
+    return true;
+});
+
+t("a timed wait ends on time while other keys keep changing", function(){
+    var src = 'var t = rampart.thread, u = rampart.utils, thr = new t(), i, s, late = 0;'
+      + 'thr.exec(function() { for (var e = Date.now() + 2000; Date.now() < e; rampart.utils.sleep(0.001)) rampart.thread.put("other", e); });'
+      + 'u.sleep(0.1);'
+      + 'for (i = 0; i < 20; i++) { s = Date.now(); t.get("nokey", 50); if (Date.now() - s > 500) late++; }'
+      + 'u.printf("late=%d", late);';
+    var r = exec(process.installPathExec, "-c", src, {timeout: 15000});
+    t.must(!r.timedOut, "a wait never ended");
+    t.mustEq(r.stdout, "late=0", "waits that took too long");
+    return true;
+});
+
 /* =================== waitfor =================== */
 
 t("waitfor - times out and returns undefined when no update", function(){
@@ -353,7 +391,7 @@ t("lock - trylock true when free, false when held by another thread", function()
     thr.exec(function(lock){
         lock.lock();
         rampart.thread.put("lk_held", 1);
-        rampart.thread.waitfor("lk_release", 5000);
+        rampart.thread.get("lk_release", 5000);
         lock.unlock();
         rampart.thread.put("lk_released", 1);
     }, lk);

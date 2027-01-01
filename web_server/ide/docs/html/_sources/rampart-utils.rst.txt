@@ -1430,7 +1430,9 @@ Where:
 
    *  ``background`` - :green:`Boolean`.  Whether to execute detached and return
       immediately.  If ``true``, ``stdout`` and ``stderr`` below will be set to ``null``.  Any ``timeout``
-      value is ignored.
+      value is ignored.  What the program writes to its standard output and
+      error is discarded.  (Through version 0.8.3 these were closed instead,
+      except on Windows, which kept some programs from starting.)
 
    *  ``keepFds`` - :green:`Array` of :green:`Numbers`.  File descriptors
       (e.g. from :ref:`open() <rampart-utils:open>`) that the program may
@@ -1458,6 +1460,11 @@ Where:
       executable.  If arguments are also given as positional parameters to
       ``exec()``, the positional arguments come first, followed by the
       arguments from this :green:`Array`.
+
+   *  ``windowsEndWithParent`` - :green:`Boolean`.  Windows only; ignored on
+      other systems.  If ``true``, the program, and any program it starts,
+      is ended by Windows when this process ends, even if this process is
+      killed or crashes.  Useful with ``background``.  Default ``false``.
 
    *  ``changeDirectory`` - :green:`String`.  Change the working directory
       to value before executing.
@@ -1632,7 +1639,8 @@ shell
 Execute :green:`String` in a shell.  Equivalent to
 ``rampart.utils.exec(shell, "-c", shellcmd);``, where ``shell`` is the
 first of these that exists: ``$SHELL``, ``/bin/bash``, ``/bin/sh``.  If
-none is found, an error is thrown.
+none is found, an error is thrown.  On Windows ``cmd.exe`` runs the command
+unless ``$SHELL`` names a POSIX shell, such as Git's ``bash``.
 
 Usage:
 

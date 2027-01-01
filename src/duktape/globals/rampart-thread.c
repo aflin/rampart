@@ -2428,7 +2428,19 @@ static duk_ret_t _thread_waitfor(duk_context *ctx, const char *key, const char *
         clock_gettime(CLOCK_REALTIME, &ts);
         //timespec_get(&ts, TIME_UTC);
         tmcur = ts.tv_sec *1000 + ts.tv_nsec/1000000;
-        to -= (int)( tmcur - timemarker );
+        if(to > -1)
+        {
+            /* out of time; a negative value would make poll() wait forever */
+            if(tmcur > timemarker && tmcur - timemarker >= (uint64_t)to)
+            {
+                free(waitkey);
+                onget_stash_flush(thr, stash, nstash);
+                closepipes_unless_onget;
+                return 0;
+            }
+            if(tmcur > timemarker)
+                to -= (int)( tmcur - timemarker );
+        }
         timemarker = tmcur;
     }
 }
@@ -2461,8 +2473,8 @@ duk_ret_t rp_thread_del(duk_context *ctx)
         CBLOCKLOCK;;
 
     ret = _thread_get_del(ctx, (char *)key, GET_DEL);
-    if(!ret && !duk_is_undefined(ctx,0))
-        ret = _thread_waitfor(ctx, key, "get", GET_DEL, EARLY_LOCK);
+    if(!ret && !duk_is_undefined(ctx,1))
+        ret = _thread_waitfor(ctx, key, "del", GET_DEL, EARLY_LOCK);
     else if (!duk_is_undefined(ctx,1)) // if ret && defined
         CBLOCKUNLOCK;;
 
@@ -3549,15 +3561,15 @@ static void terminate_break_cb(evutil_socket_t fd, short events, void *arg)
 /* Inner helper: terminate one worker.  Caller MUST hold THRLOCK.
    Returns 1 if a terminate was issued, 0 if not eligible / already
    terminating.  Idempotent.  Skips server threads (RPTHR_FLAG_SERVER)
-   and threads marked KEEP_OPEN.                                       */
-static int rp_thread_terminate_locked(RPTHR *thr)
+   and, unless the process is exiting, threads marked KEEP_OPEN.       */
+static int rp_thread_terminate_locked(RPTHR *thr, int exiting)
 {
     struct timeval imm = {0, 0};
     if (!thr || !RPTHR_TEST(thr, RPTHR_FLAG_IN_USE) || !thr->base)
         return 0;
     if (RPTHR_TEST(thr, RPTHR_FLAG_SERVER))
         return 0;  /* server threads never exit */
-    if (RPTHR_TEST(thr, RPTHR_FLAG_KEEP_OPEN))
+    if (!exiting && RPTHR_TEST(thr, RPTHR_FLAG_KEEP_OPEN))
         return 0;  /* explicit user override */
     if (RPTHR_TESTSET(thr, RPTHR_FLAG_TERMINATING))
         return 0;  /* already terminating */
@@ -3574,7 +3586,9 @@ static int rp_thread_terminate_locked(RPTHR *thr)
     return 1;
 }
 
-/* Public: terminate all eligible child workers.  Called from duk_rp_exit
+/* Public: terminate all child workers but server threads.  KEEP_OPEN ones
+   too: left running, they held duk_rp_exit to its 2s cap and _exit(), which
+   skips every finalizer on the main heap.  Called from duk_rp_exit
    (process.exit shutdown path) to replace the older drain-via-pump
    approach.  Each worker's do_thread_setup post-loop will sweep its
    queued events (without firing JS) and call rp_close_thread, which
@@ -3584,7 +3598,7 @@ void rp_thread_terminate_children(void)
     int i;
     THRLOCK;
     for (i = 1; i < nrpthreads; i++)
-        (void)rp_thread_terminate_locked(rpthread[i]);
+        (void)rp_thread_terminate_locked(rpthread[i], 1);
     THRUNLOCK;
 }
 
@@ -3606,7 +3620,7 @@ static duk_ret_t terminate_thread(duk_context *ctx)
         return 0;
 
     THRLOCK;
-    (void)rp_thread_terminate_locked(rpthread[thrno]);
+    (void)rp_thread_terminate_locked(rpthread[thrno], 0);
     THRUNLOCK;
 
     /* The worker frees this slot as it exits and a new thread may reuse it.

@@ -1483,7 +1483,13 @@ function _workerMain(args)
         }
     }
 
-    ws = wnet.wsConnect({
+    /* what _spinUpWorker() is waiting for: true, or {error: why} */
+    function connectFailed(err) {
+        thread.put(ch + ".fatal", String(err));
+        if (!wsReady) thread.put(ch + ".ready", {error: String(err)});
+    }
+
+    try { ws = wnet.wsConnect({
         url: wsUrl,
         /* Send a ping every 10s; rampart-net closes the socket after
          * 3 unanswered pings (~30s), so an ungracefully-exited chrome
@@ -1496,9 +1502,7 @@ function _workerMain(args)
                 thread.put(ch + ".ready", true);
             },
             message: onMessage,
-            error: function(err) {
-                thread.put(ch + ".fatal", String(err));
-            },
+            error: connectFailed,
             close: function() {
                 /* Fire the browser-level 'disconnected' event before the
                  * clipboard signal so main-thread subscribers always see
@@ -1508,7 +1512,8 @@ function _workerMain(args)
                 thread.put(ch + ".closed", true);
             }
         }
-    });
+    }); }
+    catch(e) { connectFailed(e); return; }
 
     /* One handler for all main-thread requests; picks a procedure and
      * replies once it finishes. */
@@ -1717,6 +1722,8 @@ function _callCdp(ch, method, params, sessionId, evMethod, evSession, cb) {
  *  Chrome launcher
  * ------------------------------------------------------------------ */
 
+var _isWindows = /^(?:[^;]*; *)?Windows/i.test(rampart.buildPlatform);
+
 var _chromeCandidates = [
     /* Linux — distro packages */
     "/usr/bin/google-chrome-stable",
@@ -1734,6 +1741,17 @@ var _chromeCandidates = [
     "/Applications/Chromium.app/Contents/MacOS/Chromium"
 ];
 
+/* Windows: for all users or just this one; Edge, always there, is last */
+if (_isWindows) _chromeCandidates = [
+    ["ProgramFiles",      "Google/Chrome/Application/chrome.exe"],
+    ["ProgramFiles(x86)", "Google/Chrome/Application/chrome.exe"],
+    ["LOCALAPPDATA",      "Google/Chrome/Application/chrome.exe"],
+    ["LOCALAPPDATA",      "Chromium/Application/chrome.exe"],
+    ["ProgramFiles(x86)", "Microsoft/Edge/Application/msedge.exe"],
+    ["ProgramFiles",      "Microsoft/Edge/Application/msedge.exe"]
+].filter(function(c) { return process.env[c[0]]; })
+ .map(function(c) { return process.env[c[0]].replace(/\\/g, "/") + "/" + c[1]; });
+
 function _locateChrome(override) {
     if (override) {
         if (!utils.stat(override))
@@ -1746,11 +1764,82 @@ function _locateChrome(override) {
     throw new Error("no chrome/chromium found; pass {executablePath: '...'}");
 }
 
+/* Remove a directory and what is in it.  Windows keeps the files of a process
+ * that was just ended locked for a moment, so there it may take a few tries. */
+function _rmTree(dir) {
+    if (!_isWindows) {
+        try { utils.shell("rm -rf " + dir); } catch(e) {}
+        return;
+    }
+    for (var i = 0; i < 20 && utils.stat(dir); i++) {
+        if (i) utils.sleep(0.1);
+        try {
+            utils.exec("cmd.exe", {args:
+                ["/d", "/c", "rmdir", "/s", "/q", dir.replace(/\//g, "\\")]});
+        } catch(e) {}
+    }
+}
+
+/* Remove a temporary profile, and nothing else */
+function _rmProfile(dir) {
+    if (/\/rampart-chromeview-\d+-\d+-\d+$/.test(dir)) _rmTree(dir);
+}
+
+/* Windows has no watcher (see _watchScript) to remove the profile of a rampart
+ * that was killed, so the next launch does.  The name holds rampart's pid. */
+function _rmDeadProfiles(tmp) {
+    utils.readDir(tmp).forEach(function(name) {
+        var m = /^rampart-chromeview-(\d+)-\d+-\d+$/.exec(name);
+        if (m && !utils.kill(parseInt(m[1], 10), 0)) _rmProfile(tmp + "/" + name);
+    });
+}
+
 function _mkUserDataDir() {
-    var path = "/tmp/rampart-chromeview-" + process.getpid() + "-" + (Date.now())
+    var tmp = "/tmp";
+    if (_isWindows) {
+        /* only rampart knows "/tmp" there; chrome needs the real path */
+        tmp = utils.realPath(tmp);
+        try { _rmDeadProfiles(tmp); } catch(e) {}
+    }
+    var path = tmp + "/rampart-chromeview-" + process.getpid() + "-" + (Date.now())
              + "-" + Math.floor(Math.random()*1e6);
     utils.mkdir(path);
     return path;
+}
+
+/* Chrome is started through this script: sh leaves a watcher behind, then
+ * becomes chrome (same pid).  When rampart or chrome is gone, however that
+ * happened, the watcher ends what is left of chrome and removes the profile.
+ * $1 = rampart's pid, $2 = the temporary profile or "", the rest = chrome.
+ * exec()'s `background' starts a new process group, so `kill 0' reaches the
+ * watcher, chrome and chrome's helper processes only.  On FreeBSD the helpers
+ * outlive chrome, and may write to the profile again after it was removed.
+ * Not for Windows, where a shell has pids of its own: exec()'s
+ * windowsEndWithParent makes the system end chrome instead. */
+var _watchScript =
+    'rp=$1; dir=$2; shift 2; c=$$\n'
+  + '(\n'
+  + '  trap "" HUP INT TERM\n'
+  + '  while kill -0 $rp && kill -0 $c; do sleep 1; done\n'
+  + '  if kill $c; then\n'
+  + '    for i in 1 2 3; do sleep 1; kill -0 $c || break; done\n'
+  + '    kill -9 $c\n'
+  + '  fi\n'
+  + '  kill 0\n'
+  + '  [ -z "$dir" ] || { rm -rf "$dir"; sleep 1; rm -rf "$dir"; }\n'
+  + '  kill -9 0\n'
+  + ') </dev/null >/dev/null 2>&1 &\n'
+  + 'exec "$@" >/dev/null 2>&1\n';
+
+/* Is the browser that wrote this DevToolsActivePort file still there?  The
+ * ws path is unique to it, so another program on that port does not count. */
+function _portFileLive(file) {
+    try {
+        var l = utils.readFile(file, true).split("\n");
+        var r = curl.fetch("http://127.0.0.1:" + parseInt(l[0], 10) + "/json/version",
+                           {maxTime: 2});
+        return r.status === 200 && !!l[1] && r.text.indexOf(utils.trim(l[1])) >= 0;
+    } catch(e) { return false; }
 }
 
 /* Spawn chrome as a child process, return {pid, wsEndpoint, userDataDir, cleanup}.
@@ -1770,6 +1859,11 @@ function _launchChromeProc(opts) {
         "--disable-background-networking",
         "--disable-sync"
     ];
+    /* Without this chrome waits on the desktop keyring to open its cookie
+     * store, which can stall the first page load for a minute or more.
+     * Not for a caller's profile: cookies saved there through the keyring
+     * would become unreadable. */
+    if (ownedUserDataDir) flags.push("--password-store=basic");
     if (opts.headless !== false) {
         flags.push("--headless=new");
         flags.push("--hide-scrollbars");
@@ -1777,12 +1871,41 @@ function _launchChromeProc(opts) {
     }
     if (opts.args) flags = flags.concat(opts.args);
 
-    var ret = utils.exec(exe, {background: true, args: flags});
-    if (!ret || !ret.pid)
-        throw new Error("failed to spawn chrome: " + exe);
-    var pid = ret.pid;
-
+    /* chrome leaves this behind in a profile that was used before, and the
+     * old port would be taken for the new one.  If a browser still has the
+     * profile open the file is good: chrome hands over to that browser. */
     var portFile = userDataDir + "/DevToolsActivePort";
+    if (utils.stat(portFile) && !_portFileLive(portFile)) utils.rmFile(portFile);
+
+    var pid = 0;
+
+    /* Ask chrome to exit, give its subprocesses a moment to go away, then
+     * force-kill if needed.  Skipping the wait races the rm -rf against
+     * chrome's zygote/renderer processes still writing to the profile. */
+    function cleanup() {
+        if (pid) {
+            try { utils.kill(pid, 15); } catch(e) {}
+            for (var i = 0; i < 20 && utils.kill(pid, 0); i++) utils.sleep(0.05);
+            if (utils.kill(pid, 0)) {
+                try { utils.kill(pid, 9); utils.sleep(0.1); } catch(e) {}
+            }
+        }
+        if (ownedUserDataDir) _rmProfile(userDataDir);
+    }
+
+    var ret;
+    if (_isWindows)
+        ret = utils.exec(exe, {background: true, windowsEndWithParent: true, args: flags});
+    else
+        ret = utils.exec("/bin/sh", {background: true, args:
+            ["-c", _watchScript, "rampart-chromeview", String(process.getpid()),
+             ownedUserDataDir ? userDataDir : "", exe].concat(flags)});
+    if (!ret || !ret.pid) {
+        cleanup();
+        throw new Error("failed to spawn chrome: " + exe);
+    }
+    pid = ret.pid;
+
     var deadline = Date.now() + 15000;
     var portInfo = null;
     while (Date.now() < deadline) {
@@ -1799,12 +1922,13 @@ function _launchChromeProc(opts) {
         } catch(e) {}
         /* Detect early exit of chrome */
         if (!utils.kill(pid, 0)) {
+            cleanup();
             throw new Error("chrome exited before debug port became ready");
         }
         utils.sleep(0.05);
     }
     if (!portInfo) {
-        try { utils.kill(pid, 15); } catch(e) {}
+        cleanup();
         throw new Error("chrome failed to start (no DevToolsActivePort after 15s)");
     }
 
@@ -1813,20 +1937,7 @@ function _launchChromeProc(opts) {
         wsEndpoint:  "ws://127.0.0.1:" + portInfo.port + portInfo.wsPath,
         httpEndpoint:"http://127.0.0.1:" + portInfo.port,
         userDataDir: userDataDir,
-        cleanup: function() {
-            /* Ask chrome to exit, give its subprocesses a moment to go
-             * away, then force-kill if needed.  Skipping the wait races
-             * the rm -rf against chrome's zygote/renderer processes
-             * still writing to the profile. */
-            try { utils.kill(pid, 15); } catch(e) {}
-            for (var i = 0; i < 20 && utils.kill(pid, 0); i++) utils.sleep(0.05);
-            if (utils.kill(pid, 0)) {
-                try { utils.kill(pid, 9); utils.sleep(0.1); } catch(e) {}
-            }
-            if (ownedUserDataDir && /\/tmp\/rampart-chromeview-/.test(userDataDir)) {
-                try { utils.shell("rm -rf " + userDataDir); } catch(e) {}
-            }
-        }
+        cleanup:     cleanup
     };
 }
 
@@ -1858,8 +1969,9 @@ function Browser(opts) {
 
     /* Best-effort cleanup on script exit.  Duktape finalizers fire on
      * heap destruction, which `duk_rp_exit` invokes for process.exit(),
-     * SIGTERM/SIGINT (via rampart's sigint_handler), parse errors, and
-     * natural end-of-script.  We only register this for browsers we
+     * SIGTERM/SIGINT (via rampart's sigint_handler) and uncaught errors.
+     * Reaching the end of the script does not exit: the worker thread
+     * keeps it running until close().  We only register this for browsers we
      * launched ourselves — `connect()` leaves the chrome process alone.
      * Idempotent: skipped if browser.close() or disconnect() already ran. */
     if (this._proc && typeof Duktape !== "undefined"
@@ -4789,8 +4901,11 @@ function _spinUpWorker(wsUrl) {
     thr.exec(_workerMain, {channel: channel, wsUrl: wsUrl});
     /* Wait for the worker to signal the ws handshake is done. */
     var ready = rampart.thread.del(channel + ".ready", 15000);
-    if (ready === undefined) {
-        var err = rampart.thread.del(channel + ".fatal", 0);
+    if (ready !== true) {
+        var err = rampart.thread.del(channel + ".fatal", 0) || (ready && ready.error);
+        /* the worker's subscriptions keep it, and so the script, running
+         * until it is told to shut down */
+        rampart.thread.put(channel + ".shutdown", Date.now());
         try { thr.close(); } catch(e) {}
         throw new Error("rampart-chromeview: failed to connect to Chrome"
                         + (err ? " ("+err+")" : ""));
@@ -4800,8 +4915,10 @@ function _spinUpWorker(wsUrl) {
 
 function launch(opts) {
     opts = opts || {};
-    var proc = _launchChromeProc(opts);
-    var w = _spinUpWorker(proc.wsEndpoint);
+    var proc = _launchChromeProc(opts), w;
+    /* no Browser exists yet to clean up after a failed connection */
+    try { w = _spinUpWorker(proc.wsEndpoint); }
+    catch(e) { proc.cleanup(); throw e; }
     var b = new Browser({
         channel: w.channel,
         thread:  w.thread,
@@ -6414,6 +6531,7 @@ function defaultArgs(opts) {
         "--disable-sync"
     ];
     if (opts.userDataDir) flags.push("--user-data-dir=" + opts.userDataDir);
+    else flags.push("--password-store=basic");
     if (opts.headless !== false) {
         flags.push("--headless=new");
         flags.push("--hide-scrollbars");
@@ -8328,24 +8446,8 @@ if (_ismod) {
 function _runSelfTests() {
     rampart.globalize(rampart.utils);
 
-    var chrome_candidates = [
-        "/usr/bin/google-chrome-stable",
-        "/usr/bin/google-chrome",
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-        "/snap/bin/chromium",
-        "/usr/local/bin/chrome",        /* FreeBSD: pkg install chromium */
-        "/usr/local/bin/chromium",
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/Applications/Chromium.app/Contents/MacOS/Chromium"
-    ];
-    function find_chrome() {
-        for (var i = 0; i < chrome_candidates.length; i++)
-            if (stat(chrome_candidates[i])) return chrome_candidates[i];
-        return null;
-    }
-
-    var chrome_bin = find_chrome();
+    var chrome_bin = null;
+    try { chrome_bin = _locateChrome(process.env.CHROME_PATH); } catch(e) {}
     if (!chrome_bin) {
         printf("chromeview: SKIPPING self-tests (no chrome/chromium found; "
              + "install `chromium` or `google-chrome` to run these tests)\n");
@@ -8371,7 +8473,7 @@ function _runSelfTests() {
 
     function cleanup() {
         try { browser.close(); } catch(e) {}
-        try { shell("rm -rf " + tmpdir); } catch(e) {}
+        _rmTree(tmpdir);
     }
 
     function testFeature(name, test, error) {
@@ -9168,7 +9270,7 @@ function _runSelfTests() {
             && typeof chrome.networkConditions["Slow 3G"].downloadThroughput === "number");
 
     testFeature("chrome.executablePath finds chromium", function() {
-        var p = chrome.executablePath();
+        var p = chrome.executablePath(process.env.CHROME_PATH);
         return typeof p === "string" && stat(p);
     });
 
@@ -9226,7 +9328,7 @@ function _runSelfTests() {
     testFeature("browser.version / userAgent", function() {
         var v = browser.version();
         var ua = browser.userAgent();
-        return typeof v === "string" && /HeadlessChrome|Chrom/.test(v)
+        return typeof v === "string" && /Chrom|Edg/.test(v)
             && typeof ua === "string" && /Chrome/.test(ua);
     });
 
@@ -9422,7 +9524,7 @@ function _runSelfTests() {
          * Uses isConnected() — which checks the worker's clipboard flag
          * directly — so this works in sync mode without depending on
          * main's event loop running. */
-        var b2 = chrome.launch({headless: true});
+        var b2 = chrome.launch({headless: true, executablePath: chrome_bin});
         var pid = b2.process().pid;
         kill(pid, 9);
         var t0 = Date.now();
@@ -9779,7 +9881,7 @@ function _runSelfTests() {
     + "  }\n"
     + "\n"
     + "  /* 20) Browser.on('disconnected') fires on Browser.close. */\n"
-    + "  var b3 = await chrome.launch({headless: true});\n"
+    + "  var b3 = await chrome.launch({headless: true, executablePath:\"" + chrome_bin + "\"});\n"
     + "  var dcSeen = false;\n"
     + "  b3.on(\"disconnected\", function(){ dcSeen = true; });\n"
     + "  await b3.close();\n"
@@ -9821,7 +9923,7 @@ function _runSelfTests() {
         testFeature("browser.close shuts down cleanly",
             function() { browser.close(); return true; });
 
-        try { shell("rm -rf " + tmpdir); } catch(e) {}
+        _rmTree(tmpdir);
         printf("chromeview: all self-tests passed.\n");
     }
 

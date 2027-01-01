@@ -265,7 +265,9 @@ event loop is empty and a parent thread is otherwise ready to exit.</p>
 <p>Normally at the end of a script, the main thread’s event loop waits for
 any child threads to finish pending events and allow it to exit.  This
 option thus requires an explicit <a class="reference internal" href="#thr-close">thr.close()</a> for a parent thread to
-completely exit.</p>
+completely exit.  It does not hold up <code class="docutils literal notranslate"><span class="pre">process.exit()</span></code>, an uncaught
+error in the main script, <code class="docutils literal notranslate"><span class="pre">SIGINT</span></code> or <code class="docutils literal notranslate"><span class="pre">SIGTERM</span></code>, which end
+persistent threads too.</p>
 <p>Alternatively, an <code class="docutils literal notranslate"><span class="pre">options</span></code> <span class="green">Object</span> may be passed with the
 following keys:</p>
 <blockquote>

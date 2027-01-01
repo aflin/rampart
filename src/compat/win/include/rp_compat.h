@@ -675,6 +675,8 @@ int   rpc_getitimer(int which, struct itimerval *cur);
 #define RPC_SPAWN_NEW_GROUP 0x2  /* own process group (Ctrl-C not forwarded) */
 #define RPC_SPAWN_VERBATIM  0x4  /* argv[1..] joined with spaces, unquoted
                                     (Node's windowsVerbatimArguments; for cmd.exe /c) */
+#define RPC_SPAWN_END_WITH_US 0x8 /* ended by Windows when this process ends,
+                                     however that happens (also if killed) */
 
 typedef struct rpc_spawn_opts {
     int stdin_fd, stdout_fd, stderr_fd;

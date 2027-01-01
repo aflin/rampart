@@ -5893,6 +5893,12 @@ duk_ret_t duk_rp_exec_raw(duk_context *ctx)
     if(duk_get_prop_string(ctx, -1, "windowsVerbatimArguments"))
         verbatim_args = REQUIRE_BOOL(ctx, -1, "exec(): windowsVerbatimArguments must be a Boolean");
     duk_pop(ctx);
+
+    /* Windows ends the program when this process ends, even if it is killed */
+    int end_with_us = 0;
+    if(duk_get_prop_string(ctx, -1, "windowsEndWithParent"))
+        end_with_us = REQUIRE_BOOL(ctx, -1, "exec(): windowsEndWithParent must be a Boolean");
+    duk_pop(ctx);
 #endif
 
 /*
@@ -6005,6 +6011,8 @@ duk_ret_t duk_rp_exec_raw(duk_context *ctx)
         so.envp = env;
         if (verbatim_args)
             so.flags |= RPC_SPAWN_VERBATIM;
+        if (end_with_us)
+            so.flags |= RPC_SPAWN_END_WITH_US;
         if (background)
         {
             /* what the double fork achieves: a detached process */
@@ -6151,6 +6159,17 @@ duk_ret_t duk_rp_exec_raw(duk_context *ctx)
             rp_fclose(stdin);
             rp_fclose(stdout);
             rp_fclose(stderr);
+            /* not left closed: the next files the program opens would become
+               its stdout and stderr, and some (chrome) refuse to start */
+            {
+                int nfd = open("/dev/null", O_RDWR);
+                if (nfd > -1)
+                {
+                    dup2(nfd, STDOUT_FILENO);
+                    dup2(nfd, STDERR_FILENO);
+                    if (nfd > STDERR_FILENO) close(nfd);
+                }
+            }
         }
         else
         {
@@ -6599,6 +6618,24 @@ duk_ret_t duk_rp_exec(duk_context *ctx)
     return duk_rp_exec_raw(ctx);
 }
 
+#ifdef _WIN32
+/* 1 unless $SHELL is unset or names a Windows shell, which does not take -c
+   as sh does.  Windows' ssh server sets it to cmd.exe or powershell.exe. */
+static int win_posix_shell(const char *sh)
+{
+    static const char *const winsh[] = { "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe" };
+    const char *p, *base = sh;
+    size_t i;
+
+    if (!sh || !*sh) return 0;
+    for (p = sh; *p; p++)
+        if (*p == '/' || *p == '\\') base = p + 1;
+    for (i = 0; i < sizeof(winsh) / sizeof(*winsh); i++)
+        if (!strcasecmp(base, winsh[i])) return 0;
+    return 1;
+}
+#endif
+
 duk_ret_t duk_rp_shell(duk_context *ctx)
 {
     duk_idx_t sidx=0;
@@ -6616,7 +6653,7 @@ duk_ret_t duk_rp_shell(duk_context *ctx)
        /usr/bin/bash, which rpc_spawn finds as bash on PATH); otherwise
        cmd.exe /d /s /c "command", passed verbatim because cmd does its own
        parsing. */
-    if (!getenv("SHELL") || !rpc_program_exists(getenv("SHELL")))
+    if (!win_posix_shell(getenv("SHELL")) || !rpc_program_exists(getenv("SHELL")))
     {
         const char *cmdexe = getenv("ComSpec");
         duk_idx_t top, i, opts = -1;

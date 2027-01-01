@@ -4158,6 +4158,27 @@ out:
     return 0;
 }
 
+/* The job for RPC_SPAWN_END_WITH_US children.  Its only handle is held here
+   and never closed, so Windows closes it, and ends the processes in it, when
+   this process is gone.  Called with spawn_lock held. */
+static HANDLE end_with_us_job(void)
+{
+    static HANDLE job = NULL;
+
+    if (!job && (job = CreateJobObjectW(NULL, NULL)))
+    {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION li;
+        memset(&li, 0, sizeof(li));
+        li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li)))
+        {
+            CloseHandle(job);
+            job = NULL;
+        }
+    }
+    return job;
+}
+
 pid_t rpc_spawn(const char *file, char *const argv[], const rpc_spawn_opts *o)
 {
     static const rpc_spawn_opts defaults = RPC_SPAWN_OPTS_INIT;
@@ -4398,13 +4419,19 @@ pid_t rpc_spawn(const char *file, char *const argv[], const rpc_spawn_opts *o)
     }
     /* a child we keep is started suspended, so that it is in its job (see
        rpc_kill_tree) before it can start anything itself */
-    if (!detach) cflags |= CREATE_SUSPENDED;
+    if (!detach || (o->flags & RPC_SPAWN_END_WITH_US)) cflags |= CREATE_SUSPENDED;
     ok = CreateProcessW(batch ? comspec : app, cmd, NULL, NULL, nlist > 0, cflags,
                         env, wcwd, &si.StartupInfo, &pi);
     if (!ok) err = GetLastError();
-    else if (!detach)
+    else if (cflags & CREATE_SUSPENDED)
     {
-        if ((job = CreateJobObjectW(NULL, NULL)))
+        /* first, so that the job made below is nested in this one */
+        if (o->flags & RPC_SPAWN_END_WITH_US)
+        {
+            HANDLE ours = end_with_us_job();
+            if (ours) AssignProcessToJobObject(ours, pi.hProcess);
+        }
+        if (!detach && (job = CreateJobObjectW(NULL, NULL)))
         {
             /* no limits, and none of ours inherited as a surprise: a
                program that asks to leave the job (browsers, launchers)

@@ -226,6 +226,31 @@ if(_hasShell)
 else
     testFeature("shell", "skipping (no shell)");
 
+/* Windows' ssh server sets SHELL to cmd.exe or powershell.exe */
+if(/^(?:[^;]*; *)?Windows/.test(rampart.buildPlatform))
+    testFeature("shell with a Windows $SHELL",function(){
+        var old=process.env.SHELL, ok;
+        setenv("SHELL", "c:\\windows\\system32\\cmd.exe");
+        ok=trim(shell("echo hello").stdout)=="hello";
+        setenv("SHELL", "powershell.exe");
+        ok=ok && trim(shell("echo hello").stdout)=="hello";
+        if(old===undefined) unsetenv("SHELL");
+        else setenv("SHELL", old);
+        return ok;
+    });
+
+
+if(_hasShell)
+    testFeature("exec/bkgrnd can write to stdout/stderr",function(){
+        var f=process.scriptPath+"/bkgrnd-out.tmp", i, ok;
+        exec("sh", "-c", 'echo a && echo b >&2 && echo ok > "$1"', "sh", f, {background:true});
+        for(i=0;i<100 && !stat(f);i++) sleep(0.05);
+        ok=!!stat(f);
+        if(ok) rmFile(f);
+        return ok;
+    });
+else
+    testFeature("exec/bkgrnd can write to stdout/stderr", "skipping (no shell)");
 
 if(_hasShell)
     testFeature("exec/bkgrnd/kill",function(){

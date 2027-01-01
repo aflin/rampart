@@ -1633,7 +1633,9 @@ signal.  Valid if <code class="docutils literal notranslate"><span class="pre">b
 or <code class="docutils literal notranslate"><span class="pre">false</span></code> and a <code class="docutils literal notranslate"><span class="pre">timeout</span></code> value is set.</li>
 <li><code class="docutils literal notranslate"><span class="pre">background</span></code> - <span class="green">Boolean</span>.  Whether to execute detached and return
 immediately.  If <code class="docutils literal notranslate"><span class="pre">true</span></code>, <code class="docutils literal notranslate"><span class="pre">stdout</span></code> and <code class="docutils literal notranslate"><span class="pre">stderr</span></code> below will be set to <code class="docutils literal notranslate"><span class="pre">null</span></code>.  Any <code class="docutils literal notranslate"><span class="pre">timeout</span></code>
-value is ignored.</li>
+value is ignored.  What the program writes to its standard output and
+error is discarded.  (Through version 0.8.3 these were closed instead,
+except on Windows, which kept some programs from starting.)</li>
 <li><code class="docutils literal notranslate"><span class="pre">keepFds</span></code> - <span class="green">Array</span> of <span class="green">Numbers</span>.  File descriptors
 (e.g. from <a class="reference internal" href="#open"><span class="std std-ref">open()</span></a>) that the program may
 also inherit.  By default it is given only its standard input, output
@@ -1655,6 +1657,10 @@ binary data output.</li>
 executable.  If arguments are also given as positional parameters to
 <code class="docutils literal notranslate"><span class="pre">exec()</span></code>, the positional arguments come first, followed by the
 arguments from this <span class="green">Array</span>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">windowsEndWithParent</span></code> - <span class="green">Boolean</span>.  Windows only; ignored on
+other systems.  If <code class="docutils literal notranslate"><span class="pre">true</span></code>, the program, and any program it starts,
+is ended by Windows when this process ends, even if this process is
+killed or crashes.  Useful with <code class="docutils literal notranslate"><span class="pre">background</span></code>.  Default <code class="docutils literal notranslate"><span class="pre">false</span></code>.</li>
 <li><code class="docutils literal notranslate"><span class="pre">changeDirectory</span></code> - <span class="green">String</span>.  Change the working directory
 to value before executing.</li>
 <li><code class="docutils literal notranslate"><span class="pre">cd</span></code> - Alias for <code class="docutils literal notranslate"><span class="pre">changeDirectory</span></code> .</li>
@@ -1807,7 +1813,8 @@ as well.</dd>
 <p>Execute <span class="green">String</span> in a shell.  Equivalent to
 <code class="docutils literal notranslate"><span class="pre">rampart.utils.exec(shell,</span> <span class="pre">&quot;-c&quot;,</span> <span class="pre">shellcmd);</span></code>, where <code class="docutils literal notranslate"><span class="pre">shell</span></code> is the
 first of these that exists: <code class="docutils literal notranslate"><span class="pre">$SHELL</span></code>, <code class="docutils literal notranslate"><span class="pre">/bin/bash</span></code>, <code class="docutils literal notranslate"><span class="pre">/bin/sh</span></code>.  If
-none is found, an error is thrown.</p>
+none is found, an error is thrown.  On Windows <code class="docutils literal notranslate"><span class="pre">cmd.exe</span></code> runs the command
+unless <code class="docutils literal notranslate"><span class="pre">$SHELL</span></code> names a POSIX shell, such as Git’s <code class="docutils literal notranslate"><span class="pre">bash</span></code>.</p>
 <p>Usage:</p>
 <div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">ret</span> <span class="o">=</span> <span class="nx">rampart</span><span class="p">.</span><span class="nx">utils</span><span class="p">.</span><span class="nx">shell</span><span class="p">(</span><span class="nx">shellcmd</span><span class="p">[,</span> <span class="nx">options</span><span class="p">]);</span>
 </pre></div>

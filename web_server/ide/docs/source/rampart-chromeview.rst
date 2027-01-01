@@ -112,6 +112,10 @@ Prerequisites
 
   * ``/Applications/Chromium.app/Contents/MacOS/Chromium``
 
+  * On Windows, Google Chrome, Chromium or Microsoft Edge where their
+    installers put them.  Edge comes with Windows, so there is normally
+    nothing to install.
+
   Passing ``{executablePath: "..."}`` to ``launch()`` overrides the
   search.
 
@@ -335,14 +339,28 @@ matches Puppeteer.
 Cleanup of launched Chrome on script exit
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``launch()`` registers a Duktape finalizer on the returned
-``Browser`` that fires on heap destruction — covering
-``process.exit()``, ``SIGTERM``, ``SIGINT``, parse errors, and
-natural end-of-script.  If ``browser.close()`` was not called
-before the script exited, Chrome is killed and the temporary
-``userDataDir`` is removed.  This is best-effort: ``SIGKILL`` or
-segfault skips finalizers, so a ``try``/``finally`` around
-``browser.close()`` remains the most reliable shutdown.
+If a script ends without calling ``browser.close()`` — through an
+uncaught error, ``process.exit()``, ``SIGTERM`` or ``SIGINT`` —
+Chrome is killed and the temporary ``userDataDir`` is removed.
+
+A script that merely reaches its last line does not exit while a
+launched browser is open; it keeps running until
+``browser.close()`` is called or it is stopped.
+
+The same happens, within a few seconds, if the script is ended in a
+way that gives it no chance to clean up, such as ``SIGKILL`` or a
+crash.  A small shell process started with Chrome watches for this.
+If everything on the system or in a container is killed at once, the
+watcher dies as well; Chrome does too, but its
+``/tmp/rampart-chromeview-*`` directory may remain.
+
+On Windows there is no such process: the system itself ends Chrome when
+the script's process ends.  The temporary directory of a script that was
+killed is removed the next time a script calls ``launch()``.
+
+In versions through 0.8.3 Chrome was left running in all of these
+cases.  Scripts that must work there should call
+``browser.close()`` from a ``finally`` block.
 
 Browsers obtained via ``connect()`` are intentionally left alone.
 The module did not launch Chrome and does not assume ownership of
@@ -394,6 +412,11 @@ Where:
   * ``userDataDir`` - a :green:`String`.  Chrome's profile
     directory.  If omitted, a fresh temporary directory is created
     and cleaned up automatically on ``browser.close()``.
+    A temporary profile is opened with ``--password-store=basic``, so
+    that Chrome does not wait for the desktop keyring.  That flag is not
+    set for a directory given here, because cookies already saved there
+    through the keyring would become unreadable; add it with ``args`` if
+    the first page is slow to load.
 
   * ``args`` - an :green:`Array` of :green:`String`\ s.  Additional
     Chrome command-line flags.

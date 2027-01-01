@@ -148,7 +148,7 @@ module.exports = {
     /* web_server/ (starter site + Mini IDE + docs) ships in the bundle.
        Only the Mini IDE is a core component: upgrades never touch the
        site scaffolding, which may by then be the user's own site. */
-    "web-server":         { in_bundle: true, version: "0.8.1",
+    "web-server":         { in_bundle: true, version: "0.8.4",
                             files: ["web_server/ide/", "web_server/mini-ide-conf.js",
                                     "web_server/start-mini-ide.sh"],
                             exclude: ["web_server/ide/html/docs", "web_server/ide/data/docs",
@@ -225,7 +225,7 @@ module.exports = {
     },
 
     "rampart-chromeview": {
-        version: "0.8.0",
+        version: "0.8.4",
         kind:  "js",
         arch:  "indep",
         files: ["modules/rampart-chromeview.js"],
@@ -726,7 +726,7 @@ module.exports = {
     },
 
     "test": {
-        version: "0.8.1",
+        version: "0.8.4",
         kind:  "tar.gz",
         arch:  "indep",
         files: ["run_tests.sh", "test/"],

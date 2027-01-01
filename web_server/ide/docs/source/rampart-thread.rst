@@ -69,7 +69,9 @@ new rampart.thread()
     Normally at the end of a script, the main thread's event loop waits for
     any child threads to finish pending events and allow it to exit.  This
     option thus requires an explicit `thr.close()`_ for a parent thread to
-    completely exit.
+    completely exit.  It does not hold up ``process.exit()``, an uncaught
+    error in the main script, ``SIGINT`` or ``SIGTERM``, which end
+    persistent threads too.
 
     Alternatively, an ``options`` :green:`Object` may be passed with the
     following keys:

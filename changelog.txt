@@ -1,3 +1,34 @@
+rampart 0.8.4, rampart-chromeview 0.8.4
+    -rampart-chromeview     Better management of a launched Chrome's
+                            lifetime: it is closed when the script ends,
+                            exits or is killed, and when launch() fails,
+                            instead of being left running with its
+                            temporary profile.  On Windows it is ended
+                            with rampart even if rampart is killed.
+    -rampart                process.exit() now also ends threads made with
+                            new rampart.thread(true), so finalizers run at
+                            exit (they were skipped, and exit took 2
+                            seconds longer).  A program started in the
+                            background with exec() gets /dev/null for its
+                            output instead of closed output, which some
+                            programs, such as Chrome, would not start
+                            with.  Fixed timed thread waits that could
+                            block forever.
+
+rampart 0.8.3, rampart-langtools 0.8.3
+    -rampart-langtools      llama.cpp updated from b13258 to b13806, in the
+                            CPU and all CUDA builds.  Model downloads no
+                            longer keep a corrupt partial file when the
+                            server answers with an error, so a later
+                            download does not resume from bad data.  The
+                            model catalog is refreshed.
+    -rampart                rampart --install and --upgrade now always use
+                            the download location recorded in the
+                            install's manifest.  An install whose
+                            installer had been replaced from the
+                            installer-tools package looked for
+                            "@@FROM_URL@@" and failed.
+
 rampart 0.8.2, rampart-sql 0.8.2
     -rampart                Single-file bundles: require() of a folder
                             (its index.js or package.json "main") now
