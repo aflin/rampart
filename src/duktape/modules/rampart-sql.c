@@ -29,7 +29,7 @@
 #include "rampart.h"
 
 /* this module's version; bump it when the module changes (see rampart.h) */
-RP_MODULE_VERSION("0.8.3");
+RP_MODULE_VERSION("0.8.4");
 #include "rp_zip.h"
 #include "api3.h"
 #include "../globals/csv_parser.h"

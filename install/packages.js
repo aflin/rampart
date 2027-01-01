@@ -97,7 +97,7 @@ module.exports = {
     "rampart":            { in_bundle: true, files: ["bin/rampart"],
                             win:   { files: ["bin/rampart.exe"] },
                             notes: "the rampart executable" },
-    "texis-tools":        { in_bundle: true, version: "0.8.3",
+    "texis-tools":        { in_bundle: true, version: "0.8.4",
                             files: ["bin/addtable", "bin/backref", "bin/kdbfchk",
                                     "bin/metamorph", "bin/rex", "bin/texislockd",
                                     "bin/tsql"],

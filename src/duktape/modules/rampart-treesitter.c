@@ -43,7 +43,7 @@
 #include "rampart.h"
 
 /* this module's version; bump it when the module changes (see rampart.h) */
-RP_MODULE_VERSION("0.8.1");
+RP_MODULE_VERSION("0.8.4");
 #include <tree_sitter/api.h>
 #include <string.h>
 #include <stdlib.h>

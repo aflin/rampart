@@ -24,7 +24,7 @@ else
 	dbranch=`echo "$dbranch-$branch"`
 fi
 
-cat << EOF > texver.c
+cat << EOF > texver.c.new
 #include "txcoreconfig.h"
 const long TxSeconds = $commitsecs;
 
@@ -36,3 +36,10 @@ TXtexisver()
 }
 
 EOF
+# replace texver.c only when it changed: rewriting it every build recompiles
+# it and relinks tsql and rampart-sql, which gives them a new UUID on macOS
+if cmp -s texver.c.new texver.c; then
+	rm -f texver.c.new
+else
+	mv -f texver.c.new texver.c
+fi
