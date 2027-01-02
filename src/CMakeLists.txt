@@ -1295,138 +1295,22 @@ add_dependencies(libpython cp_python)
 add_dependencies(rampart-python openssl)
 
 
-##############  GRAPHICSMAGICK MODULE (optional)  ##############
+##############  GRAPHICSMAGICK MODULE  ##############
 
-# Try brew --prefix first (needed on x86_64 macOS where bin may not be in PATH)
-set(GM_CONFIG "")
-if(APPLE)
-    execute_process(
-        COMMAND brew --prefix graphicsmagick
-        OUTPUT_VARIABLE GM_BREW_PREFIX
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        RESULT_VARIABLE GM_BREW_RESULT
-        ERROR_QUIET
-    )
-    if(GM_BREW_RESULT EQUAL 0 AND NOT "${GM_BREW_PREFIX}" STREQUAL "")
-        set(GM_CONFIG "${GM_BREW_PREFIX}/bin/GraphicsMagickWand-config")
-        if(NOT EXISTS "${GM_CONFIG}")
-            # config tool may be in the Cellar, not symlinked
-            file(GLOB GM_CONFIG_GLOB "${GM_BREW_PREFIX}/../graphicsmagick/*/bin/GraphicsMagickWand-config")
-            if(GM_CONFIG_GLOB)
-                list(GET GM_CONFIG_GLOB 0 GM_CONFIG)
-            else()
-                set(GM_CONFIG "")
-            endif()
-        endif()
-    endif()
-endif()
-
-# Fall back to PATH lookup
-if("${GM_CONFIG}" STREQUAL "")
-    find_program(GM_CONFIG_PATH
-        NAMES GraphicsMagickWand-config
-        PATHS /usr/local/bin /usr/bin /opt/homebrew/bin
-    )
-    if(GM_CONFIG_PATH)
-        set(GM_CONFIG "${GM_CONFIG_PATH}")
-    endif()
-endif()
-
-if("${GM_CONFIG}" STREQUAL "")
-    execute_process(
-        COMMAND bash -c "which GraphicsMagickWand-config"
-        OUTPUT_VARIABLE GM_CONFIG
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        RESULT_VARIABLE GM_CONFIG_RESULT
-    )
-    if(NOT GM_CONFIG_RESULT EQUAL 0)
-        set(GM_CONFIG "")
-    endif()
-endif()
-
-if(NOT "${GM_CONFIG}" STREQUAL "")
-    # Query compile flags and link flags separately.  Combining them and
-    # feeding the merged list to both target_compile_options and
-    # target_link_libraries makes clang warn that -l/-L args are unused
-    # at compile time.
-    execute_process(
-        COMMAND bash -c "${GM_CONFIG} --cppflags"
-        OUTPUT_VARIABLE GM_CPPFLAGS
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-    )
-    execute_process(
-        COMMAND bash -c "${GM_CONFIG} --ldflags --libs"
-        OUTPUT_VARIABLE GM_LDFLAGS
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-    )
-
-    add_library(rampart-graphicsmagick SHARED
-        duktape/modules/rampart-graphicsmagick.c
-    )
-
-    separate_arguments(GM_CPPFLAGS_LIST UNIX_COMMAND "${GM_CPPFLAGS}")
-    separate_arguments(GM_LDFLAGS_LIST  UNIX_COMMAND "${GM_LDFLAGS}")
-
-    # On macOS, add libtool path for ltdl
-    if(APPLE)
-        execute_process(
-            COMMAND brew --prefix libtool
-            OUTPUT_VARIABLE LIBTOOL_PREFIX
-            OUTPUT_STRIP_TRAILING_WHITESPACE
-            RESULT_VARIABLE LIBTOOL_RESULT
-            ERROR_QUIET
-        )
-        if(LIBTOOL_RESULT EQUAL 0 AND NOT "${LIBTOOL_PREFIX}" STREQUAL "")
-            list(APPEND GM_LDFLAGS_LIST "-L${LIBTOOL_PREFIX}/lib")
-        endif()
-    endif()
-
-    target_compile_options(rampart-graphicsmagick PRIVATE ${GM_CPPFLAGS_LIST})
-    target_link_libraries(rampart-graphicsmagick ${GM_LDFLAGS_LIST})
-
-    # RPATH so the rampart-graphicsmagick package can ship
-    # libGraphicsMagickWand + its transitive deps in <prefix>/lib/ and
-    # rampart-graphicsmagick.so finds them there on a vanilla install.
-    # On macOS the loader-relative token is @loader_path; on ELF
-    # platforms it's $ORIGIN.
-    if(APPLE)
-        set(GM_RPATH "@loader_path/../lib")
-    else()
-        set(GM_RPATH "\$ORIGIN/../lib")
-    endif()
-    set_target_properties(rampart-graphicsmagick PROPERTIES
-        INSTALL_RPATH "${GM_RPATH}"
-        BUILD_RPATH   "${GM_RPATH}"
-    )
-
-    if(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
-          string(REGEX REPLACE "^-I" "" GM_INCLUDE_DIR "${GM_CPPFLAGS}")
-          target_include_directories(rampart-graphicsmagick PRIVATE
-              ${PROJECT_SOURCE_DIR}/src/include
-              ${GM_INCLUDE_DIR}
-          )
-    else()
-          target_include_directories(rampart-graphicsmagick PRIVATE
-              ${PROJECT_SOURCE_DIR}/src/include
-          )
-    endif()
-
-    set(HAVE_GRAPHICSMAGICK TRUE)
-    message("-- GraphicsMagick found: ${GM_CONFIG}")
-else()
-    set(HAVE_GRAPHICSMAGICK FALSE)
-    message("")
-    message("  ************************************************************")
-    message("  *  WARNING: GraphicsMagick libraries not found.            *")
-    message("  *  rampart-graphicsmagick module will NOT be built.        *")
-    message("  *                                                          *")
-    message("  *  To install:                                             *")
-    message("  *    Debian/Ubuntu: sudo apt install libgraphicsmagick1-dev*")
-    message("  *    macOS:        brew install graphicsmagick             *")
-    message("  *    FreeBSD:      pkg install GraphicsMagick              *")
-    message("  ************************************************************")
-    message("")
-endif()
+# The module does not link GraphicsMagick: it opens the system's library, or
+# the one built in extern/graphicsmagick, when it is first used (gm_load() in
+# rampart-graphicsmagick.c).  It is compiled with that build's headers, so no
+# GraphicsMagick need be installed to build it.
+add_library(rampart-graphicsmagick SHARED
+    duktape/modules/rampart-graphicsmagick.c
+)
+add_dependencies(rampart-graphicsmagick rp_gm_graphicsmagick rp_gm_lib)
+target_include_directories(rampart-graphicsmagick PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/include
+    ${RP_GM_INCLUDE_DIR}
+)
+target_link_libraries(rampart-graphicsmagick ${CMAKE_DL_LIBS})
+set(HAVE_GRAPHICSMAGICK TRUE)
 
 ###TREE-SITTER###
 # Grammars live INSIDE this module's .so, not in the main rampart binary.
@@ -1704,6 +1588,10 @@ install(TARGETS
 
 if(HAVE_GRAPHICSMAGICK)
     install(TARGETS rampart-graphicsmagick DESTINATION "${CMAKE_INSTALL_PREFIX}/modules/")
+    # the GraphicsMagick built here, used where the system has none
+    install(TARGETS rp_gm_lib LIBRARY DESTINATION "${CMAKE_INSTALL_PREFIX}/lib/")
+    install(DIRECTORY "${RP_GM_CONFIG_SRC}/"
+            DESTINATION "${CMAKE_INSTALL_PREFIX}/lib/graphicsmagick-rampart")
 endif()
 
 install(
@@ -2110,6 +1998,7 @@ install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/modu
 install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/modules/rampart-whatwg.so\")")
 install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/modules/rampart-intl.so\")")
 install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/modules/rampart-graphicsmagick.so\")")
+install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/lib/$<TARGET_FILE_NAME:rp_gm_lib>\")")
 install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/bin/rampart\")")
 install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/bin/tsql\")")
 install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/bin/addtable\")")

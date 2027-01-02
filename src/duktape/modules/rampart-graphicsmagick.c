@@ -118,6 +118,28 @@
 RP_MODULE_VERSION("0.8.5");
 #include <wand/magick_wand.h>
 #include <magick/list.h>
+/* in the library, not in its public headers (used by identify()) */
+extern MagickExport const char *OrientationTypeToString(const OrientationType orientation_type) MAGICK_FUNC_CONST;
+MagickExport const char *CompositeOperatorToString(const CompositeOperator composite_op);
+MagickExport const char* CompressionTypeToString(const CompressionType compression_type);
+#ifndef _WIN32
+/* GraphicsMagick is not linked: gm_load() opens a library and fills rp_gmf,
+   and the header makes each function name a call through it. */
+#include <dlfcn.h>
+#include <stdarg.h>
+#include "rampart-graphicsmagick-lib.h"
+struct rp_gm_functions rp_gmf;
+#endif
+
+/* which GraphicsMagick library is in use: require("rampart-gm").library */
+static struct
+{
+    const char *source;        /* "system", "bundled" or "named" */
+    char path[PATH_MAX];
+    char version[32];
+    char why[2048];            /* why the others were passed over */
+} gmlib;
+
 #ifdef _WIN32
 #include <windows.h>   /* GetModuleHandleA, GetModuleFileNameA */
 
@@ -259,6 +281,41 @@ static void free_arguments(char **argv, int argc, char *argstr, int freeargs)
         free(argstr);
     if(argv)
         free(argv);
+}
+
+/* -level is black,white,gamma here, whatever the library: GraphicsMagick
+   before 1.3.50 wants black,gamma,white.  Returns the value to pass, to be
+   freed, or NULL to pass it as it is (one number, or not three at most).
+   Two numbers are always made three: 1.3.50 itself misreads a white point
+   in percent when the gamma is left out. */
+static char *gm_level_arg(const char *val)
+{
+    const char *p1, *p2, *p3;
+    int maj = 0, min = 0, pat = 0, neworder;
+    size_t l1, l2, l3;
+    char *out = NULL;
+
+    if (!(p1 = strpbrk(val, ",/")))
+        return NULL;
+    p2 = p1 + 1;
+    p3 = strpbrk(p2, ",/");
+    if (p3 && strpbrk(p3 + 1, ",/"))
+        return NULL;
+    sscanf(gmlib.version, "%d.%d.%d", &maj, &min, &pat);
+    neworder = maj > 1 || (maj == 1 && (min > 3 || (min == 3 && pat >= 50)));
+    l1 = (size_t)(p1 - val);
+    l2 = p3 ? (size_t)(p3 - p2) : strlen(p2);
+    l3 = p3 ? strlen(p3 + 1) : 3;
+    if (p3)
+        p3++;
+    else
+        p3 = "1.0";
+    REMALLOC(out, l1 + l2 + l3 + 3);
+    if (neworder)
+        sprintf(out, "%.*s,%.*s,%.*s", (int) l1, val, (int) l2, p2, (int) l3, p3);
+    else
+        sprintf(out, "%.*s,%.*s,%.*s", (int) l1, val, (int) l3, p3, (int) l2, p2);
+    return out;
 }
 
 static duk_ret_t mogrify(duk_context *ctx)
@@ -484,6 +541,24 @@ static duk_ret_t mogrify(duk_context *ctx)
         char **cargv=NULL;
         int ci;
 
+        for(ci=0; ci+1<argc; ci++)
+        {
+            char *lv;
+
+            if(strcmp(argv[ci], "-level") || !(lv = gm_level_arg(argv[ci+1])))
+                continue;
+            if(!freeargs)
+            {
+                /* the string form's arguments point into argstr: own them */
+                int k;
+                for(k=0; k<argc; k++)
+                    argv[k]=strdup(argv[k]);
+                freeargs=1;
+            }
+            free(argv[ci+1]);
+            argv[ci+1]=lv;
+        }
+
         save  = MagickGetImageIndex(wand);
         count = getcount(wand);
 
@@ -579,6 +654,29 @@ static duk_ret_t mogrify(duk_context *ctx)
     return 1;//this
 }
 
+/* An image format the library in use was built without: GraphicsMagick
+   then writes the image in the format it was read in, under the name
+   asked for (a PNG called photo.heic).  Refuse instead. */
+static void gm_check_write_format(duk_context *ctx, const char *fmt, const char *func)
+{
+    static const char *optional[] = { "heic", "heif", "avif", "jxl", "jp2", "j2k", "j2c",
+                                      "jpc", "pgx", "jbig", "jbg", "wmf", "webp", "tiff", "tif", NULL };
+    ExceptionInfo ex;
+    int i, known;
+
+    for (i = 0; optional[i]; i++)
+        if (!strcasecmp(optional[i], fmt))
+            break;
+    if (!optional[i])
+        return;
+    GetExceptionInfo(&ex);
+    known = GetMagickInfo(fmt, &ex) != NULL;
+    DestroyExceptionInfo(&ex);
+    if (!known)
+        RP_THROW(ctx, "gm.%s - the GraphicsMagick library in use (%s%s%s) cannot write %s images",
+                 func, gmlib.source ? gmlib.source : "", gmlib.version[0] ? " " : "", gmlib.version, optional[i]);
+}
+
 static duk_ret_t save(duk_context *ctx)
 {
     MagickWand *wand, *cwand;
@@ -599,7 +697,9 @@ static duk_ret_t save(duk_context *ctx)
 
     //MagickSetImageIndex(wand,0);
     ext = strrchr(fn,'.');
-    
+    if(ext && !strchr(ext, '/'))
+        gm_check_write_format(ctx, ext + 1, "save");
+
     /*if(MagickNextImage(wand))*/
     if(ext && !strcasecmp(".gif", ext) && getcount(wand)>1)
     {
@@ -1049,9 +1149,6 @@ static void push_parsed_desc(duk_context *ctx, char *buf, size_t blen)
 #define False 0
 #define Min(x,y)  (((x) < (y)) ? (x) : (y))
 
-extern MagickExport const char *OrientationTypeToString(const OrientationType orientation_type) MAGICK_FUNC_CONST;
-MagickExport const char *CompositeOperatorToString(const CompositeOperator composite_op);
-MagickExport const char* CompressionTypeToString(const CompressionType compression_type);
 
 static void rp_describe_image(duk_context *ctx, Image *image, const MagickBool verbose)
 {
@@ -2082,6 +2179,263 @@ static duk_ret_t gm_open(duk_context *ctx)
 /* **************************************************
    Initialize module
    ************************************************** */
+static void gm_set_version(void)
+{
+    unsigned long n = 0;
+    const char *v = GetMagickVersion(&n);
+
+    /* "GraphicsMagick 1.3.50 2026-..." */
+    gmlib.version[0] = '\0';
+    if (v && (v = strchr(v, ' ')) != NULL)
+    {
+        size_t len = strcspn(++v, " ");
+        if (len >= sizeof gmlib.version)
+            len = sizeof gmlib.version - 1;
+        memcpy(gmlib.version, v, len);
+        gmlib.version[len] = '\0';
+    }
+}
+
+#ifndef _WIN32
+static const char *gm_fn_names[] = {
+#define RP_GM_FN(name) #name,
+    RP_GM_FUNCTIONS
+#undef RP_GM_FN
+    NULL
+};
+
+static void gm_why(const char *path, const char *fmt, ...)
+{
+    size_t len = strlen(gmlib.why);
+    va_list ap;
+
+    if (len + 8 >= sizeof gmlib.why)
+        return;
+    len += snprintf(gmlib.why + len, sizeof gmlib.why - len, "\n  %s: ", path);
+    if (len >= sizeof gmlib.why)
+        return;
+    va_start(ap, fmt);
+    vsnprintf(gmlib.why + len, sizeof gmlib.why - len, fmt, ap);
+    va_end(ap);
+}
+
+/* This module reads GraphicsMagick's structs directly, and MagickWand's
+   through a copy of its private definition.  Check on a real wand and
+   image that the library lays them out as the headers here do: each ends
+   in a signature, which is only found if all before it is the same size. */
+static const char *gm_layout_check(void)
+{
+    MagickWand *wand = NewMagickWand();
+    rpMW *rw = (rpMW *) wand;
+    const char *ret = NULL;
+
+    if (!wand)
+        return "cannot make a wand";
+    if (rw->signature != MagickSignature || strncmp(rw->id, "MagickWand", 10) ||
+        rw->exception.signature != MagickSignature ||
+        !rw->image_info || rw->image_info->signature != MagickSignature)
+        ret = "its MagickWand is not laid out as this module expects";
+    else if (!MagickReadImage(wand, "xc:white") || !rw->images)
+        ret = "it cannot make an image";
+    else if (rw->images->signature != MagickSignature || rw->images->columns != 1 ||
+             rw->images->rows != 1 || rw->images->next)
+        ret = "its Image is not laid out as this module expects";
+    DestroyMagickWand(wand);
+    return ret;
+}
+
+/* Where the library about to be tried reads its configuration files
+   (delegates.mgk, type.mgk ...).  A path the user set is left alone.
+   The bundled library gets the directory shipped beside it, whose
+   delegates.mgk names no outside programs.  The system's finds its own;
+   only when <rampart>/share/graphicsmagick exists (a package that carries
+   a system build's files) is it pointed there. */
+static int gm_user_env = -1;
+
+static void gm_config_env(const char *libpath, int bundled)
+{
+    char path[PATH_MAX + 64];
+    struct stat st;
+    char *s;
+
+    if (gm_user_env < 0)
+        gm_user_env = getenv("MAGICK_CONFIGURE_PATH") != NULL;
+    if (gm_user_env)
+        return;
+    unsetenv("MAGICK_CONFIGURE_PATH");
+    /* the bundled library, or a copy of it named in RAMPART_GM_LIBRARY */
+    snprintf(path, sizeof path, "%s", libpath);
+    if ((s = strrchr(path, '/')) != NULL)
+    {
+        strcpy(s, "/graphicsmagick-rampart");
+        if (bundled || (stat(path, &st) == 0 && S_ISDIR(st.st_mode)))
+        {
+            setenv("MAGICK_CONFIGURE_PATH", path, 1);
+            return;
+        }
+    }
+    if (bundled)
+        return;
+    if (!rampart_dir[0])
+        return;
+    snprintf(path, sizeof path, "%s/share/graphicsmagick", rampart_dir);
+    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
+    {
+        setenv("MAGICK_CONFIGURE_PATH", path, 1);
+        /* its coder and filter plug-ins, if it was built with them */
+        snprintf(path, sizeof path, "%s/share/graphicsmagick/modules-Q16/coders", rampart_dir);
+        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
+            setenv("MAGICK_CODER_MODULE_PATH", path, 0);
+        snprintf(path, sizeof path, "%s/share/graphicsmagick/modules-Q16/filters", rampart_dir);
+        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
+            setenv("MAGICK_FILTER_MODULE_PATH", path, 0);
+    }
+}
+
+/* Open one library and take it if it fits.  Returns 1 with rp_gmf filled
+   and the library initialized; 0, with the reason noted, if not. */
+static int gm_try(const char *path, const char *source, int flags)
+{
+    void *h, **slot = (void **) &rp_gmf;
+    unsigned long depth = 0;
+    const char *bad;
+    int i;
+
+    if (!(h = dlopen(path, RTLD_NOW | flags)))
+    {
+        const char *e = dlerror();
+        gm_why(path, "%s", e ? e : "cannot be opened");
+        return 0;
+    }
+    for (i = 0; gm_fn_names[i]; i++)
+    {
+        if (!(slot[i] = dlsym(h, gm_fn_names[i])))
+        {
+            gm_why(path, "has no %s()", gm_fn_names[i]);
+            dlclose(h);
+            return 0;
+        }
+    }
+    /* pixel size: a Q8 library has the same names and crashes later */
+    MagickGetQuantumDepth(&depth);
+    if (depth != QuantumDepth)
+    {
+        gm_why(path, "is the Q%lu build (the Q%d build is needed)", depth, (int) QuantumDepth);
+        dlclose(h);
+        return 0;
+    }
+    gm_config_env(path, !strcmp(source, "bundled"));
+    InitializeMagick(NULL);
+    if ((bad = gm_layout_check()) != NULL)
+    {
+        gm_why(path, "%s", bad);
+        DestroyMagick();
+        dlclose(h);
+        return 0;
+    }
+#ifdef __FreeBSD__
+    /* FreeBSD's GraphicsMagick package crashes (SIGBUS in libjasper,
+       jas_cmprof_createfromiccprof) reading any JPEG 2000 file, as its own
+       gm command does.  Take the format away so that it is an error. */
+    if (strcmp(source, "bundled"))
+    {
+        static const char *jp2[] = { "JP2", "J2C", "JPC", "PGX", NULL };
+        ExceptionInfo ex;
+
+        /* coders are registered when first asked for: ask, so that it is
+           marked as done and is not registered again after this */
+        GetExceptionInfo(&ex);
+        (void) GetMagickInfo("JP2", &ex);
+        DestroyExceptionInfo(&ex);
+        for (i = 0; jp2[i]; i++)
+            (void) UnregisterMagickInfo(jp2[i]);
+    }
+#endif
+    gmlib.source = source;
+    snprintf(gmlib.path, sizeof gmlib.path, "%s", path);
+    {
+        /* the file it came from, when the name was left to the loader */
+        Dl_info di;
+        if (dladdr((void *) InitializeMagick, &di) && di.dli_fname && *di.dli_fname)
+            snprintf(gmlib.path, sizeof gmlib.path, "%s", di.dli_fname);
+    }
+    return 1;
+}
+
+/* ".so" on macOS too, as rampart's modules are */
+#define RP_GM_BUNDLED "libGraphicsMagick-rampart.so"
+
+/* the system's GraphicsMagickWand library (it brings libGraphicsMagick) */
+static const char *gm_system_names[] = {
+#ifdef __APPLE__
+    "/opt/homebrew/opt/graphicsmagick/lib/libGraphicsMagickWand.2.dylib",
+    "/usr/local/opt/graphicsmagick/lib/libGraphicsMagickWand.2.dylib",
+    "/opt/homebrew/lib/libGraphicsMagickWand.2.dylib",
+    "/usr/local/lib/libGraphicsMagickWand.2.dylib",
+    "/opt/local/lib/libGraphicsMagickWand.2.dylib",
+    "libGraphicsMagickWand.2.dylib",
+#else
+    "libGraphicsMagickWand-Q16.so.2",      /* Debian, Ubuntu */
+    "libGraphicsMagickWand.so.2",
+#endif
+    NULL
+};
+
+/* The library built with rampart: beside this module, or in rampart's lib/. */
+static int gm_try_bundled(void)
+{
+    char path[PATH_MAX + 64], dir[PATH_MAX];
+    Dl_info di;
+    char *s;
+
+    dir[0] = '\0';
+    if (dladdr((void *) gm_try, &di) && di.dli_fname && strlen(di.dli_fname) < sizeof dir)
+    {
+        strcpy(dir, di.dli_fname);
+        if ((s = strrchr(dir, '/')) != NULL)
+            *s = '\0';
+        else
+            strcpy(dir, ".");
+    }
+    if (dir[0])
+    {
+        snprintf(path, sizeof path, "%s/" RP_GM_BUNDLED, dir);
+        if (access(path, F_OK) == 0)
+            return gm_try(path, "bundled", RTLD_LOCAL);
+        snprintf(path, sizeof path, "%s/../lib/" RP_GM_BUNDLED, dir);
+        if (access(path, F_OK) == 0)
+            return gm_try(path, "bundled", RTLD_LOCAL);
+    }
+    snprintf(path, sizeof path, "%s/lib/" RP_GM_BUNDLED, rampart_dir[0] ? rampart_dir : ".");
+    return gm_try(path, "bundled", RTLD_LOCAL);
+}
+
+/* Choose the library: the system's if it is installed and fits, else the
+   bundled one.  RAMPART_GM_LIBRARY=system|bundled|/path/to/library names
+   the only one to try. */
+static int gm_load(void)
+{
+    const char *want = getenv("RAMPART_GM_LIBRARY");
+    int i;
+
+    gmlib.why[0] = '\0';
+    if (want && !*want)
+        want = NULL;
+    if (want && strcmp(want, "system") && strcmp(want, "bundled"))
+        return gm_try(want, "named", RTLD_GLOBAL);
+    if (!want || !strcmp(want, "system"))
+    {
+        /* RTLD_GLOBAL, as when it was linked: its coder modules may need it */
+        for (i = 0; gm_system_names[i]; i++)
+            if (gm_try(gm_system_names[i], "system", RTLD_GLOBAL))
+                return 1;
+    }
+    if (!want || !strcmp(want, "bundled"))
+        return gm_try_bundled();
+    return 0;
+}
+#endif /* !_WIN32 */
+
 duk_ret_t duk_open_module(duk_context *ctx)
 {
     static int is_init=0;
@@ -2090,6 +2444,7 @@ duk_ret_t duk_open_module(duk_context *ctx)
 
     /* initialize once */
     if(!is_init) {
+#ifdef _WIN32
         /* GraphicsMagick reads .mgk config files (delegates.mgk, type.mgk,
            etc.) from a compile-time-baked path on the build host (e.g.
            /usr/lib/GraphicsMagick-1.3.40/config/).  On a vanilla install
@@ -2123,7 +2478,6 @@ duk_ret_t duk_open_module(duk_context *ctx)
             if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
                 setenv("MAGICK_FILTER_MODULE_PATH", path, 0);
         }
-#ifdef _WIN32
         /* The official Windows build keeps its coder and filter modules
            (IM_MOD_RL_*.dll) and .mgk files beside CORE_RL_magick_.dll.  It
            finds them through the installer's registry keys, or else beside
@@ -2148,7 +2502,14 @@ duk_ret_t duk_open_module(duk_context *ctx)
             }
         }
 #endif
+#ifdef _WIN32
         InitializeMagick(NULL);
+        gmlib.source = "system";
+#else
+        if (!gm_load())
+            RP_THROW(ctx, "rampart-graphicsmagick: no GraphicsMagick library could be used:%s", gmlib.why);
+#endif
+        gm_set_version();
 #ifdef _WIN32
         /* pixel layout: the DLLs must be the Q16 build these headers describe
            (the Q8 build installs the same DLL names) */
@@ -2173,6 +2534,19 @@ duk_ret_t duk_open_module(duk_context *ctx)
     /* js function is mod.mogrify and it calls mogrify */
     duk_push_c_function(ctx, gm_open, 1);
     duk_put_prop_string(ctx, -2, "open");
+
+    /* which library: {source: "system"|"bundled"|"named", path, version} */
+    duk_push_object(ctx);
+    duk_push_string(ctx, gmlib.source);
+    duk_put_prop_string(ctx, -2, "source");
+    if (gmlib.path[0])
+    {
+        duk_push_string(ctx, gmlib.path);
+        duk_put_prop_string(ctx, -2, "path");
+    }
+    duk_push_string(ctx, gmlib.version);
+    duk_put_prop_string(ctx, -2, "version");
+    duk_put_prop_string(ctx, -2, "library");
 
     return 1;
 }

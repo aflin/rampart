@@ -21,6 +21,16 @@ The GraphicsMagick library is distributed under the
 
 The rampart-gm module is released under the MIT license.
 
+The GraphicsMagick library that comes with Rampart (see
+`The GraphicsMagick library`_ below) also contains libjpeg-turbo, libpng,
+libwebp, libtiff, Little CMS, FreeType and zlib, each under its own
+permissive license.  None is under the GPL or LGPL.  Their license texts
+are in the ``licenses`` directory of the Rampart installation.
+
+This software is based in part on the work of the Independent JPEG Group.
+Portions of this software are copyright © 2026 The FreeType Project
+(https://freetype.org).  All rights reserved.
+
 What does it do?
 ~~~~~~~~~~~~~~~~
 
@@ -41,23 +51,78 @@ images, adding images, selecting images, saving to files or buffers,
 and querying image properties.  All mogrify operations supported by
 GraphicsMagick are available.
 
-Prerequisites
-~~~~~~~~~~~~~
+The GraphicsMagick library
+~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The GraphicsMagick shared libraries must be installed on the system
-in order to use this module.
+Nothing needs to be installed to use this module.  When it is loaded it
+looks for a GraphicsMagick library in this order and uses the first that
+fits:
+
+1. The system's GraphicsMagick, if one is installed (the Q16 build; a Q8
+   build is passed over).
+2. The GraphicsMagick that comes with Rampart,
+   ``lib/libGraphicsMagick-rampart.so`` in the Rampart directory.
+
+The two differ in what they can read and write:
+
+=============================================  ===================  =====================
+Format                                         Comes with Rampart   System's
+=============================================  ===================  =====================
+JPEG, PNG, WebP, GIF, TIFF, BMP and the rest   yes                  yes
+of GraphicsMagick's built-in formats
+Color profiles                                 yes                  yes
+HEIC, AVIF, JPEG XL, JPEG 2000, WMF            no                   as it was built
+PDF and PostScript (read)                      no                   if Ghostscript is
+                                                                    installed
+=============================================  ===================  =====================
+
+On FreeBSD, JPEG 2000 is turned off for the system's library as well: the
+FreeBSD package crashes when reading it.
+
+So installing the system's library is how to get the formats in the last
+two rows:
 
 * Debian/Ubuntu: ``sudo apt install libgraphicsmagick-q16-3``
 * macOS: ``brew install graphicsmagick``
 * FreeBSD: ``pkg install GraphicsMagick``
-* Windows: install the official 64-bit Q16 DLL build,
-  ``GraphicsMagick-<version>-Q16-win64-dll.exe``, from the
-  `GraphicsMagick binaries page <https://sourceforge.net/projects/graphicsmagick/files/graphicsmagick-binaries/>`_
-  (the Q8 build does not work with Rampart).  Leave "Update executable
-  search path" selected in its installer, then start ``rampart`` from a
-  new console window.  If the module still does not load, install the
-  `Microsoft Visual C++ Redistributable (x64) <https://aka.ms/vs/17/release/vc_redist.x64.exe>`_,
-  which GraphicsMagick itself needs.
+
+The two may also be different versions of GraphicsMagick.  ``gm.library``
+tells which is in use:
+
+.. code-block:: javascript
+
+    var gm = require("rampart-gm");
+
+    rampart.utils.printf("%3J\n", gm.library);
+    /* e.g.
+       {
+          "source": "bundled",
+          "path": "/usr/local/rampart/lib/libGraphicsMagick-rampart.so",
+          "version": "1.3.50"
+       }
+    */
+
+``source`` is ``"bundled"`` for the one that comes with Rampart,
+``"system"`` for the system's, or ``"named"``.
+
+To choose, set the environment variable ``RAMPART_GM_LIBRARY`` before
+starting ``rampart``: ``bundled``, ``system``, or the path of a library
+file.  Only that one is then tried.  A program that must behave the same
+on every machine should set it to ``bundled``.
+
+The library that comes with Rampart runs no outside programs and has no
+fonts of its own.  To draw text with it, name a font file:
+``{font: "/path/to/font.ttf", pointsize: 24, fill: "white", draw: "text 20,40 'hello'"}``.
+
+On Windows the module uses the official GraphicsMagick DLLs, which are
+installed separately: the 64-bit Q16 DLL build,
+``GraphicsMagick-<version>-Q16-win64-dll.exe``, from the
+`GraphicsMagick binaries page <https://sourceforge.net/projects/graphicsmagick/files/graphicsmagick-binaries/>`_
+(the Q8 build does not work with Rampart).  Leave "Update executable
+search path" selected in its installer, then start ``rampart`` from a
+new console window.  If the module still does not load, install the
+`Microsoft Visual C++ Redistributable (x64) <https://aka.ms/vs/17/release/vc_redist.x64.exe>`_,
+which GraphicsMagick itself needs.
 
 Loading and Using the Module
 ----------------------------
@@ -71,8 +136,8 @@ Loading the module is a simple matter of using the ``require()`` function:
 
     var gm = require("rampart-gm");
 
-If the GraphicsMagick libraries are not installed, an error will be thrown
-with a message indicating that the libraries are missing.
+If no GraphicsMagick library can be used, an error is thrown which says
+why each one was passed over.
 
 gm Object Functions
 -------------------
@@ -258,10 +323,12 @@ Differences from ImageMagick
     GraphicsMagick began as a copy of ImageMagick and the two have since
     gone their own ways.  Most options are the same.  These are not:
 
-    * ``level`` is ``black,gamma,white``, so white is the **third** number:
-      ``{level: "3%,1.0,82%"}``.  With two numbers, as ImageMagick has it,
-      the second is the gamma: ``"3%,82%"`` applies a gamma of 82 and the
-      image comes out almost white, without an error.
+    * ``level`` is ``black,white,gamma``, as in ImageMagick:
+      ``{level: "3%,82%"}`` or ``{level: "3%,82%,1.0"}``.  This is so with
+      every GraphicsMagick library.  GraphicsMagick's own order was
+      ``black,gamma,white`` until version 1.3.50, and its ``gm`` command
+      still takes it that way in older versions; this module puts the
+      values in the order the library in use expects.
 
     * Options GraphicsMagick does not have throw an error.  Among the
       common ones, with what to use in their place:
@@ -301,7 +368,9 @@ save()
 ~~~~~~
 
     Save the image(s) to a file.  The output format is determined by the
-    file extension.  If the *Image Object* contains multiple images
+    file extension.  A format that the GraphicsMagick library in use was
+    built without (``.heic`` with the one that comes with Rampart, for
+    example) throws an error.  If the *Image Object* contains multiple images
     and the output format does not support multi-image documents (such as
     GIF), use `select()`_ to choose a single image before saving.
 

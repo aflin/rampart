@@ -1,0 +1,1868 @@
+2026-12-02  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * www/Changes.rst: Updates in preparation for the 1.3.50 release.
+
+        * www/index.rst: Updates in preparation for the 1.3.50 release.
+
+        * version.sh: Updates in preparation for the 1.3.50 release.
+
+        * NEWS.txt: Update the news.
+
+2026-12-01  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/attribute.c (SetImageAttribute): Use resource-limited
+        memory allocator for attribute value.
+
+        * coders/pnm.c (ReadPNMImage): Protect against thousands of short
+        comment lines. Addresses OSS-Fuzz 591764111
+        "Graphicsmagick:coder_PPM_fuzzer: Timeout in coder_PPM_fuzzer".
+
+2026-11-30  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/render.c (DrawPatternPath): Propagate
+        [DrawImageRecursion] from the parent image to *pattern in
+        DrawPatternPath() (magick/render.c) so nested pattern rendering
+        cannot reset recursion depth to 0 and bypass the @filename
+        guard. Patch was provided by the Google Open Source Security Team
+        <ecto@google.com>.
+
+        * coders/svg.c: Validate and/or single-quote six unquoted
+        SVG-to-MVG attribute emissions in coders/svg.c (textdx, textdy,
+        svg_element_background_color fill, polygon/polyline vertices, and
+        stop-color offset) to prevent whitespace- delimited MVG command
+        injection. Patch was provided by the Google Open Source Security
+        Team <ecto@google.com>.
+
+        * coders/jp2.c: Perform validation of JP2 arguments prior to
+        passing them to the Jasper API. Addresses SourceForge issue "#783
+        Unchecked jp2:cblkwidth=0 aborts in WriteJP2Image".
+
+        * www/security.rst: Updated PGP key details. Still signs the same.
+
+2026-11-28  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * Makefile.am: Bootstrap autotools-based build with Automake 1.20.
+
+2026-11-25  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/image.h: Warn if return value from SetImageColor() or
+        SetImageColorRegion() is not checked, and address any warnings
+        which result.
+
+        Warn if return value from SetImageClipMask() is not checked, and
+        address any warnings which result.
+
+        Warn if return value from SetImageDepth() is not checked, and
+        address any warnings which result.
+
+        Warn if return value from SetImageInfo() is not checked, and
+        quench any warnings which result.
+
+        Warn if return value from SetImageType() is not checked, and
+        address any warnings which result.
+
+        * coders/png.c (ReadMNGImage): Perform proper clean-ups when
+        SetImage() fails.  Addresses oss-fuzz issue 590193559
+        "graphicsmagick:coder_MNG_fuzzer: Direct-leak in
+        MagickMalloc". This bug was added recently.
+
+2026-11-23  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * NEWS.txt: Update the news.
+
+        * magick/symbols.h, wand/wand_symbols.h: Update macros to prefix
+        function names with 'Gm'.
+
+2026-11-22  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/resource.c: Add support for a 'profiles' resource limit.
+
+        * magick/map.c: New function MagickMapNumberOfEntries() to return
+        the current number of entries in the map.  Improve documentation.
+
+        * coders/miff.c (ReadMIFFImage): Enforce that the number of
+        attached profiles does not exceed the limit.
+
+        * coders/mpc.c (ReadMPCImage): Enforce that the number of attached
+        profiles does not exceed the limit.
+
+        * magick/paint.c (MatteFloodfillImage): Restore missing comma
+        which broke the oss-fuzz build.
+
+2026-11-21  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/*.c coders/*.c filters/*.c: Change all pass/fail logic
+        which is based on MagickPass to be based on MagickFail.
+        MagickFail is defined as 0, so there is built-in CPU support for
+        it, whereas MagickPass is just a reasonable non-zero integer.
+
+        * coders/png.c (ReadMNGImage): Properly release resources if
+        SetImage() fails.  Addresses oss-fuzz issue 588680057
+        "graphicsmagick:coder_MNG_fuzzer: Direct-leak in
+        ___interceptor_malloc".  This problem was recently added.
+
+2026-11-20  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/color-private.h (FuzzyColorMatchInlined): New inline
+        function to replace existing FuzzyColorMatch() everywhere. The
+        FuzzyColorMatch() function adds a lot of overhead because it is
+        not inlined and it must be called for each pixel.
+
+        * magick/paint.c (MatteFloodfillImage): Report warning and return
+        immediately if FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION is defined
+        because this code runs very slowly when ASAN-instrumented and will
+        require more time than oss-fuzz allows.
+
+2026-11-19  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * Magick++/demo/zoom.cpp: Quench GCC warning: ‘function’ attribute
+        directive ignored.
+
+        * magick/transform.c (CoalesceImages): Do not ignore error status from
+        CompositeImage(), SetImageColor(), SetImage().
+
+        * magick/shear.c (AffineTransformImage): Do not ignore error status from
+        SetImage().
+
+        * magick/render.c (DrawPatternPath): Do not ignore error status from
+        SetImage().
+
+        * coders/txt.c (ReadTXTImage): Do not ignore error status from
+        SetImage() and SetImageEx().
+
+        * coders/png.c (ReadOnePNGImage): Do not ignore error status from
+        SetImage().
+
+        * coders/meta.c (ReadMETAImage): Intentionally ignore error status
+        from SetImageEx().
+
+        * coders/locale.c (ReadLOCALEImage): Avoid warning about ignoring
+        SetImageEx() error status, and do not ignore error status from
+        CloseBlob().
+
+        * coders/label.c (ReadLABELImage): Do not ignore error status from
+        SetImage().
+
+        * coders/histogram.c (WriteHISTOGRAMImage): Do not ignore error status from
+        SetImageEx().
+
+        * coders/gradient.c (ReadGRADIENTImage): Do not ignore error status from
+        SetImageEx().
+
+        * coders/caption.c (ReadCAPTIONImage): Do not ignore error status from
+        SetImageEx().
+
+        * coders/pict.c (ReadPICTImage): Do not ignore error status from
+        SetImageEx(). Addresses SourceForge issue "#784 SEGV (write) in
+        `CopyCompositePixels` when the PICT frame pixel cache cannot be
+        allocated (`pict.c:1487`, `composite.c:919`)".
+
+        * magick/image.h: Produce compiler warnings if the status from SetImage() or
+        SetImageEx() is ignored.
+
+2026-11-15  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * Magick++/demo/zoom.cpp (ConfirmAccess): Allow Clan's UBSAN to
+        ignore the C/C++ mixing in the ConfirmAccess() function.
+
+        * coders/wmf.c (magick_progress_callback): Fix progress monitor
+        registration and callback implementation.
+
+2026-11-14  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * NEWS.txt: Update the news.
+
+        * magick/command.c (GMCommandSingle): The 'conjure' sub-command is
+        now only available if libxml is included in the build.  If
+        'conjure' is present, then it should function.
+
+        * magick/msl.c: The MSL implementation is moved into the core
+        library and there is no longer a MSL coder module.  The documented
+        way to use MSL has always been via the 'conjure' utility. It is no
+        longer possible to invoke a file as a MSL script by prepending
+        "MSL:" to the file name.
+
+2026-11-13  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * doc/options.imdoc: Fix typo. Used -version when --version was
+        intended.
+
+        * magick/render.c (TraceSquareLinecap): Fixes gleaned from
+        ImageMagick's GHSA-m9p2-wqc3-mj22.
+
+        * coders/svg.c: Quote stroke-dasharray argument similar to
+        ImageMagick's GHSA-6r6f-x5h8-fw8h to block MVG injection
+        opportunity.
+
+        * doc/format.imdoc: The summary of supported formats was several
+        years out of date. Update it.
+
+2026-11-12  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/render.c (DrawImage): Place an artibrary limit of 200x on
+        MVG expansion due to use of "use" and "class".
+
+2026-11-10  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/wmf.c (ReadWMFImage): Add aspect ratio sanity check after
+        wmf_scan(). Trust but verify. Suggested by Google's Gemini and
+        relayed to me by Petr Gajdos.
+
+        * coders/svg.c (ReadSVGImage): Report error if xmlParseChunk()
+        fails. Suggested by Petr Gajdos.
+
+        * magick/render.c (DrawDashPolygon): Improve maximum length
+        restriction logic. Much thanks to Petr Gajdos and Google's Gemini
+        for the proposed fix.  Addresses oss-fuzz 557991883
+        "graphicsmagick:coder_WMF_fuzzer: Timeout in coder_WMF_fuzzer" and
+        455298154 "graphicsmagick:coder_SVGZ_fuzzer: Timeout in
+        coder_SVGZ_fuzzer".
+
+2026-11-09  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/render.c (DrawAffineImage): Address oss-fuzz 583458493
+        "graphicsmagick:coder_SVGZ_fuzzer: Integer-overflow in
+        DrawAffineImage".
+
+2026-11-07  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * doc/conjure.imdoc: Add a warning about security issues related
+        to 'conjure' and MSL.
+
+2026-11-06  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * doc/options.imdoc: Tidy and clarify -compress options.
+
+2026-11-04  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/studio.h: Constrain 'SupportMagickModules' pre-processor
+        checks intended for the VisualStudio build by only applying them
+        when _VISUALC_ is defined.  Addresses SourceForge issue "#782
+        configure + MSVC /MD build registers no coders: studio.h enables
+        SupportMagickModules for any `_DLL` build".
+
+        * configure.ac: Address SourceForge issue #781 "configure ignores
+        pkg-config's PNG library name when it is `-llibpng16` (MSVC builds
+        of libpng)".
+
+2026-11-03  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/render.c (DrawImage): Detect and reject non-positive dash
+        array values. Prevents 0.0 or negative values in stroke-dasharray
+        from being accepted into the graphics context.
+        (DrawImage): Guard the odd dash pattern duplication loop.
+        (DrawDashPolygon): Explicitly clear closed_subpath on all dash
+        segments. Prevents dashes of circles, ellipses, and closed paths
+        from falsely inheriting the closed-subpath flag, eliminating
+        render defects and degenerate closing lines. Check maximum_length
+        to avoid division-by-zero (NaN) on coincident path vertices.
+
+2026-11-02  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/blob.c (ReadBlob): It is said that BZ2_bzread() does not
+        reject new reads if there has already been an error on the stream.
+        Return an error if BZ2_bzread() already reported an error. Similar
+        to fixes for ImageMagick CVE-2026-116149. Many thanks to Petr
+        Gajdos for bringing this to my attention.
+
+2026-10-31  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * wmf/include/libwmf/api.h: Restore removing function declaration
+        for wmf_ztream_create() because Visual Studio does not like use of
+        the 'gzFile' typedef for unknown reasons.
+        * VisualMagick/wmf: Change from STATICLIB.txt to LIBRARY.txt to
+        build libwmf DLL rather than a static library.
+
+2026-10-30  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * www/INSTALL-windows.rst: Update libwmf to
+        libwmf-0.2.17+d66567b90190eb3e326426f5a5113cfe3f40fc37 and
+        document that.
+
+2026-10-27  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * configure.ac: Pass desired version to PKG_CHECK_MODULE for some
+        libraries.
+
+2026-10-25  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * www/index.rst: Update Clang scan-build and Coverity metrics.
+
+        * magick/segment.c (SegmentImage): Provide proper exceptions,
+        clean-up, and return on memory allocation failure. Use integer
+        loop expression in OptimalTau().
+
+2026-10-24  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * Magick++/tests/color.cpp (ColorGray): Use integer loop control
+        variable rather than floating point.
+
+        * magick/import.c (ImportAlphaQuantumType): Use a more stable
+        algorithm for marshalling the CMYK indexes and RGBA opacity
+        channel values.
+
+2026-10-23  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/gif.c (DecodeImage): Avoid undefined behavior if decoder
+        'bits' becomes too large.
+
+        * magick/compress.c (Ascii85Info): Make Ascii85Info private to
+        compress.c.
+        (Ascii85Encode): Small optimizations which result in a tangible
+        improvement to uncompressed PDF writer performance.
+
+2026-10-21  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * www/INSTALL-unix.rst: Update build notes for Windows MSYS2.
+
+2026-10-20  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/magick.c (InitializeMagickEx): Log
+        'initialize_magick_options' rather than 'options' to make sure
+        that it is considered used.
+
+        * configure.ac: Re-enable actual tests for gdi32 and user32 in
+        order to hopefully discover why they are failing. Provide a
+        library summary for gdi32 in the configure summary.
+
+2026-10-19  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/jpeg.c (XMD_H): Avoid re-declaring XMD_H.
+
+        * coders/palm.c (ReadPALMImage): Fix cast which caused
+        signed/unsigned comparison between i and bytes_per_row
+
+        * www/INSTALL-unix.rst: Update information regarding MSYS2.
+
+        * coders/png.c: Assure that 'image_count' is used to quench
+        warning.
+
+        * coders/pcl.c (WritePCLImage): Address string formatting warnings
+        noticed with GCC under MSYS2.
+
+2026-10-18  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/common.h (MAGICK_FUNC_NONNULL): Provide only a VA_ARGS
+        version of this macro.
+
+        * magick/list.h: Indicate that 'exception' argument to
+        ImageListToArray() may not be null.
+
+        * magick/common.h (MAGICK_FUNC_NONNULL_ARGS): Macro to provide
+        GCC/Clang nonull attribute support for enumerated arguments.
+
+2026-10-16  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/delegate.c (ListDelegateInfo): Suppress invalid Clang
+        static analyzer diagnostic.
+
+        * magick/blob.c (FileToBlob): Suppress invalid Clang static
+        analyzer diagnostic.
+        (GetConfigureBlob): Suppress invalid Clang static analyzer
+        diagnostic.
+
+        * magick/xwindow.c (MagickXBestVisualInfo): Prevent a hostile X11
+        server from producing a visual 'class' value which underflows the
+        'rank' array and causes the program to crash.
+
+        * magick/image.c (SetImageInfo): Assure that p can not underflow
+        the bounds of image_info->filename.
+
+2026-10-15  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/xwindow.c (MagickXBestVisualInfo): Prevent a hostile X11
+        server from producing a visual 'class' value which accesses beyond
+        the extent of the 'rank' array and causes the program to crash.
+
+        * wand/magick_compat.c (MoveStringForward): Simplify
+        implementation and avoid possible off-by-one while terminating
+        destination buffer.
+
+2026-10-14  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/delegate.c (ListDelegateInfo): Rationalize the value
+        obtained from the COLUMNS environment variable.
+
+        * coders/jxl.c (ReadJXLImage): Comment unnecessary cast to
+        JxlDecoderStatus.
+
+        * magick/blob.c (GetConfigureBlob): Code quality improvements
+        related to detecting and handling errors from MagickFtell(),
+        MagickFseek(), and MagickFtell() better.
+
+        * magick/common.h (MAGICK_FLAG_ENUM): Add support for Clang/GCC
+        __attribute__((flag_enum)).
+
+        * coders/logo.c (EmbeddedImageList): Optimize size of
+        EmbeddedImageList.
+
+        * coders/jnx.c (TJNXLevelInfo): Reduce size of 'TJNXLevelInfo' and
+        use sized-types for structure definitions.
+
+2026-10-13  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * NEWS.txt: Update the news.
+
+        * coders/pdf.c (WritePDFImage): Use strftime() to format PDF
+        dates, including the time zone offset from UTC.  Addresses
+        SourceForge issue #780 "[PDF] incorrect timestamp calculation when
+        writing PDF metadata".
+
+2026-10-12  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/studio.h, magick/annotate.c: Fixes to compile under GCC
+        15 C++.
+
+        * wand/magick_wand.c (MagickLevelImage): Use LevelImageChannel()
+        with channel=AllChannels rather than using LevelImage().
+
+        * Magick++/lib/Image.cpp (Magick::Image::level): Use
+        LevelImageChannel() with channel=AllChannels rather than using
+        LevelImage().
+
+        * PerlMagick/Magick.xs: Use LevelImageChannel() for 'level' if
+        'level' string argument was not provided. In this case,
+        "black-point", "mid-point", "white-point" double values are
+        optionally provided.
+
+2026-10-11  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/enhance.c (LevelImage): Change the 'levels' parsing to
+        match the order used in GraphicsMagick's MagickWand() and in
+        ImageMagick since at least August, 2003.  The order of the
+        arguments is changed from 'black/mid/white' to 'black/white/mid'.
+        This is an incompatible change, but seems to match what is most
+        often requested.
+
+        * magick/command.c (ConvertUsage, MogrifyUsage): Update convert
+        and mogrify usage to indicate that -gaussian-blur is already
+        supported, in addition to -gaussian.
+
+        * www/index.rst: Provide a link to the benchmarks page.
+
+        * www/benchmarks.rst: Update benchmarks page.
+
+2026-10-09  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/msl.c (MSLPushImage): Guard against arithmetic overflow
+        while calculating memory allocation size.
+
+        * coders/pcl.c (WritePCLImage): Guard against arithmetic overflow
+        while computing bytes per line.
+
+2026-10-08  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * version.sh: Updates in preparation for the 1.3.49 release.
+
+        * www/index.rst: Updates in preparation for the 1.3.49 release.
+
+        * www/Changes.rst: Updates in preparation for the 1.3.49 release.
+
+        * NEWS.txt: Update the news.
+
+2026-10-07  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * Added SPDX-License-Identifier declarations to most source files
+        to make automated license identification easy.
+
+2026-10-06  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * www/FAQ.rst: Add several new FAQ entries, and remove some stale
+        ones.
+
+        * magick/pixel_cache.c (ExtendCache): Provide
+        MAGICK_DISABLE_FALLOCATE_CACHE C pre-processor logic to allow a
+        build to disable using posix_fallocate() to extend the cache.
+
+2026-10-05  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/pixel_cache.c (ExtendCache): Use posix_fallocate() to
+        extend the cache, and report an error immediately if ENOSPC is
+        reported.
+
+        * doc/environment.imdoc (MAGICK_TMPDIR): Document the problem that
+        the default temporary file directory used by the system is often
+        memory-based, and it may run out of memory.  Advise that
+        MAGICK_TMPDIR may be used to avoid this issue.
+
+2026-10-04  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * NEWS.txt: Update the news.
+
+        * coders/pict.c (DecodeImage): Detect arithmetic overflow while
+        decoding pixels.
+
+        * format_c_api_doc.py, format_c_api_docs.py, html_fragments.py:
+        * make_www.py, named_colors.py, omp_decimal_align.py, relpath.py:
+        * rst2html5.py: Update script syntax to target Python 3.10 or
+        later using 'pyupgrade --py310-plus', plus additional edits to
+        address Python 3.13 re.sub positional argument deprecation
+        warnings.
+
+2026-10-03  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * scripts/format_c_api_docs.py: Fix some gross Python 3 syntax
+        issues.
+
+        * coders/wpg.c (ExtractPostscript): Avoid passing NULL 'ps_data'
+        to BlobToImage().
+
+        * coders/mat.c (WriteMATLABImage): Avoid doing a CloseBlob() on a
+        NULL image.
+
+        * coders/bmp.c (ReadBMPImage): Avoid doing a CloseBlob() on a NULL
+        image.
+
+        * coders/mat.c (WriteMATLABImage): Avoid the possibility of
+        calling CloseBlob() on a null image pointer.
+
+        * magick/list.h: Add list __attribute__(__nonnull__) declarations
+        for GCC, Clang, or other compilers which support the syntax. This
+        helps produce useful warnings in code using those functions.
+
+        * magick/list.c: Add useful assertions for null exception, or
+        exception->signature != MagickSignature.
+
+        * magick/annotate.c (RenderFreetype): Add more thorough error
+        handling and clean-up.
+
+2026-09-29  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/png.c (WriteOnePNGImage): Ensure that 'image_matte' is
+        compatible with 'ping_colortype' in order to avoid a corrupt
+        image. Add direct support for -type Bilevel, Grayscale,
+        GrayscaleMatte, Palette, TrueColor, TrueColorMatte. Addresses
+        SourceForge issue "#779 GraphicsMagick >= 1.3.48 broke png
+        conversion". What really happened here is that there was an
+        existing bug and changes for 1.3.48 caused it to be evident.
+
+2026-09-28  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/blob.h, magick/blob.c: Add blob.h function
+        __attribute__(__nonnull__) declarations for GCC, Clang, or other
+        compilers which support the syntax. This helps produce useful
+        warnings in code using those functions.
+
+2026-09-27  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/heif.c: Fallback definitions for LIBHEIF_MAKE_VERSION and
+        LIBHEIF_HAVE_VERSION should be after including <libheif/heif.h>,
+        and the check for the minimal 1.14.0 version should come after
+        that.
+
+2026-09-26  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/png.c (WriteOneJNGImage): Tidy the code.
+
+        * magick/xwindow.c (MagickXMakeImage): Avoid dereference of NULL
+        ximage pointer. Issue was discovered using GCC 14's -fanalyzer
+        mode.
+
+2026-09-24  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/common.h: Update comments regarding 'const' and 'pure'
+        functions.
+
+        * Magick++/tests/attributes.cpp, Magick++/tests/exceptions.cpp:
+        C++20 deprecated used of var++ or var-- on volatile variables. Use
+        var=var+1 or var=var-1 syntax instead.
+
+        * www/INSTALL-unix.rst, www/INSTALL-windows.rst: Add notes about
+        Windows 11 "App & browser control" "Smart App Control settings".
+
+2026-09-23  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * PerlMagick/MANIFEST: Remove t/heif/heif-avc-rgb-8.avci from the
+        PerlMagick manifest.
+
+        * magick/tsd.h: Add a helpful comment that MagickTsdSetSpecific()
+        cannot be a 'pure' function.
+
+        * magick/semaphore.c (LockSemaphoreInfo, UnlockSemaphoreInfo): Use
+        cascading 'elif' pre-processor logic to avoid warnings in
+        single-threaded build.
+
+        * magick/resize.c (Bessel): Bessel() and the other resize filter
+        functions are indicated to be 'const' functions.
+
+        * magick/pixel_cache.h: AccessImmutableIndexes(), GetPixels(),
+        AccessMutablePixels(), GetIndexes(), AccessMutableIndexes(), and
+        GetPixelCacheArea() are indicated to be 'pure' functions.
+
+        * magick/pixel_cache-private.h (AccessDefaultCacheView): Indicate
+        that this is a 'pure' function.
+
+        * magick/omp_data_view.h (AccessThreadViewData): Indicate that
+        this is a 'pure' function.
+
+        * magick/map.h: Add a useful comment.
+
+        * magick/map.c (MagickMapCloneMap): Assure that 'size' is
+        initialized.
+
+        * magick/log.c (IsEventLogged, LogMagickEventList)
+        (ReadLogConfigureFile): Add some useful fatal errors for the case
+        that log_info is not initialized.  This helps GCC's -fanalyzer to
+        not uselessly complain.
+
+        * magick/describe.c (DescribeImage): Assure that profile_length is
+        initialized.
+
+        * magick/common.h: Add useful comments for requirements to be a
+        'const' or 'pure' function.
+
+        * coders/wpg.c (ExtractPostscript): Add cast required by C++.
+
+        * coders/url.c: Move inclusion of magick/static.h toward the top
+        of the module.
+
+        * coders/tga.c (ValidateHeaderTGA): Indicate that this is a 'pure'
+        function.
+
+        * coders/svg.c (ADD_NEW_STRUCT): Deal with memory allocation
+        failure.
+
+        * coders/msl.c (MSLStartElement): Assure that profile_length is
+        initialized.
+
+        * coders/mpc.c (WriteMPCImage): Assure that profile_length is
+        initialized.
+
+        * coders/miff.c (WriteMIFFImage): Add more tracing.
+
+2026-09-21  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/image.c (AnimateImages, DisplayImages): Fix compilation
+        warnings which now appear when X11 is not available.
+
+2026-09-19  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * www/security.rst: Add more information regarding what the
+        GraphicsMagick project does as pertains to security testing, and
+        its response to security issues.
+
+2026-09-18  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * PerlMagick/Magick.xs: For AddDefinition(), AddDefinitions(),
+        assure that ExceptionInfo is initialized prior to use.
+
+        * magick/image.h: Add image.h function __attribute__(__nonnull__)
+        declarations for GCC, Clang, or other compilers which support the
+        syntax. This helps produce useful warnings in code using those
+        functions.
+
+        * magick/image.c: Add missing asserts, such as for NULL pointers.
+
+2026-09-16  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * Makefile.am: Updated Automake to 1.19.
+
+2026-09-11  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/pcx.c (ReadPCXImage): Fix file size reasonableness check
+        for RLE compressed files, which was rejecting many sample DCX
+        files from "http://sembiance.com/fileFormatSamples/image/dcx".
+
+2026-09-06  Fojtik Jaroslav  <JaFojtik@yandex.com>
+
+        * VisualMagick/installer/inc/files-base.isx: Add a comment
+        regarding msvbvm60.dll, which is required by
+        contrib/win32/PathTool/PathTool.exe.
+
+2026-09-05  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/attribute.c (GenerateIPTCAttribute): Address heap buffer
+        over-reads in GenerateIPTCAttribute().  Issue was reported by
+        David Korczynski, Ada Logics (david@adalogics.com) on September 3,
+        2026. Credit to Claude and Ada Logics -- found by Anthropic using
+        agents to study the security of open-source projects, with Ada
+        Logics validating and reporting.
+
+2026-09-04 Fojtik Jaroslav  <JaFojtik@yandex.com>
+
+        * VisualMagick/installer/{gm-win32-Q8-dll.iss:
+        gm-win64-Q8-dll.iss, inc/files-base.isx, inc/files-dlls.isx}: This
+        commit is neccessary to make installation of gm running on
+        ReactOS. Document the deprecated msvbvm60.dll required by
+        contrib/win32/PathTool/PathTool.exe for ReactOS. Support
+        installing the redistributables for Visual Studio 2010 and 2013.
+        https://reactos.org/forum/viewtopic.php?p=152649&hilit=graphics+magick#p152649
+
+2026-09-03  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/png.c (ReadMNGImage): Guard against integer overflow and
+        underflow in MNG MAGN chunk handling.  Addresses the same issue as
+        ImageMagick CVE CVE-2025-55154.  Much thanks to Petr Gajdos for
+        making me aware of this issue.
+
+2026-08-31  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * doc/: Freshen documentation and remove stale references to old
+        ImageMagick manual pages. Addresses Debian bug #1006272
+        "graphicsmagick: gm(1) refers to nonexistant mogrify(1)".
+
+        * coders/tiff.c (TIFFCloseBlob): Respect adjoin mode while closing
+        blob as is done for other formats. Fixes Debian Bug#1146076:
+        "graphicsmagick: decomposing three or more frames with +adjoin
+        aborts with double free or corruption".
+
+        * magick/blob.c: Add more tracing.
+
+2026-08-24  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/wpg.c (ReadWPGImage): Limit recursion under
+        ExtractPostscript() to avoid stack exhaustion given crafted WPG
+        files which are self-referencing or otherwise create
+        loops. Addresses issue reported by 参赛选手 (Lylan, from QI-ANXIN
+        Technology Research Institute) via email on August 22, 2026.
+
+2026-08-22  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/*, magick/*: Eliminate unused parameter warnings for the
+        case where the assert macro is disabled (e.g. via -DNDEBUG).
+
+        * bootstrap (build_aux): Update gnulib build-aux config.guess and
+        config.sub files from a 'gnulib' git repository checkout adjacent
+        to the GM source directory.  If there is no adjacent 'gnulib'
+        directory, then the files provided by Autotools are used.
+
+2026-08-13  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh: Re-enable libheif in oss-fuzz build.
+
+2026-08-12  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/mat.c (ReadMATImage): Avoid the possible dereference of a
+        null image pointer.
+
+2026-08-08  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * Makefile.am: Obtain the submitter's Coverity email address from
+        the file '.coverity_email_gm' in the user's home directory.
+
+2026-08-07  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh (enable_heif): Temporarily disable
+        libheif in oss-fuzz build to hopefully shake loose vvdec issues
+        that oss-fuzz is not automatically closing.
+
+        * Makefile.am (coverity-build): Compile utilities/gm for Coverity
+        build.
+
+2026-08-03  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/render.c (DrawDashPolygon): Place a hard limit on the
+        number of polygon coordinates.  Appears to address oss-fuzz
+        461953780 "graphicsmagick:coder_WMF_fuzzer: Timeout in
+        coder_WMF_fuzzer".
+
+2026-08-02  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * LICENSE: Update the license year.
+
+        * magick/render.c (DrawRoundLinecap): Assure that coordinates were
+        provided.  Update drawing status.
+
+2026-07-31  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * configure.ac, magick/studio.h, etc.: Remove legacy vsprintf()
+        from the code since vsnprintf() is required to be available and
+        vsprintf() is insecure.
+
+2026-07-30  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/svg.c: Address ImageMagick CVE-2026-56379. A description
+        is "CVE-2026-56379 is a command injection vulnerability in
+        ImageMagick versions before 7.1.2-15 and 6.9.13-40. It allows
+        attackers to execute arbitrary code via crafted SVG files
+        containing malicious drawing commands.".  This issue was reported
+        to me via email from Petr Gajdos on July 28, 2026. The fix is
+        based on a modified patch from Petr Gajdos.
+
+2026-07-29  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh: Temporarily disable 'vvdec' and
+        'vvenc' in the oss-fuzz build in order to hopefully overcome
+        oss-fuzz's inability to automatically close related issues.
+
+        * coders/svg.c (SVGValidateElementId): Address Coverity 504982
+        "Dereference after null check".  Luckily, it is very unlikely that
+        libxml produces NULL.
+
+2026-07-28  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/list.c: Improve documentation for all the list functions.
+
+        * www/api/api.rst: Update API code example to show use of
+        GetFirstImageInList() after using AppendImageToList().  This is in
+        response to Debian bug #1142941: "libgraphicsmagick1-dev: can't
+        generate GIF animations using demo API code."
+
+2026-07-27  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/xwindow.c (MagickXImportImage): Avoid heap buffer
+        overflow of image filename field if X11 window name is longer than
+        MaxTextExtent-1.  Addresses ImageMagick CVE-2026-61464
+        (GHSA-76q6-2p6h-xjqr). In order to exploit this, the attacker must
+        have access to the X11 display, would need to set an X11 window
+        title with text longer than 2052 bytes (e.g. use 'xdotool
+        selectwindow set_window --name FOO', execute 'gm import x:', guide
+        the mouse cursor to the window, and click in it, or use '-window
+        id' where 'id' is the identity of the window to be imported (e.g.
+        reported by 'xwininfo'). If this issue is exploitable, then the
+        system has much more serious issues.  Issue was reported to me via
+        an email from Petr Gajdos on July 27, 2026.
+
+2026-07-25  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * www/index.rst: Add a Repology badge showing available free
+        software repositories.
+
+2026-07-23  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * www/index.rst, www/Changes.rst: Record that 1.3.48 was released.
+
+        * version.sh: Updates in preparation for the 1.3.48 release
+
+        * NEWS.txt: Update the news.
+
+        * coders/svg.c (SVGValidateElementId): Try to eliminate warning
+        regarding indexing an array using a 'char' reported by Cygwin GCC
+        14.4.0.
+
+        * coders/heif.c (GetHEIFDecoders): Only include GetHEIFDecoders
+        function if HEIF is supported.
+
+2026-07-22  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/png.c (png_read_raw_profile): Add more tracing regarding
+        raw profiles.
+
+2026-07-21  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/viff.c (WriteVIFFImage): Narrow the scope of the
+        'viff_pixels' allocation handling added yesterday. Use
+        MagickAllocateResourceLimitedArray() where possible. Re-flow the
+        source code to match the indentation used by the rest of the
+        project.
+        (ReadVIFFImage): Fixes so the Khoros VIFF sample files from the
+        Encyclopedia Of Graphics File Formats which are based on integer
+        data storage types read correctly. The files 'HEAD.XV' and
+        'LABLABEL.XV' still do not read correctly since they use single
+        and double data storage types, respectively.
+
+2026-07-20  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/viff.c (WriteVIFFImage): Assure that 'viff_pixels'
+        allocation is not leaked in error case. This corresponds to
+        ImageMagick CVE-2026-61870.
+
+2026-07-14  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/blob.c (ImageToBlob): Fix memory leak which may occur if
+        WriteImage() fails.  Addresses oss-fuzz issue 529154719
+        "graphicsmagick:coder_WMF_fuzzer: Direct-leak in MagickMalloc".
+
+        * magick/common.h (MAGICK_MEMBER_DEPRECATED): Add
+        MAGICK_MEMBER_DEPRECATED to mark deprecated structure members.
+
+2026-07-11  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * configure.ac: Fixes so zlib and lcms2 may still be detected if
+        pkg-config is not available.  Addresses SourceForge issue #773
+        "Missing -lz when using alternative to pkg-config for libz".
+        Fixes so Freetype may be detected if pkg-config.is not available.
+
+2026-07-07  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * NEWS.txt: Update the news.
+
+        * coders/png.c (WriteOneJNGImage): Use GetImageCharacteristics().
+
+        * coders/png.c (WritePNGImage): Eliminate a disparity caused by
+        the difference between GetImageCharacteristics() results and
+        IsMonochromeImage(), IsGrayImage() results by only using values
+        from GetImageCharacteristics(). This might also improve
+        performance. Addresses "[security] GraphicsMagick MNG re-encode:
+        heap-buffer-overflow WRITE in ExportGrayAlphaQuantumType reached
+        from gm convert (magick/export.c:1105)" as reported by David
+        Korczynski via email on May 28, 2026. Credit to Anthropic Claude
+        and Ada Logics.
+
+2026-07-05  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * www/INSTALL-unix.rst: Document the packages required for a
+        Microsoft Windows 64-bit w64-ucrt x86_64 build.
+
+2026-07-02  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * NEWS.txt: Update the news.
+
+        * coders/dcm.c (DCM_RLE_ReadByte): If frag_bytes is already 0,
+        then return 0 and a corrupt image exception. Addresses
+        "vuln-2-dcm-rle-fragment-oob-read.txt" reported by Tristan Madani
+        via email on June, 27 2026.
+        (funcDCM_NumberOfFrames): Use MagickAtoUIChk() rather than
+        MagickAtoI() in order to check for error, and to produce an
+        unsigned value. Addresses "vuln-3-dcm-negative-frames-dos.txt"
+        reported by Tristan Madani via email on June, 27 2026.
+
+        * coders/msl.c (MSLWarning, MSLError): Use LogMagickEventList()
+        rather than LogMagickEvent() to log va_list. Addresses
+        "vuln-4-svg-msl-valist-ub.txt" reported by Tristan Madani via
+        email on June, 27 2026.
+
+        * coders/svg.c (SVGWarning, SVGError): Use LogMagickEventList()
+        rather than LogMagickEvent() to log va_list. Addresses
+        "vuln-4-svg-msl-valist-ub.txt" reported by Tristan Madani via
+        email on June, 27 2026.
+
+        * coders/tiff.c (CheckAndStoreStr): If EXIF profile string is not
+        already NUL terminated, assure that it is NUL terminated before
+        passing it to libtiff. Addresses
+        "vuln-1-exif-unterminated-string-oob-read.txt" as reported by
+        Tristan Madani via email on June, 27 2026.
+        (AddIFDExifFields): Address possible out of bounds read (2 bytes)
+        beyond the end of the allocated profile buffer.  Addresses
+        "vuln-5-exif-ifd-offby2-oob-read.txt" as reported by Tristan
+        Madani via email on June, 27 2026.
+
+2026-07-01  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/attribute.c (GenerateIPTCAttribute): Prevent reading past
+        the end of a truncated/short IPTC profile. While the issue is
+        limited to reading, the program could crash if it attempts to
+        access outside of the process address space.  Issue was reported
+        via email by Bin Luo on July 1, 2026 and the proposed patch is
+        part of this fix.
+
+        * coders/meta.c (GetIPTCStream): Prevent reading past the end of a
+        truncated/short IPTC profile. While the issue is limited to
+        reading, the program could crash if it attempts to access outside
+        of the process address space. Issue was reported via email by Bin
+        Luo on July 1, 2026.
+
+2026-06-26  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * utilities/tests/gen-tiff-images/genimages (GM): If the 'GM'
+        environment variable is set, it is used as the path to the
+        GraphicsMagick binary to use, otherwise 'gm' is invoked.
+
+2026-06-25  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/command.c (BenchmarkImageCommand): omp_set_nested() was
+        deprecated by OpenMP 5.0. Use omp_set_max_active_levels(2) for
+        OpenMP 3.0 and later.
+        (VersionCommand): Update the table of OpenMP versions.
+
+2026-06-24  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * NEWS.txt: Update the news.
+
+        * magick/gradient.c (GradientImage): Fix 'pixel_packets' and 'indexes'
+        addressing logic for NorthGravity.  Addresses "[security]
+        GraphicsMagick GradientImage: heap-buffer-overflow READ in
+        NorthGravity branch reached from gm convert
+        (magick/gradient.c:284)" from David Korczynski. Credit to
+        Anthropic Claude and Ada Logics.
+
+        * coders/tiff.c (AddIFDExifFields): Add many more validations and
+        safeguards to EXIF in TIFF writer. Addresses "[security] GraphicsMagick
+        TIFF writer: heap-buffer-overflow WRITE in AddIFDExifFields via
+        32-bit count*2 wrap on EXIF SHORT array (coders/tiff.c)" from
+        David Korczynski. Credit to Anthropic Claude and Ada Logics.
+
+        * coders/pcd.c (ReadPCDImage): Over-provision the per-channel
+        Huffman decode buffers and detect any attempt to overflow
+        them. Fixes are inspired by fixes in ImageMagick, but retaining
+        the original planar design. Discovered and reported by Cipher -
+        Causal Security (https://causalsecurity.com/) via email on June
+        14, 2026.
+
+2026-06-23  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * configure.ac: Eliminte redundant report regarding libzip in
+        configuration summary.
+
+2026-06-11  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/display.c (MagickXTileImage): Correct bounds checking for
+        'filename' length. Thanks to Petr Gajdos for a heads-up regarding
+        the disparity.
+
+2026-05-31  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/pcx.c (WritePCXImage): If image has more than 256 colors,
+        save as a DirectClass type.  Addresses "[security] GraphicsMagick
+        PCX writer: heap-buffer-overflow WRITE in WritePCXImage colormap
+        fill (coders/pcx.c:1186)" from David Korczynski. Credit to
+        Anthropic Claude and Ada Logics.
+
+        * coders/locale.c (ReadConfigureFile): Bound the length passed to
+        strncpy() and string terminator. Addresses "[security]
+        GraphicsMagick LOCALE coder: stack-buffer-overflow WRITE in
+        ReadConfigureFile reached from gm convert (coders/locale.c:257)"
+        from David Korczynski. Credit to Anthropic Claude and Ada Logics.
+
+2026-05-30  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/miff.c (ReadMIFFImage): Correct scope of 'values'
+        reallocation error handling.  Addresses "[security] GraphicsMagick
+        MIFF reader: heap-use-after-free WRITE via stale cursor on
+        values-buffer realloc failure (coders/miff.c:1048)" from David
+        Korczynski. Credit to Anthropic Claude and Ada Logics.
+
+2026-05-29  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/pict.c (DecodeImage): Do not attempt to intuit byteCount
+        must be a word because the approach used does not work.  Fixes
+        SourceForge issue #772 "pict file fails with gm 1.3.47".
+
+2026-05-21  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/coder_list.cc: Exclude "BIE" since it is the same as
+        "JBIG".
+
+2026-05-15  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * www/miff.rst: Document that each montage image directory name is
+        limited to 2052 characters.
+
+        * magick/display.c (MagickXTileImage): Address ImageMagick CVE
+        CVE-2026-42050, ImageMagick security advisory GHSA-7mxf-ff4f-jj7p
+        "A malicious MIFF file could trigger an overflow when a user opens
+        it in the display tool and right-clicks a tile to invoke the Load
+        / Update menu item.".  The problem is that the 'filename' buffer
+        on the stack could overflow if the associated file data is too
+        long.  While this is definitely a bug it does not appear to be
+        CVE-worthy. Much thanks to Petr Gajdos for bringing this to my
+        attention.
+
+2026-05-13  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * GraphicsMagick 1.3.47 was released!
+
+        * NEWS.txt: Update the news.
+
+        * wand/wand_symbols.h: Update GraphicsMagick Wand library symbol
+        remapping. Only the Copyright banner date is changed.
+
+        * magick/symbols.h: Update GraphicsMagick main library symbol
+        remapping. GetColorInfoArray() and GetColorInfo() are removed from
+        the mapping given that they are implementation functions now
+        declared as static.  New functions added to remapping are
+        DrawClearException(), DrawCloneContext(), DrawGetException(), and
+        DrawNewContext().
+
+2026-05-12  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/tiff.c (ReadTIFFImage): Only use
+        TIFFOpenOptionsSetMaxCumulatedMemAlloc() if it is available.
+
+        * configure.ac: Check for TIFFOpenOptionsSetMaxCumulatedMemAlloc()
+        in libtiff, which was added in v4.7.0.
+
+        * coders/heif.c (ReadHEIFImage): If OpenMP is available, then the
+        default for libheif tile decoding threads is the same as the
+        number of OpenMP threads, otherwise it is 4.
+
+2026-05-11  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/heif.c (ReadHEIFImage): Add support for -define
+        heif:tile-threads=number to specify how many tiles may be decoded
+        at once, with one thread per tile.
+
+2026-05-10  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/render.c (DrawImage): Add more discrete error checking
+        and tracing to stop on error immediately, and to help understand
+        the point where the error occurred.
+
+2026-05-09  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/svg.c (ReadSVGImage): Add more validations for invalid
+        attribute values which contain single quotes so they are not
+        passed into the MVG.  Add more comments and tracing.
+
+2026-05-08  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/svg.c (ReadSVGImage): Add validations for element id
+        syntax.  Reject invalid attribute values which contain single
+        quotes so they are not passed into the MVG.  Much thanks to Guanni
+        Qu for the heads-up about this problem.
+
+2026-05-07  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/svg.c: Use sizeof() to evaluate and pass size of
+        stack-allocated destination buffer rather than hard-coded
+        MaxTextExtent.
+
+        * doc/options.imdoc: Document -define
+        heif:interleaved-rgb-decode={true|false}.
+
+2026-05-05  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh (BUILD): Pass --libdir=lib to meson so
+        that its library is installed to the expected directory.  This
+        issue was causing libheif not to be included in the build, as well
+        as many bogus oss-fuzz reports about libheif issues being fixed.
+
+2026-05-04  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * NEWS.txt: Update the news.
+
+        * magick/describe.c (DescribeImage): Avoid a heap write overflow
+        while parsing the image directory.  This is a very old bug!  Bug
+        report and proposed solution by '007bsd'.
+
+2026-05-03  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh (BUILD): Include dav1d in the oss-fuzz
+        build.
+
+2026-05-02  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/jpeg.c (ReadJPEGImage): For a depth of 12 or 16,
+        components 1, and storage_class PseudoClass, assign pixel indexes
+        directly without any scaling.
+
+2026-05-01  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/dpx.c (WriteDPXImage): Report an error if either sampling
+        factor case fails, not only if both sampling factor cases
+        fails. Addresses SourceForge issue #771 "Division by zero in
+        WriteDPXImage due to incorrect AND/OR in sampling factor".
+
+        * coders/xcf.c (ReadXCFImage): Report an error if there are no layers.
+        (ReadOneLayer): Constrain outLayer->opacity to 255. Addresses
+        SourceForge issue #770 "XCF coder: two unsigned integer overflows
+        from missing input validation".
+
+        * coders/dcm.c (DCM_RLE_ReadShort): Fix bit shift for 16-bit
+        short.  Addresses SourceForge issue #769 "Incorrect bit shift in
+        DCM_RLE_ReadShort() corrupts 16-bit DICOM RLE data".
+
+2026-04-29  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/README.txt: Add some notes for building PROJ and
+        libgeotiff, which may eventually be used by libheif.
+
+        * coders/heif.c (ReadHEIFImage): Fully trace libheif heif_error
+        code, subcode, and message.
+
+2026-04-27  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh: Use -DLIBDEFLATE_BUILD_SHARED_LIB=OFF
+        to disable building libdeflate shared library.
+
+2026-04-26  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh: Include Lerc and libdeflate in
+        libtiff oss-fuzz build.
+
+2026-04-23  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/tiff.c: Add support for LERC compression. Update
+        Magick++, PerlMagick, and TclMagick to be able to access it.
+
+2026-04-21  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * configure.ac (PSDelegateDefault): Change native_win32_build
+        PSDelegateDefault to 'gswin64c.exe'
+
+2026-04-20  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/heif.c: Compilation fixes for older libheif.
+
+2026-04-19  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/ps.c (ReadPSImage): Fix Coverity 503217 "RESOURCE_LEAK"
+        regarding 'file' not being closed. This issue is in new code.
+
+        * magick/fx.c (MorphImages): Fix new compilation warning regarding
+        'status'.
+
+        * magick/command.c (MogrifyImage): Fix new compilation warning
+        regarding 'status'.
+
+        * coders/ps.c (WritePSImage): Enforce that width and height
+        dimensions, and total pixels, passed to Ghostscript are within
+        the same limits as specified for GraphicsMagick.
+
+        * coders/ps3.c (WritePS3Image): Enforce that width and height
+        dimensions, and total pixels, passed to Ghostscript are within
+        the same limits as specified for GraphicsMagick.
+
+        * coders/ps2.c (WritePS2Image): Enforce that width and height
+        dimensions, and total pixels, passed to Ghostscript are within
+        the same limits as specified for GraphicsMagick.
+
+        * coders/ps.c (ReadPSImage): Enforce that width and height
+        dimensions, and total pixels, obtained from Ghostscript are within
+        the same limits as specified for GraphicsMagick.
+
+2026-04-18  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * (SetImageType): Assure that callers of SetImageType() do check
+        and report errors reported by it.
+
+2026-04-17  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/image.c (SetImageType): Return status is now contingent
+        on the success of the operations performed.
+        (AppendImages): Return status is now contingent
+        on the success of the operations performed.
+        (ClipPathImage): Return status is now contingent
+        on the success of the operations performed.
+        (CompositePathImage): Return status is now contingent
+        on the success of the operations performed.
+
+        * magick/render.c (DrawImage): Assure that 'keyword' is
+        initialized. Add a trace prior to early return.
+
+2026-04-16  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh: Add more HEIF samples to oss-fuzz
+        corpus.
+
+        * PerlMagick/t/heif/: Add more HEIF samples.
+
+        * www/index.rst: Fix broken oss-fuzz open bugs link.
+
+2026-04-15  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/heif.c (RegisterHEIFImage): Provide codec descriptions
+        when registering HEIF subformats.
+
+2026-04-14  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/heif.c (ReadHEIFImageFrame): Support both RGB interleaved
+        and planar decode modes at once. Use the
+        heif:interleaved-rgb-decode=yes/no define to select which mode is
+        used. Influences how libheif presents the decoded image to
+        GraphicsMagick, but the final result is the same.
+
+2026-04-12  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * NEWS.txt: Update the news.
+
+        * coders/jpeg.c (WriteJPEGImage): Allow writing CMYK JPEG without
+        specifically requesting it. Both RGB and CMYK should be allowed.
+        Addresses SourceForge issue #768 "CMYK JPEG written out as
+        RGB". This bug was added by Mercurial changeset 67af31d0d1a2 on
+        October 28, 2025.
+
+        * coders/pcd.c (DecodeImage): Correct loop initialization to
+        prevent out of bounds read. Similar to ImageMagick commit 5204a16
+        which addresses ImageMagick security advisory GHSA-wrhr-rf8j-r842.
+        Much thanks to Petr Gajdos for bringing this to my attention.
+
+        * coders/heif.c (ReadHEIFImageFrame): MaxValueGivenBits() returns
+        0 on error, such as when the input value is negative. Throw an
+        exception in this case. Addresses Coverity issue 503157
+        "DIVIDE_BY_ZERO".
+
+2026-04-11  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/heif.c (ReadHEIFImageFrame): Add code to read interleaved
+        format. Depths greater than 8 are not working correctly yet.
+        (ReadHEIFImageFrame): Interleaved reading is fixed now.  Enable it
+        by default for extensive testing. However, interleaved is not
+        faster than planar.
+
+2026-04-07  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/heif.c (ReadHEIFImageFrame): Use planar mode for RGB(A)
+        until interleaved mode is implemented.
+
+        * coders/mat.c (ReadMATImage): Make sure that 'image2' gets
+        freed. Addresses oss-fuzz 480506472
+        "graphicsmagick:coder_MAT_fuzzer: Indirect-leak in
+        ___interceptor_malloc".
+
+2026-04-06  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/heif.c (ReadHEIFImageFrame): Scale each channel based on
+        the value reported by heif_image_get_bits_per_pixel_range() for
+        the channel.  Support channel_bits_per_pixel_range() values up to
+        32 in case libheif produces such values.
+        (ReadHEIFImageFrame): Separate getting the sample from scaling the
+        sample.
+
+2026-04-05  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/render.c (DrawImage): All function returns past "begin
+        draw-image" pass through "end draw-image" for assured resource
+        clean-up. Intended to address oss-fuzz 499125828
+        "graphicsmagick:coder_SVG_fuzzer: Direct-leak in
+        _MagickReallocateResourceLimitedMemoryLoc".
+
+2026-04-03  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/ps3.c (WritePS3Image): Check that Postscript dimensions
+        are within resource limits.  Only enable for oss-fuzz at the
+        moment.
+
+        * coders/ps2.c (WritePS2Image): Check that Postscript dimensions
+        are within resource limits.  Only enable for oss-fuzz at the
+        moment.
+
+        * coders/ps.c (ReadPSImage): Check that Postscript dimensions are
+        within resource limits.  Only enable for oss-fuzz at the moment.
+        (WritePSImage): Check that Postscript dimensions are within
+        resource limits.  Only enable for oss-fuzz at the moment.
+
+        * fuzzing/utils.cc (LLVMFuzzerInitialize): Allow overriding the
+        logging event mask using the MAGICK_DEBUG environment variable.
+
+        * magick/magick.c (InitializeMagickEx): Add more details in
+        comments.
+
+        * magick/render.c (DrawImage): Code formatting fix.
+
+2026-04-02  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/display.c (MagickXImageWindowCommand): Assure that the
+        'delta' buffer will not overflow if the user keeps a numeric key
+        depressed. Reset the buffer and transformed results if more than
+        10 digits have been collected, or the value fails to convert to an
+        integer. Addresses SourceForge issue "#766 CVE-2026-33535".
+
+        * fuzzing/oss-fuzz-build.sh (BUILD): Explicitly pass CXXFLAGS from
+        build script to GraphicsMagick configure.
+
+        * fuzzing/README.txt: Add some notes about debugging issues.
+
+2026-03-31  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/utils.cc (LLVMFuzzerInitialize): Remove the
+        MagickFuzzerConfirmAccess code which was added yesterday.
+
+        * fuzzing/oss-fuzz-build.sh: Add a tiny TTF corpus.
+
+2026-03-30  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/utils.cc (MagickFuzzerConfirmAccess): Deny access to
+        some security-sensitive files.
+
+        * Magick++/demo/zoom.cpp (ConfirmAccess): Add a sample access
+        confirmation handler.
+
+        * Magick++/lib/Magick++/Include.h: Add access confirmation
+        functions and enumerations to Magick++ namespace.
+
+        * magick/error.c (ThrowException): Remove the set of
+        exception->signature to zero.  This long-standing bug was not
+        noticed since implementation code uses ThrowLoggedException().
+
+2026-03-27  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/annotate.c (RenderFreetype): Add more validations for
+        draw_info->font. Use MagickConfirmAccess() to verify that font
+        file name is allowed to be read.
+
+2026-03-26  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh: Build Freetype after JXL. Use JXL
+        build for Brotli dependency. Enable similar FreeType configure
+        options as Freetype's own oss-fuzz build uses now.
+
+        * magick/annotate.c (RenderFreetype): Assure that pointer
+        variables which should be initialized upon success by FreeType
+        functions are initialized with a null pointer.  Verify that
+        pointer is no longer null before using it. Trust but verify.
+
+2026-03-20  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/resource.c (resource_info): Minimum limit for 'files'
+        limit must be 0.
+
+2026-03-19  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/png.c (WriteOneJNGImage): Properly handle and report the
+        case where ImageToBlob() returns NULL.
+        (WriteMNGImage): MNG only supports a color palette up to 256
+        colors. Addresses SourceForge issue #764 "CVE-2026-28690".
+        Replace most ImageMagick-compatibility macro names with native
+        names.
+
+2026-03-17  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/png.c (png_write_raw_profile): Detect and report an
+        excessively large profile, and other unexpected conditions.
+        Addresses SourceForge issue #765 "CVE-2026-30883".
+
+2026-03-16  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/utility.c (FormatString): Deprecate FormatString(), and
+        replace all usages with MagickFormatString(), or a suitable
+        equivalent.  When ImageMagick was created, the minimum text buffer
+        size was declared by MaxTextExtent, which assumed suitable for any
+        purpose. FormatString() limits the amount of data written to
+        MaxTextExtent-1.  Almost all former FormatString() sites now pass
+        the actual buffer size rather than using MaxTextExtent.  This was
+        a lot of code edits!
+
+2026-03-06  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * NEWS.txt: Update the news.
+
+        * coders/yuv.c (ReadYUVImage, WriteYUVImage): Address
+        GraphicsMagick bug #763 "CVE-2026-25799".  This fixes a
+        '-sampling-factor' / 'ImageInfo->sampling_factor' argument
+        validation issue inherited from the ImageMagick code base. The
+        symptom is a divide by zero exception. Given that this issue
+        arises from an external user argument, rather than from an input
+        file, this seems like a bug, but not very CVE-worthy.
+
+2026-02-27  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/heif.c (HEIF_colorspace_to_string): Document that
+        heif_colorspace_filter_array was added to development code.
+
+        * fuzzing/oss-fuzz-build.sh (BUILD): Change JBIG oss-fuzz timeout
+        to 65, since that is apparently the maximum value that ClusterFuzz
+        allows.
+
+2026-02-25  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * NEWS.txt: Update the news.
+
+        * magick/paint.c (ColorFloodfillImage): Disable OpenMP since it
+        was observed to create corrupt images, such as with the Magick++
+        shapes demo.
+
+        * Magick++/lib/Image.cpp (Magick::Image::annotate): Follow
+        DrawInfo normal allocation policies.  Solves Coverity 501673
+        "Wrapper object use after free". I don't agree with Coverity's
+        opinion, but there was other opportunity for a leak.
+
+2026-02-24  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/log.c (ReadLogConfigureFile): Address Coverity 501657
+        "Unused value".
+
+        * Magick++/lib/Magick++/Include.h: Still need to undef 'strlcpy'
+        and 'strlcat'.
+
+        * coders/heif.c (HEIF_channel_to_string): 'heif_channel_unknown'
+        was added by changeset b4326c42 on 2/12/26 after v1.21.2.
+
+        * Magick++/lib/Image.cpp (Magick::Image::annotate): Use C++ rather
+        than C to form geometry string.
+
+        * Magick++/lib/Geometry.cpp (Magick::Geometry::operator =): Use
+        C++ rather than C to form geometry string.
+
+        * fuzzing/oss-fuzz-build.sh: Disable system-provided strlcpy() and
+        strlcat() in Autoconf scripts
+
+2026-02-23  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/heif.c (ReadHEIFImageFrame): Handle per-channel
+        bits_per_pixel_range properly. Addresses oss-fuzz 485932184
+        "graphicsmagick:coder_MP4_fuzzer: Heap-buffer-overflow in
+        ReadHEIFImageFrame".
+
+2026-02-22  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh: Handle SANITIZER=none.
+
+2026-02-21  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh: Add an options file for
+        coder_JBIG_fuzzer.
+
+        * magick/render.c (DrawImage): The change to MagickGetToken()
+        resulted in a change to 'encoding' behavior.  Add a work-around.
+
+        * magick/log.c (ReadLogConfigureFile): Use returned token length
+        for purpose of optimization and error handling.
+
+        * magick/utility.c (MagickGetToken): Now returns the size of the
+        token which was parsed, which will be zero if no token was parsed.
+
+2026-02-18  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/utils.cc (LLVMFuzzerInitialize): Enable use of
+        LLVMFuzzerInitialize() to pass program path.
+
+        * coders/heif.c (HEIF_channel_to_string): Include
+        'heif_channel_unknown' in switch statement.
+
+2026-02-17  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * www/index.rst: Report that we are back down to zero Coverity
+        defects.
+
+        * coders/jpeg.c (WriteJPEGImage): Address Coverity 501589
+        "Resource leak".
+
+        * magick/hclut.c (HaldClutImage): Address Coverity 501591
+        "Unchecked return value".
+
+        * magick/enhance.c (ModulateImage): Address Coverity 501588
+        "Unchecked return value".
+
+        * magick/composite.c (CompositeImage): Address Coverity 501590
+        "Unchecked return value".
+
+        * magick/cdl.c (CdlImage): Address Coverity 501592 "Unchecked
+        return value".
+
+        * coders/tiff.c: (EXPERIMENTAL_EXIF_TAGS): Re-enable
+        EXPERIMENTAL_EXIF_TAGS by default. Modify the EXIF blob tag
+        transfer so that it will only transfer tags from EXIF and GPS
+        IFDs.  The code was also transferring tags from the main IFD,
+        which may wreak havoc on the output file.  Re-write the EXIF
+        reader data marshalling functions to avoid alignment violations.
+
+2026-02-16  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/tiff.c (EXPERIMENTAL_EXIF_TAGS): Disable experimental
+        EXIF tags again since yesterday my understanding of the problem
+        was wrong, and a correct solution should be implemented before it
+        is enabled again.  Revert changes from 2026-02-15.
+
+2026-02-15  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/tiff.c (AddIFDExifFields): Don't transfer
+        TIFFTAG_PLANARCONFIG since it is not an EXIF parameter. Addresses
+        oss-fuzz "graphicsmagick:coder_TIFF_any_fuzzer:
+        Heap-buffer-overflow in ExportViewPixelArea".
+
+2026-02-12  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * NEWS.txt: Update the news.
+
+        * www/INSTALL-unix.rst: Update documentation regarding using MSYS2
+        under Microsoft Windows.
+
+2026-02-11  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * config/config.guess, config/config.sub: Update to latest.
+
+        * fuzzing/README.txt: Add notes about configuring and building
+        Jasper.
+
+        * fuzzing/oss-fuzz-build.sh (BUILD): Fully specify available build
+        options to Jasper's cmake.
+
+2026-02-09  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh (BUILD): Add -DVVENC_ENABLE_WERROR=0
+        to the vvenc cmake arguments.
+
+        * coders/xpm.c (ReadXPMImage): Fix the log message formatter for
+        pixels.
+
+2026-02-08  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * www/INSTALL-unix.rst: Describe configure options in the same
+        order produced by "./configure --help". Clarify the descriptions
+        for some options. Update OS distribution package lists.
+
+        * configure.ac: Clarifications for help output messages.
+
+        * config/type-windows.mgk.in: Add a comment that this file is for
+        Windows XP font names.
+
+2026-02-06  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/wmf.c (RegisterWMFImage): Register WMF to be in the
+        UnstableCoderClass.
+        (ReadWMFImage): Use the managed memory allocator.
+        (util_set_brush): Comment the BS_DIBPATTERN implementation since
+        bmp->data is non-NULL even though it was not set-up by
+        ipa_bmp_read().  This addresses oss-fuzz 482160523
+        "graphicsmagick:coder_WMF_fuzzer: Segv on unknown address in
+        DrawComposite".
+
+        * coders/*.c: Check the return status from TransformColorspace()
+        and GetImageCharacteristics() and attempt to perform appropriate
+        error handling. These are complex functions which may fail, and
+        the failure should handled immediately.
+
+2026-02-05  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/xpm.c (WritePICONImage): Add full error checking, and
+        error reporting. Addresses oss-fuzz 481985895
+        "graphicsmagick:coder_PICON_fuzzer: Indirect-leak in
+        MagickMallocCleared" and os-fuzz 481985892
+        "Graphicsmagick:coder_PICON_fuzzer: Indirect-leak in
+        _MagickReallocateResourceLimitedMemoryLoc".  These problems became
+        apparent due to the XPM/PICON reader issue fixed yesterday.
+
+2026-02-04  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/xpm.c (ReadXPMImage): Verify that the expected number of
+        pixels were transferred to the image. Addresses oss-fuzz 481429902
+        "graphicsmagick:coder_XPM_fuzzer: Use-of-uninitialized-value in
+        GrayscalePseudoClassImage" and 481419152
+        "graphicsmagick:coder_XPM_fuzzer: Use-of-uninitialized-value in
+        WriteXPMImage".
+
+        * fuzzing/oss-fuzz-build.sh: Re-enable ASAN instrumentation of
+        libjbig.
+
+        * PerlMagick/MANIFEST: Update PerlMagick manifest.
+
+2026-02-02  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/pixel_cache.c: Added/improved tracing for CacheEvent and
+        ResourceEvent. Fixes for resource allocation logic.
+
+        * magick/resource.c (LiberateMagickResource): Log resource limit
+        information before an intentional crash.
+
+        * fuzzing/dictionaries/MVG.dict: Updates for GraphicsMagick.
+
+        * fuzzing/oss-fuzz-build.sh (BUILD): Libheif's pkgconf now reveals
+        dependencies needed to statically link with x264, but not yet
+        vvdec or vvenc. No longer add x264 dependencies.
+
+        * coders/heif.c (ReadHEIFImage): Use strlcpy() to avoid benign
+        clang scan-build report.
+
+2026-02-01  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/colormap-private.h (VerifyColormapIndex): Update a
+        MagickPassFail status variable.
+        (VerifyColormapIndexWithColors): Update a MagickPassFail status
+        variable.
+
+2026-01-31  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/pixel_cache.c: Trace the pixel cache identifier and
+        filename at the end of the trace output.
+
+        * magick/compress.c (HuffmanEncode2Image): Destroy 'huffman_image'
+        if SetImageType() fails. Assure that 'scanline' is cleared.
+
+        * fuzzing/oss-fuzz-build.sh: Disable ASAN instrumentation of
+        libjbig.
+
+2026-01-28  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/mat.c (ReadMATImage): Address oss-fuzz 479525103
+        "graphicsmagick:coder_MAT_fuzzer: Indirect-leak in
+        ___interceptor_malloc".
+
+        * magick/blob.c (GetConfigureBlob): Fix function documentation.
+
+2026-01-27  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * PerlMagick/Makefile.am (clean-perl): 'make clean' now removes
+        any symbolic links in the PerlMagick directory which point back to
+        the GraphicsMagick source tree.
+
+        * magick/color_lookup.c (GetColorList): Add missing break
+        statement. Should resolve Coverity 501366 "Resource leak".
+
+        * magick/color_lookup.h: Move definition of ColorInfo into
+        color_lookup.c. Move declarations of GetColorInfo() and
+        GetColorInfoArray() into color_lookup.c.
+
+        * magick/color_lookup.c (GetColorInfo): Optimize to minimize
+        up-front penalties rather than for repeated look-ups for the same
+        color name. No longer re-order linked list based on most recently
+        accessed entry. Remove locking which is no longer necessary in
+        other functions. Block out compilation of GetColorInfoArray()
+        since it was only declared privately, and was never used.
+
+2026-01-26  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/pixel_cache.c (OpenCache): After acquiring the images
+        resource, release the images resource if the cache otherwise fails
+        to successfully open.
+
+        * magick/pixel_cache.c: Include the cache_info address as a useful
+        identifier in CacheEvent log messages.
+
+        * coders/png.c: Attempt to release memory after error due to
+        hitting ImagesResource limit.  Addresses oss-fuzz 478558487
+        "graphicsmagick:coder_MNG_fuzzer: Direct-leak in MagickMalloc".
+
+2026-01-25  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh (BUILD): Use -rj when creating MIFF
+        corpus since now there are no conflicting names.
+
+        * PerlMagick/t/zlib/{read.t, write.t, input_zlib.miff:
+        * input_zlib.miff.gz]: Rename files so that they are
+        non-conflicting for oss-fuzz corpus.
+
+        * coders/heif.c (RegisterHEIFImage): Re-add a module registration
+        for HEIC, which got lost during prior edits.
+
+        * fuzzing/oss-fuzz-build.sh: Shell syntax clean-up.
+        (BUILD): Create seed_corpus files.
+
+2026-01-24  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh: Tidy the GraphicsMagick part of the
+        build. Install GraphicsMagick config files under /out so that they
+        will be discovered, and possibly loaded.
+
+        * fuzzing/utils.cc (LLVMFuzzerInitialize): Provide an alternate
+        build mode which uses LLVMFuzzerInitialize() to pass an argument
+        to InitializeMagick() for dynamic initialization.  Default
+        initialization is still based on as static class instantiation.
+
+        * fuzzing/coder_list.cc (main): Support passing an argument to
+        InitializeMagick().
+
+2026-01-23  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh (BUILD): Add
+        -Wno-error=shorten-64-to-32 to vvenc i386 build options to avoid
+        build failure.
+
+2026-01-22  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh: Add checks to verify that source
+        directory does exist before trying to compile it.  Disable
+        building libtiff temporarily due to a compilation issue.
+
+2026-01-21  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * www/INSTALL-windows.rst: Record that libtiff is updated to
+        libtiff 4.7.1.
+
+        * Magick++/lib/Thread.cpp (Magick::MutexLock::unlock): Fix
+        Magick::MutexLock::unlock cerr compilation.
+
+2026-01-21  Matt Gilarde <mattg@progress.com>
+
+        * Update libtiff from 4.5.1 to 4.7.1.
+
+2026-01-20  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * fuzzing/oss-fuzz-build.sh: Re-written to eliminate pushd/popd,
+        avoid environment variable pollution, build everything outside of
+        the source trees, and added support for building openh264, vvdec,
+        vvenc, x264 (with support by libheif), once the oss-fuzz
+        Dockerfile is updated to provide them.
+
+        * configure.ac: Remove unwanted space.
+
+2026-01-16  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/pixel_cache.c, magick/resource.c, magick/resource.h: Add
+        support for ImagesResource limit, and -limit images for the
+        command line.  This is a limit on the number of discrete images
+        loaded into the program simultaneously.
+
+        * coders/heif.c: If we have libheif/heif_sequences.h, then use it.
+
+2026-01-15  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * Magick++/lib/Thread.cpp (Magick::MutexLock::unlock): Do not
+        throw C++ exception since this method is used by the destructor
+        and C++ exceptions should not be thrown from destructors. Another
+        case of Coverity 501168 "Uncaught exception".
+
+        * coders/heif.c (ReadHEIFImageFrame): Fix opacity code for
+        monochrome HEIF image. Use union for plane pointer access.
+
+2026-01-14  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/heif.c: Add preliminary support for a "MP4" coder.
+
+        * configure.ac: Add a check for libheif/heif_sequences.h.
+
+2026-01-13  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * magick/blob.c: Restore use of externally allocated stdio
+        vbuf. It appears that some versions of GNU libc (e.g. 2.31) may
+        attempt to access bytes in a self-allocated vbuf which were not
+        initialized.  Should close oss-fuzz issues 475333713, 475305110,
+        and 475335803.
+
+2026-01-12  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * PerlMagick/t/heif: Add some sample images for AVCI, AVIF, and
+        HEIC.
+
+        * coders/heif.c (ReadHEIFImageFrame): Throw exception rather than
+        abort if heif_image_get_plane_readonly2() returns NULL.
+        (RegisterHEIFImage): Add coder registrations for "AVCI" and "AVIF".
+
+2026-01-10  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * Magick++/lib/Thread.cpp (Magick::MutexLock::~MutexLock): Fix
+        Coverity "CID 501168: Error handling issues (UNCAUGHT_EXCEPT)".
+        C++ destructors should not throw exceptions.
+
+        * PerlMagick/Magick.xs: Fixes so PerlMagick can build with C++.
+
+        * coders/heif.c (ReadHEIFImage): Log the 'magick' string
+        assignment.
+
+        * magick/magick.c (MagickToMime): Add more MIME mappings.
+
+        * coders/heif.c (IsHEIF): Use heif_check_filetype() to verify that
+        the input appears to be HEIF.
+
+2026-01-09  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/heif.c (ReadHEIFImage): Support accessing file data
+        directly from in-memory blob.  Add a simple header sanity check.
+
+        * magick/blob.c (OpenBlob): Have setvbuf() allocate the buffer
+        rather than managing it independently.
+
+        * coders/heif.c (ReadHEIFImage): Support reading multiple image
+        frames.  Deduce image magick string by asking libheif what it is.
+
+2026-01-07  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * Magick++/lib/Image.cpp (Magick::Image::monochrome): If
+        monochrome is disabled, then clear the image is_monochrome flag if
+        it is set. This may help for issues such as SourceForge issue #397
+        "DIB: Unable to write a monochrome DIB as 8bit depth.".
+
+        * coders/dib.c (WriteDIBImage): Add tracing to reveal the image
+        storage representation.
+
+        * NEWS.txt: Update the news.
+
+        * Magick++/lib/Magick++/Thread.h, Magick++/lib/Thread.cpp: Change
+        definition used to enable pthreads support from HasPTHREADS to
+        HAVE_PTHREAD.  Magick++ code relying on this has not been
+        thread-safe since 2003! Much thanks to Michael Stephan for making
+        me aware of this.
+
+        * coders/wbmp.c (RegisterWBMPImage): Support "WBM" and "WBP" as
+        extensions for WBMP format.  Resolves SourceForge issue #192 "can
+        not open *.wbm".
+
+2026-01-06  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/jpeg.c (ReadJPEGImage): While in ping mode, set
+        is_grayscale true for JCS_GRAYSCALE images, and otherwise set
+        is_grayscale and is_monochrome to false.  This should help
+        GetImageCharacteristics() report something useful while in ping
+        mode. Resolves SourceForge issue "#614 ping(blob) reports JPG and
+        JNX files as monochrome BilevelType".
+
+2026-01-04  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * coders/jp2.c (WriteJP2Image): Specifying '-define jp2:rate=1.0'
+        is documented to use lossless compression (by removing the rate
+        specification entirely), but this was not working properly.  Fixed
+        now.
+
+2026-01-02  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * Copyright.txt: Updated copyright year. Rotated ChangeLog to
+        ChangeLog.2025.
+
+2026-01-02  Bob Friesenhahn  <bfriesen@simple.dallas.tx.us>
+
+        * wand/drawing_wand.c: The existing function bodies are gutted and
+        replaced with calls into the equivalent functions in
+        magick/draw.c. This eliminates a large amount of replicated code.
+
+        * magick/draw.c (DrawCloneContext): New function to replicate
+        (deep copy) an existing drawing context.

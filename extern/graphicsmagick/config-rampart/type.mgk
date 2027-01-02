@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<!--
+  Fonts for the GraphicsMagick built with rampart
+  (lib/libGraphicsMagick-rampart): none are named here.
+
+  To draw text, give the font as a file:
+      image.mogrify({font: "/path/to/font.ttf", pointsize: 24, draw: "text 20,40 'hello'"});
+  Or list fonts by name below, e.g.
+      <type name="Sans" family="Sans" glyphs="/path/to/font.ttf"
+            format="ttf" style="normal" stretch="normal" weight="400"/>
+-->
+<typemap>
+</typemap>

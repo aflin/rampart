@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<!--
+  Delegates for the GraphicsMagick built with rampart
+  (lib/libGraphicsMagick-rampart): none.
+
+  A delegate is an outside program GraphicsMagick runs to read or write a
+  format it cannot handle itself (Ghostscript for PDF, and so on).  This
+  build runs none.  The file has to exist: without it every operation
+  reports "Unable to access configuration file (delegates.mgk)".
+-->
+<delegatemap>
+</delegatemap>

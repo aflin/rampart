@@ -1,10 +1,10 @@
 "noTranspile";
 
-/* rampart-graphicsmagick requires a system GraphicsMagick install
-   (libGraphicsMagickWand) on PATH for the OS's dynamic linker.  We do
-   NOT bundle GraphicsMagick or any of its codec dependencies, because
-   the typical brew/apt/pkg builds of GraphicsMagick include libheif
-   compiled with libx265 (GPL-2-or-later)                           */
+/* rampart-graphicsmagick opens a GraphicsMagick library when it is loaded:
+   the system's (libGraphicsMagickWand, Q16) if one is installed, else
+   lib/libGraphicsMagick-rampart.so, which comes with rampart and has no GPL
+   or LGPL parts (no HEIC, AVIF, JPEG XL or JPEG 2000).  On Windows it links
+   the official GraphicsMagick DLLs, which are installed separately. */
 
 try {
     module.exports = require("rampart-graphicsmagick");
@@ -55,8 +55,11 @@ try {
     }
     throw new Error(
         e.message + "\n\n" +
-        "rampart-graphicsmagick requires GraphicsMagick to be installed\n" +
-        "on the system.  Install with your platform's package manager:\n\n" +
+        "rampart-graphicsmagick found no GraphicsMagick library it can use.\n" +
+        "Its own, lib/libGraphicsMagick-rampart.so in the rampart directory,\n" +
+        "is missing or does not load: reinstall the rampart-graphicsmagick\n" +
+        "package (rampart --install rampart-graphicsmagick), or install\n" +
+        "GraphicsMagick (the Q16 build) with your platform's package manager:\n\n" +
         install + "\n" +
         "Documentation: https://rampart.dev/docs/rampart-gm.html\n"
     );

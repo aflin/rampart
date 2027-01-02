@@ -153,6 +153,11 @@ add_subdirectory(${EXTERN_DIR}/upa EXCLUDE_FROM_ALL)
 # as IMPORTED targets icu_i18n / icu_uc / icu_data.
 add_subdirectory(${EXTERN_DIR}/icu)
 
+# GraphicsMagick and the image libraries it needs (all permissively
+# licensed), as one shared library that rampart-graphicsmagick.so opens when
+# the system has no GraphicsMagick.  See extern/graphicsmagick/README.rampart.
+add_subdirectory(${EXTERN_DIR}/graphicsmagick)
+
 if(SILENCE_VENDORED_WARNINGS)
     set(CMAKE_C_FLAGS   "${_VENDORED_SAVED_C_FLAGS}")
     set(CMAKE_CXX_FLAGS "${_VENDORED_SAVED_CXX_FLAGS}")

@@ -111,7 +111,7 @@
 <li class="toctree-l3"><a class="reference internal" href="#license">License</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#what-does-it-do">What does it do?</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#how-does-it-work">How does it work?</a></li>
-<li class="toctree-l3"><a class="reference internal" href="#prerequisites">Prerequisites</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#the-graphicsmagick-library">The GraphicsMagick library</a></li>
 </ul>
 </li>
 <li class="toctree-l2"><a class="reference internal" href="#loading-and-using-the-module">Loading and Using the Module</a><ul>
@@ -226,6 +226,14 @@ of this library.</p>
 <p>The GraphicsMagick library is distributed under the
 <a class="reference external" href="http://www.graphicsmagick.org/Copyright.html">MIT License</a>.</p>
 <p>The rampart-gm module is released under the MIT license.</p>
+<p>The GraphicsMagick library that comes with Rampart (see
+<a class="reference internal" href="#the-graphicsmagick-library">The GraphicsMagick library</a> below) also contains libjpeg-turbo, libpng,
+libwebp, libtiff, Little CMS, FreeType and zlib, each under its own
+permissive license.  None is under the GPL or LGPL.  Their license texts
+are in the <code class="docutils literal notranslate"><span class="pre">licenses</span></code> directory of the Rampart installation.</p>
+<p>This software is based in part on the work of the Independent JPEG Group.
+Portions of this software are copyright © 2026 The FreeType Project
+(<a class="reference external" href="https://freetype.org">https://freetype.org</a>).  All rights reserved.</p>
 </div>
 <div class="section" id="what-does-it-do">
 <h3>What does it do?<a class="headerlink" href="#what-does-it-do" title="Permalink to this headline">¶</a></h3>
@@ -245,23 +253,95 @@ images, adding images, selecting images, saving to files or buffers,
 and querying image properties.  All mogrify operations supported by
 GraphicsMagick are available.</p>
 </div>
-<div class="section" id="prerequisites">
-<h3>Prerequisites<a class="headerlink" href="#prerequisites" title="Permalink to this headline">¶</a></h3>
-<p>The GraphicsMagick shared libraries must be installed on the system
-in order to use this module.</p>
+<div class="section" id="the-graphicsmagick-library">
+<h3>The GraphicsMagick library<a class="headerlink" href="#the-graphicsmagick-library" title="Permalink to this headline">¶</a></h3>
+<p>Nothing needs to be installed to use this module.  When it is loaded it
+looks for a GraphicsMagick library in this order and uses the first that
+fits:</p>
+<ol class="arabic simple">
+<li>The system’s GraphicsMagick, if one is installed (the Q16 build; a Q8
+build is passed over).</li>
+<li>The GraphicsMagick that comes with Rampart,
+<code class="docutils literal notranslate"><span class="pre">lib/libGraphicsMagick-rampart.so</span></code> in the Rampart directory.</li>
+</ol>
+<p>The two differ in what they can read and write:</p>
+<table border="1" class="docutils">
+<colgroup>
+<col width="53%" />
+<col width="22%" />
+<col width="25%" />
+</colgroup>
+<thead valign="bottom">
+<tr class="row-odd"><th class="head">Format</th>
+<th class="head">Comes with Rampart</th>
+<th class="head">System’s</th>
+</tr>
+</thead>
+<tbody valign="top">
+<tr class="row-even"><td>JPEG, PNG, WebP, GIF, TIFF, BMP and the rest</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr class="row-odd"><td>of GraphicsMagick’s built-in formats</td>
+<td>&#160;</td>
+<td>&#160;</td>
+</tr>
+<tr class="row-even"><td>Color profiles</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr class="row-odd"><td>HEIC, AVIF, JPEG XL, JPEG 2000, WMF</td>
+<td>no</td>
+<td>as it was built</td>
+</tr>
+<tr class="row-even"><td>PDF and PostScript (read)</td>
+<td>no</td>
+<td>if Ghostscript is
+installed</td>
+</tr>
+</tbody>
+</table>
+<p>On FreeBSD, JPEG 2000 is turned off for the system’s library as well: the
+FreeBSD package crashes when reading it.</p>
+<p>So installing the system’s library is how to get the formats in the last
+two rows:</p>
 <ul class="simple">
 <li>Debian/Ubuntu: <code class="docutils literal notranslate"><span class="pre">sudo</span> <span class="pre">apt</span> <span class="pre">install</span> <span class="pre">libgraphicsmagick-q16-3</span></code></li>
 <li>macOS: <code class="docutils literal notranslate"><span class="pre">brew</span> <span class="pre">install</span> <span class="pre">graphicsmagick</span></code></li>
 <li>FreeBSD: <code class="docutils literal notranslate"><span class="pre">pkg</span> <span class="pre">install</span> <span class="pre">GraphicsMagick</span></code></li>
-<li>Windows: install the official 64-bit Q16 DLL build,
+</ul>
+<p>The two may also be different versions of GraphicsMagick.  <code class="docutils literal notranslate"><span class="pre">gm.library</span></code>
+tells which is in use:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">gm</span> <span class="o">=</span> <span class="nx">require</span><span class="p">(</span><span class="s2">&quot;rampart-gm&quot;</span><span class="p">);</span>
+
+<span class="nx">rampart</span><span class="p">.</span><span class="nx">utils</span><span class="p">.</span><span class="nx">printf</span><span class="p">(</span><span class="s2">&quot;%3J\n&quot;</span><span class="p">,</span> <span class="nx">gm</span><span class="p">.</span><span class="nx">library</span><span class="p">);</span>
+<span class="cm">/* e.g.</span>
+<span class="cm">   {</span>
+<span class="cm">      &quot;source&quot;: &quot;bundled&quot;,</span>
+<span class="cm">      &quot;path&quot;: &quot;/usr/local/rampart/lib/libGraphicsMagick-rampart.so&quot;,</span>
+<span class="cm">      &quot;version&quot;: &quot;1.3.50&quot;</span>
+<span class="cm">   }</span>
+<span class="cm">*/</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">source</span></code> is <code class="docutils literal notranslate"><span class="pre">&quot;bundled&quot;</span></code> for the one that comes with Rampart,
+<code class="docutils literal notranslate"><span class="pre">&quot;system&quot;</span></code> for the system’s, or <code class="docutils literal notranslate"><span class="pre">&quot;named&quot;</span></code>.</p>
+<p>To choose, set the environment variable <code class="docutils literal notranslate"><span class="pre">RAMPART_GM_LIBRARY</span></code> before
+starting <code class="docutils literal notranslate"><span class="pre">rampart</span></code>: <code class="docutils literal notranslate"><span class="pre">bundled</span></code>, <code class="docutils literal notranslate"><span class="pre">system</span></code>, or the path of a library
+file.  Only that one is then tried.  A program that must behave the same
+on every machine should set it to <code class="docutils literal notranslate"><span class="pre">bundled</span></code>.</p>
+<p>The library that comes with Rampart runs no outside programs and has no
+fonts of its own.  To draw text with it, name a font file:
+<code class="docutils literal notranslate"><span class="pre">{font:</span> <span class="pre">&quot;/path/to/font.ttf&quot;,</span> <span class="pre">pointsize:</span> <span class="pre">24,</span> <span class="pre">fill:</span> <span class="pre">&quot;white&quot;,</span> <span class="pre">draw:</span> <span class="pre">&quot;text</span> <span class="pre">20,40</span> <span class="pre">'hello'&quot;}</span></code>.</p>
+<p>On Windows the module uses the official GraphicsMagick DLLs, which are
+installed separately: the 64-bit Q16 DLL build,
 <code class="docutils literal notranslate"><span class="pre">GraphicsMagick-&lt;version&gt;-Q16-win64-dll.exe</span></code>, from the
 <a class="reference external" href="https://sourceforge.net/projects/graphicsmagick/files/graphicsmagick-binaries/">GraphicsMagick binaries page</a>
 (the Q8 build does not work with Rampart).  Leave “Update executable
 search path” selected in its installer, then start <code class="docutils literal notranslate"><span class="pre">rampart</span></code> from a
 new console window.  If the module still does not load, install the
 <a class="reference external" href="https://aka.ms/vs/17/release/vc_redist.x64.exe">Microsoft Visual C++ Redistributable (x64)</a>,
-which GraphicsMagick itself needs.</li>
-</ul>
+which GraphicsMagick itself needs.</p>
 </div>
 </div>
 <div class="section" id="loading-and-using-the-module">
@@ -272,8 +352,8 @@ which GraphicsMagick itself needs.</li>
 <div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">gm</span> <span class="o">=</span> <span class="nx">require</span><span class="p">(</span><span class="s2">&quot;rampart-gm&quot;</span><span class="p">);</span>
 </pre></div>
 </div>
-<p>If the GraphicsMagick libraries are not installed, an error will be thrown
-with a message indicating that the libraries are missing.</p>
+<p>If no GraphicsMagick library can be used, an error is thrown which says
+why each one was passed over.</p>
 </div>
 </div>
 <div class="section" id="gm-object-functions">
@@ -438,10 +518,12 @@ open the original again for each.</p>
 <div><p>GraphicsMagick began as a copy of ImageMagick and the two have since
 gone their own ways.  Most options are the same.  These are not:</p>
 <ul>
-<li><p class="first"><code class="docutils literal notranslate"><span class="pre">level</span></code> is <code class="docutils literal notranslate"><span class="pre">black,gamma,white</span></code>, so white is the <strong>third</strong> number:
-<code class="docutils literal notranslate"><span class="pre">{level:</span> <span class="pre">&quot;3%,1.0,82%&quot;}</span></code>.  With two numbers, as ImageMagick has it,
-the second is the gamma: <code class="docutils literal notranslate"><span class="pre">&quot;3%,82%&quot;</span></code> applies a gamma of 82 and the
-image comes out almost white, without an error.</p>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">level</span></code> is <code class="docutils literal notranslate"><span class="pre">black,white,gamma</span></code>, as in ImageMagick:
+<code class="docutils literal notranslate"><span class="pre">{level:</span> <span class="pre">&quot;3%,82%&quot;}</span></code> or <code class="docutils literal notranslate"><span class="pre">{level:</span> <span class="pre">&quot;3%,82%,1.0&quot;}</span></code>.  This is so with
+every GraphicsMagick library.  GraphicsMagick’s own order was
+<code class="docutils literal notranslate"><span class="pre">black,gamma,white</span></code> until version 1.3.50, and its <code class="docutils literal notranslate"><span class="pre">gm</span></code> command
+still takes it that way in older versions; this module puts the
+values in the order the library in use expects.</p>
 </li>
 <li><p class="first">Options GraphicsMagick does not have throw an error.  Among the
 common ones, with what to use in their place:</p>
@@ -504,7 +586,9 @@ brightness.</p>
 <span id="gm-save"></span><h3>save()<a class="headerlink" href="#save" title="Permalink to this headline">¶</a></h3>
 <blockquote>
 <div><p>Save the image(s) to a file.  The output format is determined by the
-file extension.  If the <em>Image Object</em> contains multiple images
+file extension.  A format that the GraphicsMagick library in use was
+built without (<code class="docutils literal notranslate"><span class="pre">.heic</span></code> with the one that comes with Rampart, for
+example) throws an error.  If the <em>Image Object</em> contains multiple images
 and the output format does not support multi-image documents (such as
 GIF), use <a class="reference internal" href="#select">select()</a> to choose a single image before saving.</p>
 <p>Usage:</p>

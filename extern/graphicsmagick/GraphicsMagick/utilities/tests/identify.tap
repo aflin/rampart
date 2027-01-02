@@ -1,0 +1,12 @@
+#!/bin/sh
+# -*- shell-script -*-
+# Copyright (C) 2004-2012 GraphicsMagick Group
+# SPDX-License-Identifier: MIT
+# Test ICC Transforms
+. ./common.shi
+. ${top_srcdir}/utilities/tests/common.sh
+
+# Number of tests we plan to execute
+test_plan_fn 1
+
+test_command_fn 'identify -verbose' -F JPEG ${GM} identify -verbose "${SUNRISE_JPEG}"

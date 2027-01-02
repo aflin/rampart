@@ -120,7 +120,7 @@ module.exports = {
     "windows-runtime":    { in_bundle: true, version: "0.8.0", platforms: /^windows-/,
                             files: ["bin/libomp.dll", "etc/ca-bundle.crt", "share/zoneinfo/"],
                             notes: "Windows runtime files" },
-    "licenses":           { in_bundle: true, version: "0.8.0",
+    "licenses":           { in_bundle: true, version: "0.8.5",
                             files: ["licenses/", "LICENSE", "LICENSE-tsal.txt"],
                             exclude: ["licenses/rampart-license.txt",
                                       "licenses/rampart-sql-license.txt"] },
@@ -257,12 +257,17 @@ module.exports = {
     "rampart-graphicsmagick": {
         kind:  "tar.gz",
         arch:  "dep",
+        /* The module opens the system's GraphicsMagick if there is one,
+           else lib/libGraphicsMagick-rampart.so: GraphicsMagick built with
+           rampart (extern/graphicsmagick), with no GPL or LGPL code. */
         files: ["modules/rampart-graphicsmagick.so",
-                "modules/rampart-gm.js"],
-        /* No GPL code included.  Must be installed separately.
-           rampart-gm.js prints platform-specific install instructions
-           on dlopen failure. */
-        notes: "Image processing (GraphicsMagick Wand API; requires system GraphicsMagick)"
+                "modules/rampart-gm.js",
+                "lib/libGraphicsMagick-rampart.so",
+                "lib/graphicsmagick-rampart/"],
+        /* Windows: the official GraphicsMagick DLLs, installed separately */
+        win:   { files: ["modules/rampart-graphicsmagick.so",
+                         "modules/rampart-gm.js"] },
+        notes: "Image processing (GraphicsMagick Wand API; its own GraphicsMagick included, the system's used if installed)"
     },
 
     "rampart-iroh": {

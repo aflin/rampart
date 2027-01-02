@@ -1,12 +1,20 @@
 rampart-graphicsmagick 0.8.5, rampart-chromeview 0.8.5
-    -rampart-graphicsmagick CHANGE: mogrify() throws an error for an option
-                            GraphicsMagick does not have, a missing value
-                            or one it cannot read.  These were ignored
-                            without a word, or named the wrong thing in the
-                            error.  Fixed a crash when an option that takes
-                            several arguments was given one (operator,
-                            set).  Such an option takes an Array:
-                            {operator: ["All", "Multiply", 0.5]}.
+    -rampart-graphicsmagick GraphicsMagick no longer has to be installed:
+                            the system's is used if present, otherwise one
+                            that comes with rampart (1.3.50, no GPL parts,
+                            so no HEIC, AVIF, JPEG XL or JPEG 2000).  See
+                            gm.library and RAMPART_GM_LIBRARY in the docs.
+                            Not on Windows.  JPEG 2000 is off on FreeBSD,
+                            whose package crashes reading it.
+                            CHANGE: mogrify()'s level option is always
+                            black,white,gamma, as in ImageMagick.  Scripts
+                            using black,gamma,white must swap the last two.
+                            CHANGE: mogrify() throws for an unknown option
+                            or a bad value (they were ignored), and save()
+                            for a format the library lacks.  Fixed a crash
+                            with options that take several arguments; give
+                            them as an Array: {operator: ["All",
+                            "Multiply", 0.5]}.
     -rampart-chromeview     CHANGE: click(), hover() and type() on a page,
                             frame or element use the real mouse and
                             keyboard, as in Puppeteer.  A click on a

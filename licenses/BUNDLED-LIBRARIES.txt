@@ -327,3 +327,39 @@ The Windows build has no system time-zone database, so it ships one:
 share/zoneinfo, the IANA tz database (public domain) as compiled in the
 PyPI tzdata package, downloaded at configure time (cmake/windows/tzdata.cmake)
                                         -> tzdata-license.txt  (Apache-2.0)
+
+rampart-graphicsmagick
+======================
+
+rampart-graphicsmagick.so links no image library.  When it is first used
+it opens the system's GraphicsMagick, if one is installed, and otherwise
+<prefix>/lib/libGraphicsMagick-rampart.so, which is built with rampart
+from the sources in extern/graphicsmagick and statically contains:
+
+  GraphicsMagick 1.3.50   the image library itself
+                                        -> graphicsmagick-license.txt  (MIT)
+  libjpeg-turbo 3.2.2     JPEG          -> libjpeg-turbo-license.txt
+                                           (IJG, BSD-3-Clause, zlib)
+  libpng 1.6.59           PNG           -> libpng-license.txt
+                                           (PNG Reference Library License 2)
+  libwebp 1.6.0           WebP          -> libwebp-license.txt  (BSD-3-Clause)
+  libtiff 4.7.2           TIFF          -> libtiff-license.txt
+                                           (BSD-style / MIT-like)
+  Little CMS 2.20         colour profiles
+                                        -> lcms2-license.txt  (MIT)
+  FreeType 2.15.0         text          -> freetype-license.txt
+                                           (FreeType License)
+  zlib 1.4                compression   -> zlib-license.txt  (zlib)
+
+None is under the GPL or LGPL.  Left out for that reason, or to keep the
+library self-contained: HEIC and AVIF (libheif, x265), JPEG XL, JPEG 2000,
+JBIG (jbigkit), WMF, Ghostscript, X11 and Little CMS's GPL-3 plug-ins.
+FreeType is used under the FreeType License, not its GPL-2 alternative.
+
+  This software is based in part on the work of the Independent JPEG Group.
+
+  Portions of this software are copyright (c) 2026 The FreeType Project
+  (https://freetype.org).  All rights reserved.
+
+A system GraphicsMagick, when used, is the user's own installation and is
+not redistributed with rampart.

@@ -1,0 +1,42 @@
+#!/bin/sh
+# -*- shell-script -*-
+# Copyright (C) 2004-2026 GraphicsMagick Group
+# SPDX-License-Identifier: MIT
+# Test -list option
+. ./common.shi
+. ${top_srcdir}/utilities/tests/common.sh
+
+# Number of tests we plan to execute
+test_plan_fn 48
+
+base_commands='batch benchmark compare composite convert version identify mogrify montage time version'
+
+test_command_fn "gm version" ${GM} version
+
+test_command_fn "gm -version" ${GM} -version
+
+test_command_fn "gm --version" ${GM} --version
+
+for command in ${base_commands}
+do
+    test_command_fn "gm version ${command}" ${GM} version ${command}
+    test_command_fn "gm ${command} -version" ${GM} ${command} -version
+    test_command_fn "gm ${command} --version" ${GM} ${command} --version
+done
+
+xml_commands='conjure'
+for command in ${xml_commands}
+do
+    test_command_fn "gm version ${command}" ${GM} version ${command}
+    test_command_fn "gm ${command} -version" -F XML ${GM} ${command} -version
+    test_command_fn "gm ${command} --version" -F XML ${GM} ${command} --version
+done
+
+x_commands='animate display import'
+for command in ${x_commands}
+do
+    test_command_fn "gm version ${command}" ${GM} version ${command}
+    test_command_fn "gm ${command} -version" -F X ${GM} ${command} -version
+    test_command_fn "gm ${command} --version" -F X ${GM} ${command} --version
+done
+:

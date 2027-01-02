@@ -1,0 +1,35 @@
+#!/bin/sh
+# -*- shell-script -*-
+# Copyright (C) 2004-2026 GraphicsMagick Group
+# SPDX-License-Identifier: MIT
+# Test -list option
+. ./common.shi
+. ${top_srcdir}/utilities/tests/common.sh
+
+# Number of tests we plan to execute
+test_plan_fn 29
+
+test_command_fn "gm help" ${GM} help
+
+# batch is skipped since its help output contains TAP test results!
+base_commands='benchmark compare composite convert help identify mogrify montage time version'
+for command in ${base_commands}
+do
+    test_command_fn "gm help ${command}" ${GM} help ${command}
+    test_command_fn "gm ${command} -help" ${GM} ${command} -help
+done
+
+xml_commands='conjure'
+for command in ${xml_commands}
+do
+    test_command_fn "gm help ${command}" ${GM} help ${command}
+    test_command_fn "gm ${command} -help" -F XML ${GM} ${command} -help
+done
+
+x_commands='animate display import'
+for command in ${x_commands}
+do
+    test_command_fn "gm help ${command}" ${GM} help ${command}
+    test_command_fn "gm ${command} -help" -F X ${GM} ${command} -help
+done
+:

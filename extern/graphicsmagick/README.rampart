@@ -1,0 +1,165 @@
+GraphicsMagick for rampart-graphicsmagick, without GPL or LGPL parts
+===================================================================
+
+What this is
+------------
+
+rampart-graphicsmagick.so does not link GraphicsMagick.  When it is first
+used it opens a library and looks up the functions it needs:
+
+  1. the system's GraphicsMagick (libGraphicsMagickWand), if one is
+     installed, is the Q16 build and lays out its structs as the module
+     expects;
+  2. otherwise lib/libGraphicsMagick-rampart.so, built here.
+
+RAMPART_GM_LIBRARY=system|bundled|/path/to/library names the only one to
+try.  require("rampart-gm").library says which was taken.  (Native Windows
+is separate: cmake/windows/graphicsmagick.cmake, the official DLLs.)
+
+The library built here is GraphicsMagick and the image libraries below as
+one shared file that needs only libc and libm.  It exports just the
+functions the module calls; everything else, the image libraries included,
+is local to it.  CMakeLists.txt has the build; the list of functions is
+src/duktape/modules/rampart-graphicsmagick-lib.h.
+
+In it:      JPEG, PNG, WebP, GIF, TIFF, BMP and GraphicsMagick's other
+            built-in formats; colour profiles; text with a font file.
+Not in it:  HEIC, AVIF, JPEG XL, JPEG 2000, JBIG, WMF, SVG, reading PDF or
+            PostScript (no outside programs are run), X11, OpenMP.
+
+Sources
+-------
+
+Each is the upstream release, pruned of documentation, tests and language
+bindings (listed under "Left out").  SHA-256 is of the release archive.
+
+  GraphicsMagick/   1.3.50
+      https://downloads.sourceforge.net/project/graphicsmagick/graphicsmagick/1.3.50/GraphicsMagick-1.3.50.tar.xz
+      86d0e17c428ca8fbd7a313879831a2d3cd8f62ff436ab906fdec0b9b83a13d8f
+  libjpeg-turbo/    3.2.2
+      https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.2/libjpeg-turbo-3.2.2.tar.gz
+      6d47c2b56790451c118a7a5d6a905c7a0f0ca51ba7adeaf5321f576d95ed385a
+  libpng/           1.6.59
+      https://downloads.sourceforge.net/project/libpng/libpng16/1.6.59/libpng-1.6.59.tar.xz
+      d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389
+  libwebp/          1.6.0
+      https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz
+      e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564
+  tiff/             4.7.2
+      https://download.osgeo.org/libtiff/tiff-4.7.2.tar.xz
+      4996f0c4f93094719b1ca5c6279b20e588773ba8a247533e486416fb662ddb88
+  lcms2/            2.20
+      https://github.com/mm2/Little-CMS/releases/download/lcms2.20/lcms2-2.20.tar.gz
+      18ff5504fa9cc8a2b1f3591180d90ead16c8a2ea78e530523b46eab70e1ca6b9
+  freetype/         2.15.0
+      https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz
+      93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5
+  zlib              rampart's own copy, extern/zlib (1.4)
+
+  config-rampart/   rampart's: the library's configuration files, installed
+                    as lib/graphicsmagick-rampart/.  delegates.mgk names no
+                    outside programs; type.mgk names no fonts.
+
+Licences
+--------
+
+Checked on 2027-01-01 by reading each licence file and searching every
+directory that is compiled (GraphicsMagick magick/ coders/ wand/, the
+libraries' src/ directories) for GPL, LGPL, AGPL, Creative Commons and
+non-commercial wording.  None is in the compiled code.  This is a reading
+of the licences, not legal advice.
+
+  GraphicsMagick   MIT, with parts under other permissive terms
+                   (Copyright.txt: ImageMagick Studio, du Pont, OpenSSH
+                   base64, XFig patterns, libtiff endian code, HaldCLUT)
+  libjpeg-turbo    IJG, BSD-3-Clause, zlib (LICENSE.md)
+  libpng           PNG Reference Library License version 2 (LICENSE)
+  libwebp          BSD-3-Clause, with a patent grant (COPYING, PATENTS)
+  libtiff          libtiff licence, MIT-like; LZW code BSD (LICENSE.md)
+  Little CMS       MIT (LICENSE)
+  FreeType         FreeType License (docs/FTL.TXT), chosen over its GPL-2
+                   alternative; its md5.c is public domain / no-conditions
+  zlib             zlib
+
+Things to know:
+
+  * Little CMS ships two plug-ins, fast_float and threaded, under GPL-3.
+    The plugins/ directory is not vendored and the build turns them off.
+  * libtiff can use jbigkit (GPL).  It is not here and the build turns
+    JBIG off, along with lzma, zstd, lerc, libdeflate and webp-in-TIFF.
+  * GraphicsMagick's configure takes any image library the build machine
+    has.  Every optional one is named on its command line, on or off, and
+    pkg-config is pointed at the private prefix only.
+  * Copyright.txt item 6 (the text describing the composition operators,
+    from the Utah Raster Toolkit's rlecomp manual) asks that the source
+    be available to the end user.  Rampart's is.
+  * The IJG and FreeType licences ask for a credit in the documentation.
+    It is in licenses/BUNDLED-LIBRARIES.txt and the rampart-gm page.
+  * The build tools' own scripts (config.guess, ltmain.sh, depcomp ...)
+    are GPL with the usual exception for the packages that use them.  They
+    run at build time and no part of them is in the library.
+
+The licence texts are copied to licenses/ (graphicsmagick-, libjpeg-turbo-,
+libpng-, libwebp-, lcms2-, freetype-license.txt; libtiff- and zlib- were
+already there).  Copy them again when a library is updated.
+
+Changes from upstream
+---------------------
+
+None.  (1.3.50 changed the -level argument from black,gamma,white to
+black,white,gamma, and misreads a white point given in percent when the
+gamma is left out: "3%,82%".  rampart-graphicsmagick.c, gm_level_arg(),
+takes black,white,gamma for every version and always passes three values,
+so neither shows.)
+
+Left out of the vendored copies
+-------------------------------
+
+  GraphicsMagick   www/ TclMagick/ tests/ VisualMagick/ PerlMagick/demo/
+                   PerlMagick/t/* (but features.pl.in, which configure
+                   needs) and the ChangeLog.20xx files
+  libjpeg-turbo    testimages/ java/ jna/ fuzz/ doc/html/
+  libpng           contrib/ projects/ tests/ ci/
+  libwebp          webp_js/ tests/ swig/ doc/ infra/
+  tiff             doc/ test/ contrib/ archive/
+  lcms2            plugins/ testbed/ doc/ Projects/ fuzzers/ utils/ Lib/ bin/
+  freetype         docs/ (but FTL.TXT and GPLv2.TXT, which LICENSE.TXT
+                   names) tests/ ChangeLog*
+
+Updating
+--------
+
+Replace a directory with the new release, pruned the same way, and change
+the version, URL and hash above, in licenses/BUNDLED-LIBRARIES.txt and in
+the rampart-gm documentation.  Then:
+
+  * read the release's licence file again;
+  * for GraphicsMagick, compare struct _MagickWand in wand/magick_wand.c
+    with the copy in rampart-graphicsmagick.c (rpMW), run
+    test/gm-test.js with RAMPART_GM_LIBRARY=bundled and =system, and read
+    NEWS.txt for behaviour changes (1.3.50's -level order was one);
+  * bump RP_MODULE_VERSION in rampart-graphicsmagick.c: what is in
+    extern/ counts as part of the module.
+
+System libraries with known faults
+----------------------------------
+
+  FreeBSD 14, GraphicsMagick 1.3.43_3 with jasper 4.2.8: reading any JPEG
+  2000 file ends in SIGBUS inside libjasper (jas_cmprof_createfromiccprof),
+  in rampart and in the package's own "gm identify".  gm_try() in
+  rampart-graphicsmagick.c unregisters JP2, J2C, JPC and PGX for a system
+  library on FreeBSD.  Check with "gm identify file.jp2" on a later package
+  before taking that out.
+
+Build notes
+-----------
+
+  * x86: libjpeg-turbo's SIMD code needs nasm (or yasm) on the build
+    machine.  Without it the build goes on, with a warning, and JPEG is
+    several times slower.  ARM uses compiler intrinsics and needs nothing.
+  * OpenMP is off: it would add libgomp (or libomp) as a dependency.
+  * libwebp is built with its configure script: its CMake file wants
+    CMake 3.17, and the oldest build machine has 3.16.
+  * A source change under extern/graphicsmagick is not noticed by an
+    existing build directory: remove build/extern/graphicsmagick/<part>
+    to rebuild that part.
