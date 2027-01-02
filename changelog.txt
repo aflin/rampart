@@ -1,3 +1,27 @@
+rampart-graphicsmagick 0.8.5, rampart-chromeview 0.8.5
+    -rampart-graphicsmagick CHANGE: mogrify() throws an error for an option
+                            GraphicsMagick does not have, a missing value
+                            or one it cannot read.  These were ignored
+                            without a word, or named the wrong thing in the
+                            error.  Fixed a crash when an option that takes
+                            several arguments was given one (operator,
+                            set).  Such an option takes an Array:
+                            {operator: ["All", "Multiply", 0.5]}.
+    -rampart-chromeview     CHANGE: click(), hover() and type() on a page,
+                            frame or element use the real mouse and
+                            keyboard, as in Puppeteer.  A click on a
+                            hidden element throws an error, and one on a
+                            covered element goes to what covers it; use
+                            {jsClick: true} for the old way.  type() and
+                            page.keyboard.type() press a key for each
+                            character, at the cursor, which is slower for
+                            long text; use {direct: true} for the old way.
+                            tap() and the drag functions scroll to the
+                            element first.  Fixed clicks that missed on
+                            pages with smooth scrolling, and keyboard
+                            presses of punctuation that acted as Delete or
+                            arrow keys.
+
 rampart 0.8.4, rampart-chromeview 0.8.4
     -rampart-chromeview     Better management of a launched Chrome's
                             lifetime: it is closed when the script ends,

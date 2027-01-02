@@ -115,7 +115,7 @@
 #include "rampart.h"
 
 /* this module's version; bump it when the module changes (see rampart.h) */
-RP_MODULE_VERSION("0.8.4");
+RP_MODULE_VERSION("0.8.5");
 #include <wand/magick_wand.h>
 #include <magick/list.h>
 #ifdef _WIN32
@@ -160,15 +160,36 @@ static const char *gm_path(const char *path, char **tofree)
     (void) duk_throw(ctx);\
 } while(0)
 
+/* The file mogrify()'s options are checked against: one that cannot exist
+   (a control character in a directory name), so nothing is ever read or
+   written by the check. */
+#define RP_GM_NOFILE "\x01rampart-gm-check\x01/none"
+
 static int push_mog_exception(duk_context *ctx, const ExceptionInfo *exception)
 {
+    const char *ph;
+
     if (!exception->reason)
         return 0;
 
-    // skip this one
-    if (/*exception->severity==430 || check this */ strstr(exception->reason,"Unable to open file") )
-    { 
+    /* the check's own missing file: the options were accepted */
+    if (strstr(exception->reason,"Unable to open file") && exception->description &&
+        strstr(exception->description, RP_GM_NOFILE))
+    {
         return 0;
+    }
+
+    /* "Option '%s' requires an argument...": GraphicsMagick leaves the
+       placeholder in.  Put the option there ourselves (never as a format). */
+    if (exception->description && (ph = strstr(exception->reason, "%s")) != NULL &&
+        !strchr(ph + 2, '%') && strchr(exception->reason, '%') == ph)
+    {
+        duk_push_lstring(ctx, exception->reason, (duk_size_t)(ph - exception->reason));
+        duk_push_string(ctx, exception->description);
+        duk_push_string(ctx, ph + 2);
+        duk_concat(ctx, 3);
+        duk_push_error_object(ctx, DUK_ERR_ERROR, "%s", duk_get_string(ctx, -1));
+        return 1;
     }
 
     /* SECURITY (F11): reason/description come from a possibly-hostile image and
@@ -303,6 +324,30 @@ static duk_ret_t mogrify(duk_context *ctx)
             p++;
         }
     }
+    else if(duk_is_string(ctx,0) && duk_is_array(ctx,1))
+    {
+        /* an option with several arguments: mogrify("operator", ["All", "Multiply", 0.5]) */
+        const char *arg = duk_rp_utf8_string(ctx,0);
+        duk_uarridx_t k, n = (duk_uarridx_t)duk_get_length(ctx, 1);
+
+        REMALLOC(argv, (n + 2) * sizeof(char*) );
+        if(*arg != '-' && *arg != '+')
+        {
+            argv[0]=NULL;
+            REMALLOC(argv[0], strlen(arg)+2);
+            sprintf(argv[0], "-%s", arg);
+        }
+        else
+            argv[0]=strdup(arg);
+        argc=1;
+        for(k=0; k<n; k++)
+        {
+            duk_get_prop_index(ctx, 1, k);
+            argv[argc++]=strdup(duk_safe_to_string(ctx, -1));
+            duk_pop(ctx);
+        }
+        freeargs=1;
+    }
     else if(duk_is_string(ctx,0) && (duk_is_string(ctx,1)|| duk_is_boolean(ctx,1) || duk_is_number(ctx, 1)) )
     {
         const char *arg = duk_rp_utf8_string(ctx,0);
@@ -349,14 +394,14 @@ static duk_ret_t mogrify(duk_context *ctx)
         const char *arg;
 
         duk_enum(ctx,0,0);
-        while(duk_next(ctx, -1, 0))
+        while(duk_next(ctx, -1, 1))
         {
-            len++;
-            duk_pop(ctx);
+            /* the option, and its value or (an Array) values */
+            len += 1 + (duk_is_array(ctx, -1) ? (int)duk_get_length(ctx, -1) : 1);
+            duk_pop_2(ctx);
         }
         duk_pop(ctx);
 
-        len*=2;
         REMALLOC(argv, (len+1) * sizeof(char*) );
         for(i=0;i<len;i++)
             argv[i]=NULL;
@@ -364,7 +409,29 @@ static duk_ret_t mogrify(duk_context *ctx)
         duk_enum(ctx,0,0);
         while(duk_next(ctx, -1, 1))
         {
-            if(duk_is_string(ctx, -2) && (duk_is_string(ctx,-1)|| duk_is_boolean(ctx,-1)||duk_is_number(ctx,-1)))
+            if(duk_is_string(ctx, -2) && duk_is_array(ctx, -1))
+            {
+                /* several arguments: {operator: ["All", "Multiply", 0.5]} */
+                duk_uarridx_t k, n = (duk_uarridx_t)duk_get_length(ctx, -1);
+                char *argv0=NULL;
+
+                arg = duk_rp_utf8_string(ctx,-2);
+                if(*arg != '-' && *arg != '+')
+                {
+                    REMALLOC(argv0, strlen(arg)+2);
+                    sprintf(argv0, "-%s", arg);
+                }
+                else
+                    argv0=strdup(arg);
+                argv[argc++]=argv0;
+                for(k=0; k<n; k++)
+                {
+                    duk_get_prop_index(ctx, -1, k);
+                    argv[argc++]=strdup(duk_safe_to_string(ctx, -1));
+                    duk_pop(ctx);
+                }
+            }
+            else if(duk_is_string(ctx, -2) && (duk_is_string(ctx,-1)|| duk_is_boolean(ctx,-1)||duk_is_number(ctx,-1)))
             {
                 char *argv0=NULL;
 
@@ -414,29 +481,46 @@ static duk_ret_t mogrify(duk_context *ctx)
         Image *image;
         unsigned int save, count, lastcount;
 
+        char **cargv=NULL;
+        int ci;
+
         save  = MagickGetImageIndex(wand);
         count = getcount(wand);
 
-        //mogrifyimagecommand expects a filename at the end.
-        //We will still get an error since file doesnt exits, 
-        //but we would get a different error if we have too
-        //few args.
-        argv[argc]="fake.jpg";
+        /* GraphicsMagick checks the options itself, given them as its
+           command line: a program name, the options, then a file.  The file
+           cannot exist, so a "cannot open" for it means they passed; any
+           other error is about the options.  MogrifyImages() below does no
+           checking and reads as many arguments as an option is due, so an
+           unchecked short list ran off the end of argv. */
+        REMALLOC(cargv, (argc + 6) * sizeof(char*) );
+        cargv[0]="mogrify";
+        for(ci=0; ci<argc; ci++)
+            cargv[ci+1]=argv[ci];
+        cargv[argc+1]=RP_GM_NOFILE;
+        cargv[argc+2]=NULL;
 
-        //this checks arguments for errors (but skip the "unable to open file" error)
-        ret = MogrifyImageCommand(rwand->image_info, argc+1, argv, &text, &(rwand->exception));
+        ret = MogrifyImageCommand(rwand->image_info, argc+2, cargv, &text, &(rwand->exception));
         if(!ret)
         {
             if(push_mog_exception(ctx, &(rwand->exception)))
             {
+                free(cargv);
                 free_arguments(argv, argc, argstr, freeargs);
                 MagickSetImageIndex(wand,save);
                 (void) duk_throw(ctx);
             }
+            /* the expected "cannot open": not an error of this image's */
+            DestroyExceptionInfo(&(rwand->exception));
+            GetExceptionInfo(&(rwand->exception));
         }
-        argv[argc]=NULL;
+        /* the options alone, with empty strings after them for good measure */
+        for(ci=argc+1; ci<argc+5; ci++)
+            cargv[ci]="";
+        cargv[argc+5]=NULL;
 
-        ret = MogrifyImages(rwand->image_info, argc, argv, &(rwand->images));
+        ret = MogrifyImages(rwand->image_info, argc, cargv+1, &(rwand->images));
+        free(cargv);
         lastcount=getcount(wand);
 
         //check if number of images has changed.

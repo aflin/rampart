@@ -336,6 +336,23 @@ function launchdJobFailure(domain, label, since) {
     return why;
 }
 
+/* macOS privacy protection keeps launchd jobs out of these folders, even
+ * when the terminal running this has access.  The job then dies with exit
+ * 78 before rampart runs.  Returns an explanation, or ''. */
+function launchdPrivacyHint(failed, paths) {
+    if (!/last exit code 78\b/.test(failed)) return '';
+    for (var i = 0; i < paths.length; i++) {
+        var p = '' + paths[i];
+        try { p = realPath(p); } catch(e) {}
+        var m = /^\/Users\/[^\/]+\/(Downloads|Desktop|Documents)(\/|$)/.exec(p);
+        if (m)
+            return '\n' + p + ' is in the ' + m[1] + ' folder, which macOS privacy protection' +
+                   ' normally blocks launchd from using.\nMove the site out of Downloads, Desktop' +
+                   ' and Documents, or run it in the foreground with daemon:false (--daemon false).';
+    }
+    return '';
+}
+
 function launchdStart(serverConf) {
     var label  = launchdLabel(serverConf);
     var doms   = launchdDomains();
@@ -443,6 +460,7 @@ function launchdStart(serverConf) {
             tail = readFile(lelog, {returnString:true}).slice(logStart).slice(-600);
         } catch(e) {}
         return serr('Server failed to start under launchd: ' + failed +
+                    launchdPrivacyHint(failed, [lelog, wd]) +
                     (tail ? '\n--- launchd log (this attempt) ---\n' + tail : ''));
     }
     var ret = smsg('Server has been started.');

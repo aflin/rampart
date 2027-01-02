@@ -124,7 +124,10 @@
 </li>
 <li class="toctree-l2"><a class="reference internal" href="#image-object-methods">Image Object Methods</a><ul>
 <li class="toctree-l3"><a class="reference internal" href="#add">add()</a></li>
-<li class="toctree-l3"><a class="reference internal" href="#mogrify">mogrify()</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#mogrify">mogrify()</a><ul>
+<li class="toctree-l4"><a class="reference internal" href="#differences-from-imagemagick">Differences from ImageMagick</a></li>
+</ul>
+</li>
 <li class="toctree-l3"><a class="reference internal" href="#save">save()</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#tobuffer">toBuffer()</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#select">select()</a></li>
@@ -372,6 +375,15 @@ set to <code class="docutils literal notranslate"><span class="pre">true</span><
 skipped.  Options that use the <code class="docutils literal notranslate"><span class="pre">+</span></code> prefix (to disable a feature)
 should include the <code class="docutils literal notranslate"><span class="pre">+</span></code> in the key name.</li>
 </ul>
+<p>In the single <span class="green">String</span> form every space separates two arguments,
+so a value that contains a space must be given in one of the other two
+forms (<code class="docutils literal notranslate"><span class="pre">{comment:</span> <span class="pre">&quot;two</span> <span class="pre">words&quot;}</span></code>).  There, an option which takes
+several arguments is given them as an <span class="green">Array</span>:
+<code class="docutils literal notranslate"><span class="pre">{operator:</span> <span class="pre">[&quot;All&quot;,</span> <span class="pre">&quot;Multiply&quot;,</span> <span class="pre">0.5]}</span></code>.</p>
+<p>The options are checked before any is applied.  An option that
+GraphicsMagick does not have, a missing value or one it cannot read
+throws an error naming it (<code class="docutils literal notranslate"><span class="pre">Unrecognized</span> <span class="pre">option</span> <span class="pre">(-resze)</span></code>), and the
+image is left as it was.</p>
 <dl class="docutils">
 <dt>Return Value:</dt>
 <dd>The <em>Image Object</em> (chainable).</dd>
@@ -395,7 +407,98 @@ should include the <code class="docutils literal notranslate"><span class="pre">
 <span class="p">});</span>
 </pre></div>
 </div>
+<p>Resizing:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="kd">var</span> <span class="nx">gm</span> <span class="o">=</span> <span class="nx">require</span><span class="p">(</span><span class="s2">&quot;rampart-gm&quot;</span><span class="p">);</span>
+
+<span class="c1">// a smaller copy for a web page: at most 1200 wide, never enlarged</span>
+<span class="nx">gm</span><span class="p">.</span><span class="nx">open</span><span class="p">(</span><span class="s2">&quot;photo.png&quot;</span><span class="p">)</span>
+  <span class="p">.</span><span class="nx">mogrify</span><span class="p">({</span><span class="nx">resize</span><span class="o">:</span> <span class="s2">&quot;1200x&gt;&quot;</span><span class="p">,</span> <span class="nx">quality</span><span class="o">:</span> <span class="s2">&quot;85&quot;</span><span class="p">})</span>
+  <span class="p">.</span><span class="nx">save</span><span class="p">(</span><span class="s2">&quot;photo-1200.jpg&quot;</span><span class="p">);</span>
+
+<span class="c1">// a thumbnail of exactly 400x300: fill that area, then cut off the rest</span>
+<span class="nx">gm</span><span class="p">.</span><span class="nx">open</span><span class="p">(</span><span class="s2">&quot;photo.png&quot;</span><span class="p">)</span>
+  <span class="p">.</span><span class="nx">mogrify</span><span class="p">({</span><span class="nx">resize</span><span class="o">:</span> <span class="s2">&quot;400x300^&quot;</span><span class="p">,</span> <span class="nx">gravity</span><span class="o">:</span> <span class="s2">&quot;Center&quot;</span><span class="p">,</span> <span class="nx">extent</span><span class="o">:</span> <span class="s2">&quot;400x300&quot;</span><span class="p">})</span>
+  <span class="p">.</span><span class="nx">save</span><span class="p">(</span><span class="s2">&quot;photo-thumb.jpg&quot;</span><span class="p">);</span>
+</pre></div>
+</div>
+<p>The size given to <code class="docutils literal notranslate"><span class="pre">resize</span></code> may be:</p>
+<ul class="simple">
+<li><code class="docutils literal notranslate"><span class="pre">&quot;1200x&quot;</span></code> - 1200 wide, the height in proportion.</li>
+<li><code class="docutils literal notranslate"><span class="pre">&quot;1200x&gt;&quot;</span></code> - the same, but a smaller image is left as it is.</li>
+<li><code class="docutils literal notranslate"><span class="pre">&quot;400x300&quot;</span></code> - as large as fits in 400x300, in proportion.</li>
+<li><code class="docutils literal notranslate"><span class="pre">&quot;400x300^&quot;</span></code> - as small as covers 400x300, in proportion.</li>
+<li><code class="docutils literal notranslate"><span class="pre">&quot;400x300!&quot;</span></code> - exactly 400x300, even if that distorts the image.</li>
+</ul>
+<p><code class="docutils literal notranslate"><span class="pre">mogrify()</span></code> changes the <em>Image Object</em> itself.  To make several sizes,
+open the original again for each.</p>
 </div></blockquote>
+<div class="section" id="differences-from-imagemagick">
+<h4>Differences from ImageMagick<a class="headerlink" href="#differences-from-imagemagick" title="Permalink to this headline">¶</a></h4>
+<blockquote>
+<div><p>GraphicsMagick began as a copy of ImageMagick and the two have since
+gone their own ways.  Most options are the same.  These are not:</p>
+<ul>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">level</span></code> is <code class="docutils literal notranslate"><span class="pre">black,gamma,white</span></code>, so white is the <strong>third</strong> number:
+<code class="docutils literal notranslate"><span class="pre">{level:</span> <span class="pre">&quot;3%,1.0,82%&quot;}</span></code>.  With two numbers, as ImageMagick has it,
+the second is the gamma: <code class="docutils literal notranslate"><span class="pre">&quot;3%,82%&quot;</span></code> applies a gamma of 82 and the
+image comes out almost white, without an error.</p>
+</li>
+<li><p class="first">Options GraphicsMagick does not have throw an error.  Among the
+common ones, with what to use in their place:</p>
+<table border="1" class="docutils">
+<colgroup>
+<col width="46%" />
+<col width="54%" />
+</colgroup>
+<thead valign="bottom">
+<tr class="row-odd"><th class="head">ImageMagick</th>
+<th class="head">GraphicsMagick</th>
+</tr>
+</thead>
+<tbody valign="top">
+<tr class="row-even"><td><code class="docutils literal notranslate"><span class="pre">evaluate</span></code></td>
+<td><code class="docutils literal notranslate"><span class="pre">operator</span></code>, with the channel first:
+<code class="docutils literal notranslate"><span class="pre">{operator:</span> <span class="pre">[&quot;All&quot;,</span> <span class="pre">&quot;Multiply&quot;,</span> <span class="pre">0.5]}</span></code></td>
+</tr>
+<tr class="row-odd"><td><code class="docutils literal notranslate"><span class="pre">brightness-contrast</span></code></td>
+<td><code class="docutils literal notranslate"><span class="pre">modulate</span></code> for brightness, <code class="docutils literal notranslate"><span class="pre">contrast</span></code> /
+<code class="docutils literal notranslate"><span class="pre">+contrast</span></code> for contrast</td>
+</tr>
+<tr class="row-even"><td><code class="docutils literal notranslate"><span class="pre">auto-level</span></code>, <code class="docutils literal notranslate"><span class="pre">contrast-stretch</span></code></td>
+<td><code class="docutils literal notranslate"><span class="pre">normalize</span></code></td>
+</tr>
+<tr class="row-odd"><td><code class="docutils literal notranslate"><span class="pre">auto-gamma</span></code>, <code class="docutils literal notranslate"><span class="pre">sigmoidal-contrast</span></code></td>
+<td><code class="docutils literal notranslate"><span class="pre">gamma</span></code>, <code class="docutils literal notranslate"><span class="pre">level</span></code></td>
+</tr>
+<tr class="row-even"><td><code class="docutils literal notranslate"><span class="pre">grayscale</span></code></td>
+<td><code class="docutils literal notranslate"><span class="pre">{type:</span> <span class="pre">&quot;Grayscale&quot;}</span></code> or <code class="docutils literal notranslate"><span class="pre">{colorspace:</span> <span class="pre">&quot;Gray&quot;}</span></code></td>
+</tr>
+<tr class="row-odd"><td><code class="docutils literal notranslate"><span class="pre">alpha</span></code></td>
+<td><code class="docutils literal notranslate"><span class="pre">matte</span></code> and <code class="docutils literal notranslate"><span class="pre">+matte</span></code></td>
+</tr>
+<tr class="row-even"><td><code class="docutils literal notranslate"><span class="pre">annotate</span></code></td>
+<td><code class="docutils literal notranslate"><span class="pre">draw</span></code> (text needs a font to be installed)</td>
+</tr>
+<tr class="row-odd"><td><code class="docutils literal notranslate"><span class="pre">interlace:</span> <span class="pre">&quot;JPEG&quot;</span></code></td>
+<td><code class="docutils literal notranslate"><span class="pre">interlace:</span> <span class="pre">&quot;Line&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;Plane&quot;</span></code></td>
+</tr>
+</tbody>
+</table>
+<p>Also absent: <code class="docutils literal notranslate"><span class="pre">adaptive-resize</span></code>, <code class="docutils literal notranslate"><span class="pre">adaptive-sharpen</span></code>, <code class="docutils literal notranslate"><span class="pre">clamp</span></code>,
+<code class="docutils literal notranslate"><span class="pre">distort</span></code>, <code class="docutils literal notranslate"><span class="pre">interpolate</span></code>, <code class="docutils literal notranslate"><span class="pre">level-colors</span></code>, <code class="docutils literal notranslate"><span class="pre">linear-stretch</span></code>,
+<code class="docutils literal notranslate"><span class="pre">liquid-rescale</span></code>, <code class="docutils literal notranslate"><span class="pre">posterize</span></code>, <code class="docutils literal notranslate"><span class="pre">sepia-tone</span></code>, <code class="docutils literal notranslate"><span class="pre">splice</span></code>,
+<code class="docutils literal notranslate"><span class="pre">tint</span></code>, <code class="docutils literal notranslate"><span class="pre">transpose</span></code> and <code class="docutils literal notranslate"><span class="pre">vignette</span></code>.</p>
+</li>
+<li><p class="first">The options which join several images into one (<code class="docutils literal notranslate"><span class="pre">append</span></code>,
+<code class="docutils literal notranslate"><span class="pre">coalesce</span></code>, <code class="docutils literal notranslate"><span class="pre">flatten</span></code>, <code class="docutils literal notranslate"><span class="pre">layers</span></code>, <code class="docutils literal notranslate"><span class="pre">mosaic</span></code>) are not among
+GraphicsMagick’s mogrify options, and throw an error.</p>
+</li>
+</ul>
+<p>To make an image darker or lighter, use <code class="docutils literal notranslate"><span class="pre">modulate</span></code> (brightness,
+saturation and hue, in percent): <code class="docutils literal notranslate"><span class="pre">{modulate:</span> <span class="pre">&quot;80&quot;}</span></code> is 80% of the
+brightness.</p>
+</div></blockquote>
+</div>
 </div>
 <div class="section" id="save">
 <span id="gm-save"></span><h3>save()<a class="headerlink" href="#save" title="Permalink to this headline">¶</a></h3>

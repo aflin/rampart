@@ -190,6 +190,17 @@ mogrify()
       skipped.  Options that use the ``+`` prefix (to disable a feature)
       should include the ``+`` in the key name.
 
+    In the single :green:`String` form every space separates two arguments,
+    so a value that contains a space must be given in one of the other two
+    forms (``{comment: "two words"}``).  There, an option which takes
+    several arguments is given them as an :green:`Array`:
+    ``{operator: ["All", "Multiply", 0.5]}``.
+
+    The options are checked before any is applied.  An option that
+    GraphicsMagick does not have, a missing value or one it cannot read
+    throws an error naming it (``Unrecognized option (-resze)``), and the
+    image is left as it was.
+
     Return Value:
         The *Image Object* (chainable).
 
@@ -213,6 +224,75 @@ mogrify()
             "auto-orient": true,
             "+contrast": true
         });
+
+    Resizing:
+
+    .. code-block:: javascript
+
+        var gm = require("rampart-gm");
+
+        // a smaller copy for a web page: at most 1200 wide, never enlarged
+        gm.open("photo.png")
+          .mogrify({resize: "1200x>", quality: "85"})
+          .save("photo-1200.jpg");
+
+        // a thumbnail of exactly 400x300: fill that area, then cut off the rest
+        gm.open("photo.png")
+          .mogrify({resize: "400x300^", gravity: "Center", extent: "400x300"})
+          .save("photo-thumb.jpg");
+
+    The size given to ``resize`` may be:
+
+    * ``"1200x"`` - 1200 wide, the height in proportion.
+    * ``"1200x>"`` - the same, but a smaller image is left as it is.
+    * ``"400x300"`` - as large as fits in 400x300, in proportion.
+    * ``"400x300^"`` - as small as covers 400x300, in proportion.
+    * ``"400x300!"`` - exactly 400x300, even if that distorts the image.
+
+    ``mogrify()`` changes the *Image Object* itself.  To make several sizes,
+    open the original again for each.
+
+Differences from ImageMagick
+""""""""""""""""""""""""""""
+
+    GraphicsMagick began as a copy of ImageMagick and the two have since
+    gone their own ways.  Most options are the same.  These are not:
+
+    * ``level`` is ``black,gamma,white``, so white is the **third** number:
+      ``{level: "3%,1.0,82%"}``.  With two numbers, as ImageMagick has it,
+      the second is the gamma: ``"3%,82%"`` applies a gamma of 82 and the
+      image comes out almost white, without an error.
+
+    * Options GraphicsMagick does not have throw an error.  Among the
+      common ones, with what to use in their place:
+
+      =================================================  =========================================================
+      ImageMagick                                        GraphicsMagick
+      =================================================  =========================================================
+      ``evaluate``                                       ``operator``, with the channel first:
+                                                         ``{operator: ["All", "Multiply", 0.5]}``
+      ``brightness-contrast``                            ``modulate`` for brightness, ``contrast`` /
+                                                         ``+contrast`` for contrast
+      ``auto-level``, ``contrast-stretch``               ``normalize``
+      ``auto-gamma``, ``sigmoidal-contrast``             ``gamma``, ``level``
+      ``grayscale``                                      ``{type: "Grayscale"}`` or ``{colorspace: "Gray"}``
+      ``alpha``                                          ``matte`` and ``+matte``
+      ``annotate``                                       ``draw`` (text needs a font to be installed)
+      ``interlace: "JPEG"``                              ``interlace: "Line"`` or ``"Plane"``
+      =================================================  =========================================================
+
+      Also absent: ``adaptive-resize``, ``adaptive-sharpen``, ``clamp``,
+      ``distort``, ``interpolate``, ``level-colors``, ``linear-stretch``,
+      ``liquid-rescale``, ``posterize``, ``sepia-tone``, ``splice``,
+      ``tint``, ``transpose`` and ``vignette``.
+
+    * The options which join several images into one (``append``,
+      ``coalesce``, ``flatten``, ``layers``, ``mosaic``) are not among
+      GraphicsMagick's mogrify options, and throw an error.
+
+    To make an image darker or lighter, use ``modulate`` (brightness,
+    saturation and hue, in percent): ``{modulate: "80"}`` is 80% of the
+    brightness.
 
 
 .. _gm_save:

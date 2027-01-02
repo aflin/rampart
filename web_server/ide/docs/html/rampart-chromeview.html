@@ -1291,28 +1291,50 @@ elements.</p>
 </div>
 <div class="section" id="interaction">
 <h3>Interaction<a class="headerlink" href="#interaction" title="Permalink to this headline">¶</a></h3>
-<ul class="simple">
-<li><code class="docutils literal notranslate"><span class="pre">page.click(selector</span> <span class="pre">[,</span> <span class="pre">options]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> - Resolve the
-element, scroll it into view, and dispatch real mouse events at
-its bounding-box centre.  <code class="docutils literal notranslate"><span class="pre">options.button</span></code> is <code class="docutils literal notranslate"><span class="pre">&quot;left&quot;</span></code>
+<ul>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">page.click(selector</span> <span class="pre">[,</span> <span class="pre">options]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> - Resolve the
+element, scroll to it unless all of it can already be seen, and
+dispatch real mouse events at its centre.  As with a user’s mouse,
+an element that covers it gets the click instead.  <code class="docutils literal notranslate"><span class="pre">options.button</span></code> is <code class="docutils literal notranslate"><span class="pre">&quot;left&quot;</span></code>
 (default), <code class="docutils literal notranslate"><span class="pre">&quot;right&quot;</span></code>, or <code class="docutils literal notranslate"><span class="pre">&quot;middle&quot;</span></code>.
 <code class="docutils literal notranslate"><span class="pre">options.clickCount</span></code> (default <code class="docutils literal notranslate"><span class="pre">1</span></code>).  <code class="docutils literal notranslate"><span class="pre">options.delay</span></code>
 milliseconds between mousedown and mouseup.  <code class="docutils literal notranslate"><span class="pre">options.jsClick</span></code>
 is a <span class="green">Boolean</span> — when <code class="docutils literal notranslate"><span class="pre">true</span></code>, mouse dispatch is skipped
 and <code class="docutils literal notranslate"><span class="pre">element.click()</span></code> is invoked via JavaScript instead.  This
 alternative path is needed for elements with no bounding box
-(for example, <code class="docutils literal notranslate"><span class="pre">display:none</span></code>).</li>
-<li><code class="docutils literal notranslate"><span class="pre">page.focus(selector</span> <span class="pre">[,</span> <span class="pre">cb])</span></code>,
-<code class="docutils literal notranslate"><span class="pre">page.hover(selector</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> - Focus or hover the matched
-element.</li>
-<li><code class="docutils literal notranslate"><span class="pre">page.type(selector,</span> <span class="pre">text</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> - Focus the matched
-input/textarea and set its value.  Dispatches <code class="docutils literal notranslate"><span class="pre">input</span></code> and
-<code class="docutils literal notranslate"><span class="pre">change</span></code> events but not individual keydown events; for
-realistic typing, use <a class="reference internal" href="#keyboard">Keyboard</a> <code class="docutils literal notranslate"><span class="pre">type</span></code>.</li>
-<li><code class="docutils literal notranslate"><span class="pre">page.select(selector,</span> <span class="pre">value1</span> <span class="pre">[,</span> <span class="pre">value2,</span> <span class="pre">...]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> -
+(for example, <code class="docutils literal notranslate"><span class="pre">display:none</span></code>), which otherwise throw an error.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">page.focus(selector</span> <span class="pre">[,</span> <span class="pre">cb])</span></code>,
+<code class="docutils literal notranslate"><span class="pre">page.hover(selector</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> - Focus the matched element, or
+scroll to it if needed and move the mouse onto it.</p>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">page.type(selector,</span> <span class="pre">text</span> <span class="pre">[,</span> <span class="pre">options]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> - Focus the
+matched element and type <code class="docutils literal notranslate"><span class="pre">text</span></code> with real key presses, as
+<a class="reference internal" href="#keyboard">Keyboard</a> <code class="docutils literal notranslate"><span class="pre">type</span></code> does.  <code class="docutils literal notranslate"><span class="pre">options</span></code> may include:</p>
+<ul class="simple">
+<li><code class="docutils literal notranslate"><span class="pre">delay</span></code> - how long each key is held, in ms.  Default <code class="docutils literal notranslate"><span class="pre">0</span></code>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">direct</span></code> - if <code class="docutils literal notranslate"><span class="pre">true</span></code>, add <code class="docutils literal notranslate"><span class="pre">text</span></code> to the end of the value at
+once, with one <code class="docutils literal notranslate"><span class="pre">input</span></code> and one <code class="docutils literal notranslate"><span class="pre">change</span></code> event and no key
+events.  Much faster for long text.</li>
+</ul>
+<p>Without <code class="docutils literal notranslate"><span class="pre">direct</span></code>, the page fires <code class="docutils literal notranslate"><span class="pre">change</span></code> when the field loses
+the focus, and a new line is typed with the Enter key, which submits
+a form from a single-line field.  (Through version 0.8.4,
+<code class="docutils literal notranslate"><span class="pre">type()</span></code> always did what <code class="docutils literal notranslate"><span class="pre">{direct:</span> <span class="pre">true}</span></code> does now.)</p>
+<p>Text already in the field is kept, and <code class="docutils literal notranslate"><span class="pre">text</span></code> goes in at the
+cursor.  That is before text which came with the page’s HTML, unless
+the cursor has been moved.  To replace the text, empty the field
+first:</p>
+<div class="highlight-javascript notranslate"><div class="highlight"><pre><span></span><span class="nx">page</span><span class="p">.</span><span class="nx">$eval</span><span class="p">(</span><span class="s2">&quot;#name&quot;</span><span class="p">,</span> <span class="s2">&quot;function(el) { el.value = &#39;&#39;; }&quot;</span><span class="p">);</span>
+<span class="nx">page</span><span class="p">.</span><span class="nx">type</span><span class="p">(</span><span class="s2">&quot;#name&quot;</span><span class="p">,</span> <span class="s2">&quot;Alice&quot;</span><span class="p">);</span>
+</pre></div>
+</div>
+</li>
+<li><p class="first"><code class="docutils literal notranslate"><span class="pre">page.select(selector,</span> <span class="pre">value1</span> <span class="pre">[,</span> <span class="pre">value2,</span> <span class="pre">...]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> -
 Select option(s) in a <code class="docutils literal notranslate"><span class="pre">&lt;select&gt;</span></code> element by <code class="docutils literal notranslate"><span class="pre">value</span></code>.  Fires
 <code class="docutils literal notranslate"><span class="pre">input</span></code> and <code class="docutils literal notranslate"><span class="pre">change</span></code> events.  Returns an <span class="green">Array</span> of
-the values that ended up selected.</li>
+the values that ended up selected.</p>
+</li>
 </ul>
 </div>
 <div class="section" id="waiting">
@@ -1661,12 +1683,11 @@ frame’s execution context:</p>
 <code class="docutils literal notranslate"><span class="pre">frame.$x(xpath</span> <span class="pre">[,</span> <span class="pre">cb])</span></code></li>
 <li><code class="docutils literal notranslate"><span class="pre">frame.$eval(selector,</span> <span class="pre">pageFnString</span> <span class="pre">[,</span> <span class="pre">args...]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code>,
 <code class="docutils literal notranslate"><span class="pre">frame.$$eval(selector,</span> <span class="pre">pageFnString</span> <span class="pre">[,</span> <span class="pre">args...]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code></li>
-<li><code class="docutils literal notranslate"><span class="pre">frame.click(selector</span> <span class="pre">[,</span> <span class="pre">cb])</span></code>,
-<code class="docutils literal notranslate"><span class="pre">frame.type(selector,</span> <span class="pre">text</span> <span class="pre">[,</span> <span class="pre">cb])</span></code>,
+<li><code class="docutils literal notranslate"><span class="pre">frame.click(selector</span> <span class="pre">[,</span> <span class="pre">options]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code>,
+<code class="docutils literal notranslate"><span class="pre">frame.type(selector,</span> <span class="pre">text</span> <span class="pre">[,</span> <span class="pre">options]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code>,
 <code class="docutils literal notranslate"><span class="pre">frame.focus(selector</span> <span class="pre">[,</span> <span class="pre">cb])</span></code>,
 <code class="docutils literal notranslate"><span class="pre">frame.hover(selector</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> - like the <code class="docutils literal notranslate"><span class="pre">page.*</span></code>
-versions, but use synthetic DOM events (mouse coordinates would
-be relative to the iframe rather than the viewport).</li>
+versions.</li>
 <li><code class="docutils literal notranslate"><span class="pre">frame.select(selector,</span> <span class="pre">value1,</span> <span class="pre">...</span> <span class="pre">[,</span> <span class="pre">cb])</span></code></li>
 <li><code class="docutils literal notranslate"><span class="pre">frame.waitForSelector(selector</span> <span class="pre">[,</span> <span class="pre">options]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code>,
 <code class="docutils literal notranslate"><span class="pre">frame.waitForFunction(pageFnString</span> <span class="pre">[,</span> <span class="pre">options]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code>,
@@ -1723,13 +1744,17 @@ the page; the reference is released by <code class="docutils literal notranslate
 <code class="docutils literal notranslate"><span class="pre">{x,</span> <span class="pre">y,</span> <span class="pre">width,</span> <span class="pre">height}</span></code> or <code class="docutils literal notranslate"><span class="pre">null</span></code>.</li>
 <li><code class="docutils literal notranslate"><span class="pre">handle.screenshot([options]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> - Page screenshot
 clipped to this element’s bounding box.</li>
-<li><code class="docutils literal notranslate"><span class="pre">handle.click([cb])</span></code>, <code class="docutils literal notranslate"><span class="pre">handle.focus([cb])</span></code>,
-<code class="docutils literal notranslate"><span class="pre">handle.hover([cb])</span></code></li>
-<li><code class="docutils literal notranslate"><span class="pre">handle.type(text</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> - Sets value and fires
-<code class="docutils literal notranslate"><span class="pre">input</span></code>/<code class="docutils literal notranslate"><span class="pre">change</span></code>.</li>
+<li><code class="docutils literal notranslate"><span class="pre">handle.click([options]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code>, <code class="docutils literal notranslate"><span class="pre">handle.focus([cb])</span></code>,
+<code class="docutils literal notranslate"><span class="pre">handle.hover([cb])</span></code> - like the <code class="docutils literal notranslate"><span class="pre">page.*</span></code> versions.  (Through
+version 0.8.4, <code class="docutils literal notranslate"><span class="pre">handle.click()</span></code> and <code class="docutils literal notranslate"><span class="pre">frame.click()</span></code> did what
+<code class="docutils literal notranslate"><span class="pre">{jsClick:</span> <span class="pre">true}</span></code> does now, and <code class="docutils literal notranslate"><span class="pre">hover()</span></code> sent events without
+moving the mouse.)</li>
+<li><code class="docutils literal notranslate"><span class="pre">handle.type(text</span> <span class="pre">[,</span> <span class="pre">options]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> - Like <code class="docutils literal notranslate"><span class="pre">page.type</span></code>.  To
+replace the value, empty it first with <code class="docutils literal notranslate"><span class="pre">handle.evaluate(&quot;function(el)</span> <span class="pre">{</span> <span class="pre">el.value</span> <span class="pre">=</span> <span class="pre">'';</span> <span class="pre">}&quot;)</span></code>.</li>
 <li><code class="docutils literal notranslate"><span class="pre">handle.press(key</span> <span class="pre">[,</span> <span class="pre">opts]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> - Focus the element, then
 dispatch a real key press.</li>
-<li><code class="docutils literal notranslate"><span class="pre">handle.tap([cb])</span></code> - Touch-emulated tap via
+<li><code class="docutils literal notranslate"><span class="pre">handle.tap([cb])</span></code> - Scroll to the element if needed, then a
+touch-emulated tap via
 <code class="docutils literal notranslate"><span class="pre">Input.dispatchTouchEvent</span></code>.</li>
 <li><code class="docutils literal notranslate"><span class="pre">handle.select(value1</span> <span class="pre">[,</span> <span class="pre">value2,</span> <span class="pre">...]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> - Set a
 <code class="docutils literal notranslate"><span class="pre">&lt;select&gt;</span></code> to the listed option values; returns the array of
@@ -1809,9 +1834,12 @@ drag and return the captured <code class="docutils literal notranslate"><span cl
 <code class="docutils literal notranslate"><span class="pre">page.keyboard.up(key</span> <span class="pre">[,</span> <span class="pre">cb])</span></code></li>
 <li><code class="docutils literal notranslate"><span class="pre">page.keyboard.press(key</span> <span class="pre">[,</span> <span class="pre">opts]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> -
 <code class="docutils literal notranslate"><span class="pre">opts.delay</span></code> (ms) between down and up.</li>
-<li><code class="docutils literal notranslate"><span class="pre">page.keyboard.type(text</span> <span class="pre">[,</span> <span class="pre">opts]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> - Fast by default
-(uses <code class="docutils literal notranslate"><span class="pre">Input.insertText</span></code>).  Pass <code class="docutils literal notranslate"><span class="pre">{delay:</span> <span class="pre">ms}</span></code> to
-interleave a per-character delay.</li>
+<li><code class="docutils literal notranslate"><span class="pre">page.keyboard.type(text</span> <span class="pre">[,</span> <span class="pre">opts]</span> <span class="pre">[,</span> <span class="pre">cb])</span></code> - Press and release
+a key for each character, into whatever has the focus.  A character
+that is not on a US keyboard is inserted without key events.
+<code class="docutils literal notranslate"><span class="pre">opts.delay</span></code> is how long each key is held, in ms.
+<code class="docutils literal notranslate"><span class="pre">{direct:</span> <span class="pre">true}</span></code> inserts all of the text at once, without key
+events.</li>
 <li><code class="docutils literal notranslate"><span class="pre">page.keyboard.sendCharacter(char</span> <span class="pre">[,</span> <span class="pre">cb])</span></code></li>
 <li><code class="docutils literal notranslate"><span class="pre">page.keyboard.reset([cb])</span></code> - Release any held modifiers.</li>
 </ul>

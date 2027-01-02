@@ -266,6 +266,32 @@ function _workerMain(args)
                     }
                 });
         },
+        /* Keyboard.type(): a.events is [[method, params], ...].  Chrome
+         * handles them in order, so without a delay there is no need to
+         * wait for each reply.  a.delay is how long each key is held. */
+        typeKeys: function(a, done) {
+            var ev = a.events, left = ev.length, failed = null, i;
+            if (!left) return done({}, null);
+            function reply(_, err) {
+                if (err && !failed) failed = err;
+                if (--left === 0) done(failed ? null : {}, failed);
+            }
+            if (!a.delay) {
+                for (i = 0; i < ev.length; i++)
+                    cdpCall(ev[i][0], ev[i][1], a.sessionId, null, null, reply);
+                return;
+            }
+            i = 0;
+            (function step() {
+                cdpCall(ev[i][0], ev[i][1], a.sessionId, null, null, function(_, err) {
+                    if (err) return done(null, err);
+                    var released = ev[i][1].type === "keyUp";
+                    if (++i >= ev.length) return done({}, null);
+                    if (released) step();
+                    else setTimeout(step, a.delay);
+                });
+            })();
+        },
         /* Press the left mouse button on `from`, drag toward `to` in
          * `steps` increments, and resolve with the DragData chrome emits
          * via Input.dragIntercepted.  Caller must have enabled
@@ -3347,17 +3373,131 @@ ElementHandle.prototype.evaluate = function(fn /* ...args */) {
     return unwrap(raw);
 };
 
-ElementHandle.prototype.click = function(cb) {
-    return this.evaluate(
-        "function(el){el.scrollIntoView({block:'center',inline:'center'});el.click();}",
-        cb);
+/* Run steps one after another, in whichever of the three call styles is in
+ * use.  A step is function(previousResult, next): with `next' it calls
+ * next(result, err); without (sync style) it returns its result or throws. */
+function _runSteps(cb, steps) {
+    function chain(finish) {
+        var i = 0;
+        (function next(r, err) {
+            if (err) return finish(null, err);
+            if (i >= steps.length) return finish(r, null);
+            steps[i++](r, next);
+        })(null, null);
+    }
+    if (typeof cb === "function") { chain(cb); return; }
+    if (_isTranspiled()) {
+        return new Promise(function(res, rej) {
+            chain(function(r, err) { err ? rej(err) : res(r === null ? undefined : r); });
+        });
+    }
+    var r = null;
+    for (var i = 0; i < steps.length; i++) r = steps[i](r);
+    return r === null ? undefined : r;
+}
+
+/* Scroll to the element unless all of it can be seen, as Puppeteer does.
+ * In an iframe the part that shows is not known here, so always scroll. */
+var _SCROLL_IF_NEEDED =
+    "function(el){"
+    + "var w=el.ownerDocument.defaultView,r=el.getBoundingClientRect(),p=el,o,q;"
+    + "var ok=w===w.parent&&r.top>=0&&r.left>=0&&r.bottom<=w.innerHeight&&r.right<=w.innerWidth;"
+    + "while(ok&&(p=p.parentElement||(p.getRootNode&&p.getRootNode().host))&&p!==el.ownerDocument.body){"
+    + "o=w.getComputedStyle(p);"
+    + "if(o.overflowX==='visible'&&o.overflowY==='visible')continue;"
+    + "q=p.getBoundingClientRect();"
+    + "ok=p===el.ownerDocument.documentElement||(r.top>=q.top&&r.left>=q.left&&r.bottom<=q.bottom&&r.right<=q.right);"
+    + "}"
+    + "if(!ok)el.scrollIntoView({block:'center',inline:'center',behavior:'instant'});"
+    + "}";
+
+/* A step: the element's center in window coordinates, also in an iframe.
+ * For a link wrapped over lines, the center of its first line. */
+function _centerStep(handle, what) {
+    function center(r) {
+        var quads = (r && r.quads) || [];
+        for (var i = 0; i < quads.length; i++) {
+            var q = quads[i];
+            var area = Math.abs((q[2]-q[0])*(q[5]-q[1]) - (q[4]-q[0])*(q[3]-q[1])
+                              + (q[4]-q[0])*(q[7]-q[1]) - (q[6]-q[0])*(q[5]-q[1])) / 2;
+            if (area > 1)
+                return {x: (q[0]+q[2]+q[4]+q[6])/4, y: (q[1]+q[3]+q[5]+q[7])/4};
+        }
+        throw new Error(what + " has no bounding box");
+    }
+    return function(_, next) {
+        var params = {objectId: handle._objectId};
+        if (!next)
+            return center(_callCdp(handle._channel, "DOM.getContentQuads", params,
+                                   handle._sessionId, null, null, null));
+        _callCdp(handle._channel, "DOM.getContentQuads", params, handle._sessionId, null, null,
+            function(r, err) {
+                var pt = null;
+                if (!err) try { pt = center(r); } catch(e) { err = e; }
+                next(pt, err);
+            });
+    };
+}
+
+/* Steps that bring the element into the window and give its center */
+function _pointSteps(handle, what) {
+    return [
+        function(_, next) { return handle.evaluate(_SCROLL_IF_NEEDED, next); },
+        _centerStep(handle, what)
+    ];
+}
+
+/* Find the element, run action(handle, next) on it, and release it */
+function _onSelector(owner, selector, what, cb, action) {
+    function missing() { return new Error(what + ": no element matches " + selector); }
+    return _runSteps(cb, [function(_, next) {
+        if (next) {
+            owner.$(selector, function(h, err) {
+                if (err || !h) return next(null, err || missing());
+                action(h, function(r, e) { h.dispose(function() { next(null, e); }); });
+            });
+            return;
+        }
+        var h = owner.$(selector);
+        if (!h) throw missing();
+        try { action(h); } finally { h.dispose(); }
+    }]);
+}
+
+/* Real mouse click on the element's center.  opts: {button, clickCount,
+ * delay}.  {jsClick:true} calls the element's .click() instead, which also
+ * reaches an element that cannot be seen or is covered by another. */
+ElementHandle.prototype.click = function(opts, cb) {
+    if (typeof opts === "function") { cb = opts; opts = {}; }
+    opts = opts || {};
+    var self = this;
+    if (opts.jsClick) {
+        return this.evaluate(
+            "function(el){el.scrollIntoView({block:'center',inline:'center',behavior:'instant'});el.click();}",
+            cb);
+    }
+    return _runSteps(cb, _pointSteps(self, "click: element").concat(function(pt, next) {
+        return self._page.mouse.click(pt.x, pt.y, opts, next);
+    }));
 };
 
 ElementHandle.prototype.focus = function(cb) {
     return this.evaluate("function(el){el.focus();}", cb);
 };
 
-ElementHandle.prototype.type = function(text, cb) {
+/* Focus the element and type with real keys, at the cursor.  {direct:true}
+ * adds to the end of the value at once, with only input and change events.
+ * See Keyboard.type for {delay}. */
+ElementHandle.prototype.type = function(text, opts, cb) {
+    if (typeof opts === "function") { cb = opts; opts = {}; }
+    opts = opts || {};
+    var self = this;
+    if (!opts.direct) {
+        return _runSteps(cb, [
+            function(_, next) { return self.focus(next); },
+            function(_, next) { self._page.keyboard.type(text, opts, next); if (!next) return null; }
+        ]);
+    }
     return this.evaluate(
         "function(el,t){"
         + "el.focus();"
@@ -3371,16 +3511,12 @@ ElementHandle.prototype.type = function(text, cb) {
         text, cb);
 };
 
+/* Move the real mouse to the element's center */
 ElementHandle.prototype.hover = function(cb) {
-    return this.evaluate(
-        "function(el){"
-        + "el.scrollIntoView({block:'center',inline:'center'});"
-        + "var r=el.getBoundingClientRect();"
-        + "['mouseover','mouseenter','mousemove'].forEach(function(n){"
-        + "el.dispatchEvent(new MouseEvent(n,{bubbles:true,cancelable:true,"
-        + "clientX:r.left+r.width/2,clientY:r.top+r.height/2}));});"
-        + "}",
-        cb);
+    var self = this;
+    return _runSteps(cb, _pointSteps(self, "hover: element").concat(function(pt, next) {
+        self._page.mouse.move(pt.x, pt.y, undefined, next);
+    }));
 };
 
 ElementHandle.prototype.boundingBox = function(cb) {
@@ -3414,62 +3550,10 @@ ElementHandle.prototype.dispose = function(cb) {
  *  Page-level conveniences that build on selectors
  * ------------------------------------------------------------------ */
 
-/* Real mouse-event click: resolve element, scrollIntoView, mouse at center.
- * opts: {button, clickCount, delay}.  Use {jsClick:true} to bypass the
- * mouse dispatch and invoke the element's .click() via JS instead
- * (useful when the target has no bounding box, e.g. display:none). */
+/* See ElementHandle.click for opts */
 Page.prototype.click = function(selector, opts, cb) {
     if (typeof opts === "function") { cb = opts; opts = {}; }
-    opts = opts || {};
-    var self = this;
-
-    if (opts.jsClick) {
-        return this.$eval(selector,
-            "function(el){el.scrollIntoView({block:'center',inline:'center'});el.click();}",
-            cb);
-    }
-
-    function doChain(finish) {
-        self.$(selector, function(handle, err) {
-            if (err) return finish(err);
-            if (!handle) return finish(new Error("click: no element matches " + selector));
-            handle.evaluate(
-                "function(el){el.scrollIntoView({block:'center',inline:'center'});}",
-                function(_, e1) {
-                    if (e1) { handle.dispose(function(){ finish(e1); }); return; }
-                    handle.boundingBox(function(box, e2) {
-                        if (e2 || !box) {
-                            handle.dispose(function(){
-                                finish(e2 || new Error("click: element has no bounding box"));
-                            });
-                            return;
-                        }
-                        var cx = box.x + box.width/2;
-                        var cy = box.y + box.height/2;
-                        self.mouse.click(cx, cy, opts, function(_, e3) {
-                            handle.dispose(function(){ finish(e3); });
-                        });
-                    });
-                });
-        });
-    }
-    if (typeof cb === "function") { doChain(function(err){ cb(null, err); }); return; }
-    if (_isTranspiled()) {
-        return new Promise(function(res, rej) {
-            doChain(function(err){ err ? rej(err) : res(); });
-        });
-    }
-    /* sync */
-    var handle = self.$(selector);
-    if (!handle) throw new Error("click: no element matches " + selector);
-    try {
-        handle.evaluate("function(el){el.scrollIntoView({block:'center',inline:'center'});}");
-        var box = handle.boundingBox();
-        if (!box) throw new Error("click: element has no bounding box");
-        self.mouse.click(box.x + box.width/2, box.y + box.height/2, opts);
-    } finally {
-        handle.dispose();
-    }
+    return _onSelector(this, selector, "click", cb, function(h, next) { return h.click(opts, next); });
 };
 
 Page.prototype.focus = function(selector, cb) {
@@ -3477,25 +3561,12 @@ Page.prototype.focus = function(selector, cb) {
 };
 
 Page.prototype.hover = function(selector, cb) {
-    return this.$eval(selector,
-        "function(el){"
-        + "el.scrollIntoView({block:'center',inline:'center'});"
-        + "var r=el.getBoundingClientRect();"
-        + "['mouseover','mouseenter','mousemove'].forEach(function(n){"
-        + "el.dispatchEvent(new MouseEvent(n,{bubbles:true,cancelable:true,"
-        + "clientX:r.left+r.width/2,clientY:r.top+r.height/2}));});}", cb);
+    return _onSelector(this, selector, "hover", cb, function(h, next) { return h.hover(next); });
 };
 
-Page.prototype.type = function(selector, text, cb) {
-    return this.$eval(selector,
-        "function(el,t){"
-        + "el.focus();"
-        + "var p=Object.getPrototypeOf(el);"
-        + "var d=Object.getOwnPropertyDescriptor(p,'value');"
-        + "var s=d&&d.set;"
-        + "if(s)s.call(el,(el.value||'')+t);else el.value=(el.value||'')+t;"
-        + "el.dispatchEvent(new Event('input',{bubbles:true}));"
-        + "el.dispatchEvent(new Event('change',{bubbles:true}));}", text, cb);
+Page.prototype.type = function(selector, text, opts, cb) {
+    if (typeof opts === "function") { cb = opts; opts = {}; }
+    return _onSelector(this, selector, "type", cb, function(h, next) { return h.type(text, opts, next); });
 };
 
 /* ------------------------------------------------------------------ *
@@ -4071,8 +4142,8 @@ Page.prototype.mainFrame = function(cb) {
 /* ------------------------------------------------------------------ *
  *  Input: Mouse and Keyboard via CDP's Input domain.
  *
- *  These dispatch real mouse/key events (vs. the synthetic DOM events
- *  used by page.click/page.type's JS fallback).  Needed for sites that
+ *  These dispatch real mouse/key events (vs. type's direct and
+ *  click's jsClick options).  Needed for sites that
  *  listen for mousedown/keydown rather than click/input.
  * ------------------------------------------------------------------ */
 
@@ -4201,42 +4272,59 @@ var _keyDefs = {
     "Meta":     {code:"MetaLeft", key:"Meta", kc:91, mod:4}
 };
 
+/* The keys of a US keyboard by the characters they type: code, key code.
+ * The key code is not the character's own: 46 is "." but also Delete. */
+var _charKeys = {"\r": _keyDefs.Enter, "\n": _keyDefs.Enter, " ": _keyDefs.Space};
+(function() {
+    function add(chars, code, kc) {
+        for (var i = 0; i < chars.length; i++)
+            _charKeys[chars[i]] = {code: code, key: chars[i], kc: kc, text: chars[i]};
+    }
+    var i, up;
+    for (i = 65; i <= 90; i++) {
+        up = String.fromCharCode(i);
+        add(up + up.toLowerCase(), "Key" + up, i);
+    }
+    for (i = 0; i < 10; i++) add(i + ")!@#$%^&*("[i], "Digit" + i, 48 + i);
+    [[";:", "Semicolon", 186], ["=+", "Equal", 187], [",<", "Comma", 188],
+     ["-_", "Minus", 189], [".>", "Period", 190], ["/?", "Slash", 191],
+     ["`~", "Backquote", 192], ["[{", "BracketLeft", 219], ["\\|", "Backslash", 220],
+     ["]}", "BracketRight", 221], ["'\"", "Quote", 222]
+    ].forEach(function(k) { add(k[0], k[1], k[2]); });
+})();
+
 function _resolveKey(key) {
     if (_keyDefs[key]) return _keyDefs[key];
-    if (typeof key === "string" && key.length === 1) {
-        var upper = key.toUpperCase();
-        var kc = upper.charCodeAt(0);
-        return {code: /[A-Z]/.test(upper) ? "Key" + upper
-                    : /[0-9]/.test(upper) ? "Digit" + upper
-                    : "Unidentified",
-                key: key, kc: kc, text: key};
-    }
+    if (_charKeys[key]) return _charKeys[key];
+    if (typeof key === "string" && key.length === 1)
+        return {code: "Unidentified", key: key, kc: 0, text: key};
     throw new Error("rampart-chromeview: unknown key: " + key);
+}
+
+function _keyParams(def, down, modifiers) {
+    var p = {
+        type:                  !down ? "keyUp" : def.text ? "keyDown" : "rawKeyDown",
+        modifiers:             modifiers,
+        windowsVirtualKeyCode: def.kc,
+        code:                  def.code,
+        key:                   def.key
+    };
+    if (down) p.text = def.text || "";
+    return p;
 }
 
 Keyboard.prototype.down = function(key, cb) {
     var def = _resolveKey(key);
     if (def.mod) this._modifiers |= def.mod;
-    return this._page._call("Input.dispatchKeyEvent", {
-        type:                  def.text ? "keyDown" : "rawKeyDown",
-        modifiers:             this._modifiers,
-        windowsVirtualKeyCode: def.kc,
-        code:                  def.code,
-        key:                   def.key,
-        text:                  def.text || ""
-    }, null, cb);
+    return this._page._call("Input.dispatchKeyEvent",
+        _keyParams(def, true, this._modifiers), null, cb);
 };
 
 Keyboard.prototype.up = function(key, cb) {
     var def = _resolveKey(key);
     if (def.mod) this._modifiers &= ~def.mod;
-    return this._page._call("Input.dispatchKeyEvent", {
-        type:                  "keyUp",
-        modifiers:             this._modifiers,
-        windowsVirtualKeyCode: def.kc,
-        code:                  def.code,
-        key:                   def.key
-    }, null, cb);
+    return this._page._call("Input.dispatchKeyEvent",
+        _keyParams(def, false, this._modifiers), null, cb);
 };
 
 Keyboard.prototype.press = function(key, opts, cb) {
@@ -4270,39 +4358,29 @@ Keyboard.prototype.sendCharacter = function(ch, cb) {
     return this._page._call("Input.insertText", {text: ch}, null, cb);
 };
 
+/* Press and release a key for every character; one that is not on a US
+ * keyboard is inserted without key events, as in Puppeteer.
+ * opts: {delay: ms each key is held, direct: insert the text at once} */
 Keyboard.prototype.type = function(text, opts, cb) {
     if (typeof opts === "function") { cb = opts; opts = {}; }
     opts = opts || {};
-    var delay = opts.delay || 0;
-    var self = this;
-    /* Short path: no delay, whole string at once via insertText */
-    if (!delay) {
+    text = String(text);
+    if (opts.direct)
         return this._page._call("Input.insertText", {text: text}, null, cb);
-    }
-    /* Char-by-char so delays interleave */
-    var chars = text.split("");
-    function doChain(finish) {
-        var i = 0;
-        function next() {
-            if (i >= chars.length) return finish(null);
-            self._page._call("Input.insertText", {text: chars[i++]}, null,
-                function(_, err) {
-                    if (err) return finish(err);
-                    setTimeout(next, delay);
-                });
-        }
-        next();
-    }
-    if (typeof cb === "function") { doChain(function(err){ cb(null, err); }); return; }
-    if (_isTranspiled()) {
-        return new Promise(function(res, rej) {
-            doChain(function(err){ err ? rej(err) : res(); });
-        });
-    }
+
+    var delay = opts.delay > 0 ? +opts.delay : 0, events = [];
+    var chars = text.replace(/\r\n/g, "\n").match(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\s\S]/g) || [];
     for (var i = 0; i < chars.length; i++) {
-        this._page._call("Input.insertText", {text: chars[i]}, null, null);
-        if (delay > 0) utils.sleep(delay / 1000);
+        var def = _charKeys[chars[i]];
+        if (def) {
+            events.push(["Input.dispatchKeyEvent", _keyParams(def, true,  this._modifiers)]);
+            events.push(["Input.dispatchKeyEvent", _keyParams(def, false, this._modifiers)]);
+        }
+        else events.push(["Input.insertText", {text: chars[i]}]);
     }
+    return _sendProc(this._page._channel, "typeKeys",
+        {sessionId: this._page._sessionId, events: events, delay: delay},
+        cb, 60000 + chars.length * (delay + 100));
 };
 
 /* Lazy accessors on Page */
@@ -4830,9 +4908,9 @@ Frame.prototype.$$ = function(selector, cb) {
     return _elemsFromProps(self._page, r2);
 };
 
-Frame.prototype.click = function(selector, cb) {
-    return this.$eval(selector,
-        "function(el){el.scrollIntoView({block:'center',inline:'center'});el.click();}", cb);
+Frame.prototype.click = function(selector, opts, cb) {
+    if (typeof opts === "function") { cb = opts; opts = {}; }
+    return _onSelector(this, selector, "click", cb, function(h, next) { return h.click(opts, next); });
 };
 
 Frame.prototype.focus = function(selector, cb) {
@@ -4840,25 +4918,12 @@ Frame.prototype.focus = function(selector, cb) {
 };
 
 Frame.prototype.hover = function(selector, cb) {
-    return this.$eval(selector,
-        "function(el){"
-        + "el.scrollIntoView({block:'center',inline:'center'});"
-        + "var r=el.getBoundingClientRect();"
-        + "['mouseover','mouseenter','mousemove'].forEach(function(n){"
-        + "el.dispatchEvent(new MouseEvent(n,{bubbles:true,cancelable:true,"
-        + "clientX:r.left+r.width/2,clientY:r.top+r.height/2}));});}", cb);
+    return _onSelector(this, selector, "hover", cb, function(h, next) { return h.hover(next); });
 };
 
-Frame.prototype.type = function(selector, text, cb) {
-    return this.$eval(selector,
-        "function(el,t){"
-        + "el.focus();"
-        + "var p=Object.getPrototypeOf(el);"
-        + "var d=Object.getOwnPropertyDescriptor(p,'value');"
-        + "var s=d&&d.set;"
-        + "if(s)s.call(el,(el.value||'')+t);else el.value=(el.value||'')+t;"
-        + "el.dispatchEvent(new Event('input',{bubbles:true}));"
-        + "el.dispatchEvent(new Event('change',{bubbles:true}));}", text, cb);
+Frame.prototype.type = function(selector, text, opts, cb) {
+    if (typeof opts === "function") { cb = opts; opts = {}; }
+    return _onSelector(this, selector, "type", cb, function(h, next) { return h.type(text, opts, next); });
 };
 
 Frame.prototype.waitForFunction = function(pageFn, opts, cb) {
@@ -5981,109 +6046,50 @@ Page.prototype.setDragInterception = function(enabled, cb) {
  * for the start and the target element's center (or the supplied
  * point) for the destination.  Requires page.setDragInterception(true). */
 
-function _centerOf(handleOrPoint) {
-    if (!handleOrPoint) throw new Error("drag target missing");
-    if (handleOrPoint instanceof ElementHandle) {
-        var box = handleOrPoint.boundingBox();
-        if (!box) throw new Error("drag target element has no bounding box");
-        return {x: box.x + box.width/2, y: box.y + box.height/2};
-    }
-    return {x: handleOrPoint.x, y: handleOrPoint.y};
+/* This element's center (scrolled to if needed), then the target's, then
+ * action(from, to, next).  As in Puppeteer the target is not scrolled to:
+ * that could move the source away again. */
+function _dragSteps(source, target, action) {
+    var from;
+    if (!target) throw new Error("drag target missing");
+    return _pointSteps(source, "drag source").concat(
+        function(pt, next) {
+            from = pt;
+            if (target instanceof ElementHandle)
+                return _centerStep(target, "drag target")(null, next);
+            var to = {x: target.x, y: target.y};
+            return next ? next(to, null) : to;
+        },
+        function(to, next) { return action(from, to, next); });
 }
 
 ElementHandle.prototype.drag = function(target, cb) {
-    var self = this;
-    var page = self._page;
+    var page = this._page;
     if (!page._dragInterceptionOn)
         throw new Error("ElementHandle.drag: page.setDragInterception(true) is required");
-    function doChain(finish) {
-        self.boundingBox(function(box, e1) {
-            if (e1) return finish(null, e1);
-            if (!box) return finish(null, new Error("drag source has no bounding box"));
-            var from = {x: box.x + box.width/2, y: box.y + box.height/2};
-            var to;
-            if (target instanceof ElementHandle) {
-                target.boundingBox(function(b2, e2) {
-                    if (e2) return finish(null, e2);
-                    if (!b2) return finish(null, new Error("drag target has no bounding box"));
-                    to = {x: b2.x + b2.width/2, y: b2.y + b2.height/2};
-                    page.mouse.drag(from, to, function(data, e3) { finish(data, e3); });
-                });
-            } else {
-                to = {x: target.x, y: target.y};
-                page.mouse.drag(from, to, function(data, e3) { finish(data, e3); });
-            }
-        });
-    }
-    if (typeof cb === "function") {
-        doChain(function(data, err) { err ? cb(null, err) : cb(data, null); });
-        return;
-    }
-    if (_isTranspiled()) {
-        return new Promise(function(res, rej) {
-            doChain(function(data, err) { err ? rej(err) : res(data); });
-        });
-    }
-    var box = self.boundingBox();
-    if (!box) throw new Error("drag source has no bounding box");
-    var from = {x: box.x + box.width/2, y: box.y + box.height/2};
-    var to = _centerOf(target);
-    return page.mouse.drag(from, to);
+    return _runSteps(cb, _dragSteps(this, target, function(from, to, next) {
+        return page.mouse.drag(from, to, next);
+    }));
 };
 
-ElementHandle.prototype.dragEnter = function(data, cb) {
-    var c = _centerOf(this);
-    return this._page.mouse.dragEnter(c, data, cb);
-};
-ElementHandle.prototype.dragOver = function(data, cb) {
-    var c = _centerOf(this);
-    return this._page.mouse.dragOver(c, data, cb);
-};
-ElementHandle.prototype.drop = function(data, cb) {
-    var c = _centerOf(this);
-    return this._page.mouse.drop(c, data, cb);
-};
+["dragEnter", "dragOver", "drop"].forEach(function(name) {
+    ElementHandle.prototype[name] = function(data, cb) {
+        var page = this._page;
+        return _runSteps(cb, _pointSteps(this, "drag target").concat(function(pt, next) {
+            return page.mouse[name](pt, data, next);
+        }));
+    };
+});
 
 ElementHandle.prototype.dragAndDrop = function(target, opts, cb) {
     if (typeof opts === "function") { cb = opts; opts = {}; }
     opts = opts || {};
-    var self = this;
-    var page = self._page;
+    var page = this._page;
     if (!page._dragInterceptionOn)
         throw new Error("ElementHandle.dragAndDrop: page.setDragInterception(true) is required");
-    function doChain(finish) {
-        self.boundingBox(function(b1, e1) {
-            if (e1) return finish(e1);
-            if (!b1) return finish(new Error("drag source has no bounding box"));
-            var from = {x: b1.x + b1.width/2, y: b1.y + b1.height/2};
-            function withTo(to) {
-                page.mouse.dragAndDrop(from, to, opts, function(_, err) { finish(err); });
-            }
-            if (target instanceof ElementHandle) {
-                target.boundingBox(function(b2, e2) {
-                    if (e2) return finish(e2);
-                    if (!b2) return finish(new Error("drag target has no bounding box"));
-                    withTo({x: b2.x + b2.width/2, y: b2.y + b2.height/2});
-                });
-            } else {
-                withTo({x: target.x, y: target.y});
-            }
-        });
-    }
-    if (typeof cb === "function") {
-        doChain(function(err){ cb(null, err); });
-        return;
-    }
-    if (_isTranspiled()) {
-        return new Promise(function(res, rej) {
-            doChain(function(err){ err ? rej(err) : res(); });
-        });
-    }
-    var box = self.boundingBox();
-    if (!box) throw new Error("drag source has no bounding box");
-    var from = {x: box.x + box.width/2, y: box.y + box.height/2};
-    var to = _centerOf(target);
-    page.mouse.dragAndDrop(from, to, opts);
+    return _runSteps(cb, _dragSteps(this, target, function(from, to, next) {
+        return page.mouse.dragAndDrop(from, to, opts, next);
+    }));
 };
 
 Keyboard.prototype.reset = function(cb) {
@@ -7369,7 +7375,7 @@ ElementHandle.prototype.$x = function(xpath, cb) {
 
 ElementHandle.prototype.scrollIntoView = function(cb) {
     return this.evaluate(
-        "function(el){el.scrollIntoView({block:'center',inline:'center'});}",
+        "function(el){el.scrollIntoView({block:'center',inline:'center',behavior:'instant'});}",
         cb);
 };
 
@@ -7409,36 +7415,13 @@ ElementHandle.prototype.isHidden = function(cb) {
 
 ElementHandle.prototype.tap = function(cb) {
     var self = this;
-    function doChain(finish) {
-        self.boundingBox(function(box, err) {
-            if (err) return finish(err);
-            if (!box) return finish(new Error("tap: element has no bounding box"));
-            var cx = box.x + box.width/2, cy = box.y + box.height/2;
-            _callCdp(self._channel, "Input.dispatchTouchEvent",
-                {type: "touchStart", touchPoints: [{x: cx, y: cy}]},
-                self._sessionId, null, null, function(_, e1) {
-                    if (e1) return finish(e1);
-                    _callCdp(self._channel, "Input.dispatchTouchEvent",
-                        {type: "touchEnd", touchPoints: []},
-                        self._sessionId, null, null, function(_, e2) { finish(e2); });
-                });
-        });
+    function touch(type, points, next) {
+        return _callCdp(self._channel, "Input.dispatchTouchEvent",
+            {type: type, touchPoints: points}, self._sessionId, null, null, next || null);
     }
-    if (typeof cb === "function") { doChain(function(err){ cb(null, err); }); return; }
-    if (_isTranspiled()) {
-        return new Promise(function(res, rej) {
-            doChain(function(err){ err ? rej(err) : res(); });
-        });
-    }
-    var box = this.boundingBox();
-    if (!box) throw new Error("tap: element has no bounding box");
-    var cx = box.x + box.width/2, cy = box.y + box.height/2;
-    _callCdp(self._channel, "Input.dispatchTouchEvent",
-        {type: "touchStart", touchPoints: [{x: cx, y: cy}]},
-        self._sessionId, null, null, null);
-    _callCdp(self._channel, "Input.dispatchTouchEvent",
-        {type: "touchEnd", touchPoints: []},
-        self._sessionId, null, null, null);
+    return _runSteps(cb, _pointSteps(self, "tap: element").concat(
+        function(pt, next) { return touch("touchStart", [{x: pt.x, y: pt.y}], next); },
+        function(_, next)  { touch("touchEnd", [], next); }));
 };
 
 /* ---------------- Frame parity with Page ----------------
@@ -8148,7 +8131,7 @@ Locator.prototype.focus = function () {
 Locator.prototype.scroll = function () {
     return this.waitHandle().then(function (el) {
         return el.evaluate(
-            "function(n){n.scrollIntoView({block:'center',inline:'center'});}"
+            "function(n){n.scrollIntoView({block:'center',inline:'center',behavior:'instant'});}"
         );
     });
 };
@@ -8169,9 +8152,9 @@ Locator.prototype.fill = function (value) {
         );
     });
 };
-/* type() — same as fill but appends and dispatches per-char if needed. */
-Locator.prototype.type = function (text) {
-    return this.waitHandle().then(function (el) { return el.type(text); });
+/* type() — with real keys, at the cursor; see ElementHandle.type. */
+Locator.prototype.type = function (text, opts) {
+    return this.waitHandle().then(function (el) { return el.type(text, opts); });
 };
 
 /* Page-level entry point. */
@@ -9409,6 +9392,158 @@ function _runSelfTests() {
         return y > 100;
     });
 
+    testFeature("click, hover and scrollIntoView on a smooth-scrolling page", function() {
+        function fresh() {
+            page.setContent("<style>html{scroll-behavior:smooth}</style>"
+                + "<div style='height:3000px'></div>"
+                + "<button id=sm onclick='window.smN++'>go</button>"
+                + "<div style='height:2000px'></div>");
+            page.evaluate("window.smN=0;window.smY=-1;"
+                + "document.getElementById('sm').addEventListener('mousemove',"
+                + "function(e){window.smY=e.clientY;});"
+                + "window.scrollTo({top:0,behavior:'instant'});");
+        }
+        fresh();
+        page.click("#sm");
+        if (page.evaluate("window.smN") !== 1) throw new Error("click missed");
+        fresh();
+        page.hover("#sm");
+        var y = page.evaluate("window.smY"), h = page.evaluate("window.innerHeight");
+        if (!(y >= 0 && y <= h)) throw new Error("hover outside the window: " + y);
+        fresh();
+        var el = page.$("#sm");
+        el.scrollIntoView();
+        var box = el.boundingBox();
+        el.dispose();
+        if (!(box.y >= 0 && box.y <= h)) throw new Error("not scrolled yet: " + box.y);
+        return true;
+    });
+
+    /* a tall page; #far is below the window and logs what reaches it */
+    var _farPage = "<style>#far{width:80px;height:30px}#far:hover{color:rgb(1,2,3)}</style>"
+        + "<button id=near>near</button><button id=hid style='display:none'>h</button>"
+        + "<div style='height:3000px'></div><button id=far>far</button>"
+        + "<div style='height:2000px'></div>"
+        + "<script>window.evs=[];['mousedown','mouseup','click','touchend'].forEach(function(t){"
+        + "document.addEventListener(t,function(e){evs.push(e.target.id+':'+t+':'+e.isTrusted);});});<"
+        + "/script>";
+
+    testFeature("handle.click is a real mouse click", function() {
+        page.setContent(_farPage);
+        page.$("#far").click();
+        return page.evaluate("evs.join()")
+            === "far:mousedown:true,far:mouseup:true,far:click:true";
+    });
+
+    testFeature("handle.click hits what covers the element; jsClick does not", function() {
+        page.setContent(_farPage);
+        page.evaluate("var c=document.createElement('div');c.id='cover';"
+            + "c.style='position:fixed;left:0;top:0;right:0;bottom:0';document.body.appendChild(c);");
+        page.$("#far").click();
+        page.$("#far").click({jsClick: true});
+        return page.evaluate("evs.join()")
+            === "cover:mousedown:true,cover:mouseup:true,cover:click:true,far:click:false";
+    });
+
+    testFeature("handle.click on a hidden element: error, or jsClick", function() {
+        page.setContent(_farPage);
+        var h = page.$("#hid"), err = "";
+        try { h.click(); } catch(e) { err = e.message; }
+        h.click({jsClick: true});
+        return /no bounding box/.test(err) && page.evaluate("evs.join()") === "hid:click:false";
+    });
+
+    testFeature("hover applies :hover styles", function() {
+        page.setContent(_farPage);
+        page.hover("#far");
+        return page.evaluate("getComputedStyle(document.getElementById('far')).color")
+            === "rgb(1, 2, 3)";
+    });
+
+    testFeature("click does not scroll to an element that can be seen", function() {
+        page.setContent(_farPage);
+        page.evaluate("window.scrollTo(0, 5)");
+        page.click("#near");
+        return page.evaluate("window.scrollY") === 5 && page.evaluate("evs.length") === 3;
+    });
+
+    testFeature("handle.tap scrolls to the element", function() {
+        page.setContent(_farPage);
+        page.$("#far").tap();
+        return /far:touchend:true/.test(page.evaluate("evs.join()"));
+    });
+
+    testFeature("click and hover inside an iframe are real and land", function() {
+        page.setContent("<div style='height:1500px'></div><iframe style='margin-left:60px;"
+            + "border:7px solid' width=300 height=100 srcdoc=\"<style>#i:hover{color:rgb(1,2,3)}"
+            + "</style><div style='height:600px'></div><button id=i "
+            + "onclick='window.got=event.isTrusted'>in</button>\"></iframe>");
+        page.waitForTimeout(200);
+        var fr = page.frames().filter(function(f) { return f.parentFrame(); })[0];
+        fr.waitForFunction("function(){return !!document.getElementById('i')}", {timeout: 5000});
+        fr.hover("#i");
+        var c = fr.evaluate("getComputedStyle(document.getElementById('i')).color");
+        fr.click("#i");
+        return c === "rgb(1, 2, 3)" && fr.evaluate("window.got") === true;
+    });
+
+    testFeature("click lands on a link wrapped over two lines", function() {
+        page.setContent("<div style='width:200px;font:16px sans-serif'>some text here to fill "
+            + "<a id=a href='#x' onclick='window.hits=1'>a long link that wraps</a></div>");
+        page.click("#a");
+        return page.evaluate("window.hits") === 1;
+    });
+
+    var _typeAll = "aZ 09.,'\"!@#$%^&*()-_=+[]{}\\|;:<>/?`~é中😀\nend";
+
+    testFeature("type sends real keys and the right text", function() {
+        page.setContent("<textarea id=t></textarea>");
+        page.evaluate("window.k=[];document.getElementById('t').addEventListener('keydown',"
+            + "function(e){k.push(e.key+e.keyCode+e.isTrusted);});");
+        page.type("#t", _typeAll);
+        var v = page.evaluate("document.getElementById('t').value");
+        var k = page.evaluate("k");
+        if (v !== _typeAll) throw new Error("got " + v);
+        /* every character but the three that are not on the keyboard */
+        return k.length === 41 && k[0] === "a65true" && k[5] === ".190true"
+            && k.indexOf("Enter13true") >= 0;
+    });
+
+    testFeature("type {direct: true}: no keys, added to the end", function() {
+        page.setContent("<input id=t value=old>");
+        page.evaluate("window.k=[];['keydown','input','change'].forEach(function(t){"
+            + "document.addEventListener(t,function(){k.push(t);});});");
+        page.type("#t", "New", {direct: true});
+        return page.evaluate("document.getElementById('t').value") === "oldNew"
+            && page.evaluate("k.join()") === "input,change";
+    });
+
+    testFeature("type replaces selected text", function() {
+        page.setContent("<input id=t value='some old words'>");
+        page.click("#t", {clickCount: 3});
+        page.type("#t", "new");
+        return page.evaluate("document.getElementById('t').value") === "new";
+    });
+
+    testFeature("type {delay} holds each key", function() {
+        page.setContent("<input id=t>");
+        var start = Date.now();
+        page.type("#t", "abcde", {delay: 30});
+        return page.evaluate("document.getElementById('t').value") === "abcde"
+            && Date.now() - start >= 150;
+    });
+
+    testFeature("keyboard.type and press: punctuation is not Delete or an arrow", function() {
+        var s = "ab.cd'e(f)g#h$i%j&k!l\"m-n";
+        page.setContent("<textarea id=t></textarea><textarea id=t2></textarea>");
+        page.focus("#t");
+        page.keyboard.type(s);
+        page.focus("#t2");
+        for (var i = 0; i < s.length; i++) page.keyboard.press(s[i]);
+        return page.evaluate("document.getElementById('t').value") === s
+            && page.evaluate("document.getElementById('t2').value") === s;
+    });
+
     testFeature("frame.setContent works on iframe's document", function() {
         page.setContent("<body><iframe id=i src='about:blank'></iframe></body>");
         page.waitForFunction("() => document.querySelector('iframe')"
@@ -9775,6 +9910,51 @@ function _runSelfTests() {
     + "    process.exit(2);\n"
     + "  }\n"
     + "  await chooser.cancel();\n"
+    + "\n"
+    + "  /* 13b) click, hover, tap and drag with Promises and with callbacks */\n"
+    + "  await p10.setContent(\"<style>#far:hover{color:rgb(1,2,3)}</style><div style='height:3000px'></div>\"\n"
+    + "    + \"<button id=far>far</button><div id=src draggable=true>src</div><div id=dst>dst</div>\"\n"
+    + "    + \"<div style='height:2000px'></div><script>window.evs=[];\"\n"
+    + "    + \"['click','touchend','drop'].forEach(function(t){document.addEventListener(t,\"\n"
+    + "    + \"function(e){evs.push(e.target.id+':'+t+':'+e.isTrusted);});});\"\n"
+    + "    + \"document.addEventListener('dragover',function(e){e.preventDefault();});\"\n"
+    + "    + \"document.addEventListener('dragstart',function(e){e.dataTransfer.setData('text/plain','x');});<\"\n"
+    + "    + \"/script>\");\n"
+    + "  var far = await p10.$(\"#far\"), top0 = function() { return p10.evaluate(\"window.scrollTo(0,0)\"); };\n"
+    + "  await far.click();\n"
+    + "  await top0(); await p10.click(\"#far\");\n"
+    + "  await top0(); await far.tap();\n"
+    + "  await top0(); await p10.hover(\"#far\");\n"
+    + "  var col = await p10.evaluate(\"getComputedStyle(document.getElementById('far')).color\");\n"
+    + "  await p10.setDragInterception(true);\n"
+    + "  await top0(); await (await p10.$(\"#src\")).dragAndDrop(await p10.$(\"#dst\"));\n"
+    + "  var cbErr = await new Promise(function(r) { far.click(function(_, e) { r(e); }); });\n"
+    + "  var cbErr2 = await new Promise(function(r) { p10.click(\"#far\", {delay: 5}, function(_, e) { r(e); }); });\n"
+    + "  var cbErr3 = await new Promise(function(r) { p10.hover(\"#none\", function(_, e) { r(e); }); });\n"
+    + "  var rej = \"\"; try { await p10.click(\"#none\"); } catch(e) { rej = e.message; }\n"
+    + "  var evs = (await p10.evaluate(\"evs.join()\")).replace(/far:touchend:true(,far:click:true)?/, \"TAP\");\n"
+    + "  if (evs !== \"far:click:true,far:click:true,TAP,dst:drop:true,far:click:true,far:click:true\"\n"
+    + "      || col !== \"rgb(1, 2, 3)\" || cbErr || cbErr2 || !/no element matches/.test(String(cbErr3))\n"
+    + "      || !/no element matches/.test(rej)) {\n"
+    + "    printf(\"FAIL:click styles got %J\\n\", [evs, col, String(cbErr), String(cbErr2), String(cbErr3), rej]);\n"
+    + "    process.exit(2);\n"
+    + "  }\n"
+    + "\n"
+    + "  /* 13c) type with Promises and with callbacks */\n"
+    + "  await p10.setContent(\"<input id=t>\");\n"
+    + "  await p10.type(\"#t\", \"a.b\");\n"
+    + "  await p10.type(\"#t\", \"cd\", {delay: 5});\n"
+    + "  await p10.type(\"#t\", \"ef\", {direct: true});\n"
+    + "  await p10.keyboard.type(\"g\");\n"
+    + "  await p10.locator(\"#t\").type(\"h\");\n"
+    + "  var tyErr = await new Promise(function(r) { p10.type(\"#t\", \"i\", function(_, e) { r(e); }); });\n"
+    + "  tyErr = tyErr || await new Promise(function(r) { p10.type(\"#t\", \"j\", {delay: 5}, function(_, e) { r(e); }); });\n"
+    + "  tyErr = tyErr || await new Promise(function(r) { p10.keyboard.type(\"\", function(_, e) { r(e); }); });\n"
+    + "  var tyVal = await p10.evaluate(\"document.getElementById('t').value\");\n"
+    + "  if (tyVal !== \"a.bcdefghij\" || tyErr) {\n"
+    + "    printf(\"FAIL:type styles got %J\\n\", [tyVal, String(tyErr)]);\n"
+    + "    process.exit(2);\n"
+    + "  }\n"
     + "\n"
     + "  /* 14) page.on('close') synthetic event fires on close() */\n"
     + "  var p11 = await b.newPage();\n"

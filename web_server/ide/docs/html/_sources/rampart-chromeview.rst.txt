@@ -1175,24 +1175,44 @@ Interaction
 ~~~~~~~~~~~
 
 * ``page.click(selector [, options] [, cb])`` - Resolve the
-  element, scroll it into view, and dispatch real mouse events at
-  its bounding-box centre.  ``options.button`` is ``"left"``
+  element, scroll to it unless all of it can already be seen, and
+  dispatch real mouse events at its centre.  As with a user's mouse,
+  an element that covers it gets the click instead.  ``options.button`` is ``"left"``
   (default), ``"right"``, or ``"middle"``.
   ``options.clickCount`` (default ``1``).  ``options.delay``
   milliseconds between mousedown and mouseup.  ``options.jsClick``
   is a :green:`Boolean` — when ``true``, mouse dispatch is skipped
   and ``element.click()`` is invoked via JavaScript instead.  This
   alternative path is needed for elements with no bounding box
-  (for example, ``display:none``).
+  (for example, ``display:none``), which otherwise throw an error.
 
 * ``page.focus(selector [, cb])``,
-  ``page.hover(selector [, cb])`` - Focus or hover the matched
-  element.
+  ``page.hover(selector [, cb])`` - Focus the matched element, or
+  scroll to it if needed and move the mouse onto it.
 
-* ``page.type(selector, text [, cb])`` - Focus the matched
-  input/textarea and set its value.  Dispatches ``input`` and
-  ``change`` events but not individual keydown events; for
-  realistic typing, use `Keyboard`_ ``type``.
+* ``page.type(selector, text [, options] [, cb])`` - Focus the
+  matched element and type ``text`` with real key presses, as
+  `Keyboard`_ ``type`` does.  ``options`` may include:
+
+  * ``delay`` - how long each key is held, in ms.  Default ``0``.
+  * ``direct`` - if ``true``, add ``text`` to the end of the value at
+    once, with one ``input`` and one ``change`` event and no key
+    events.  Much faster for long text.
+
+  Without ``direct``, the page fires ``change`` when the field loses
+  the focus, and a new line is typed with the Enter key, which submits
+  a form from a single-line field.  (Through version 0.8.4,
+  ``type()`` always did what ``{direct: true}`` does now.)
+
+  Text already in the field is kept, and ``text`` goes in at the
+  cursor.  That is before text which came with the page's HTML, unless
+  the cursor has been moved.  To replace the text, empty the field
+  first:
+
+  .. code-block:: javascript
+
+      page.$eval("#name", "function(el) { el.value = ''; }");
+      page.type("#name", "Alice");
 
 * ``page.select(selector, value1 [, value2, ...] [, cb])`` -
   Select option(s) in a ``<select>`` element by ``value``.  Fires
@@ -1525,12 +1545,11 @@ frame's execution context:
 * ``frame.$eval(selector, pageFnString [, args...] [, cb])``,
   ``frame.$$eval(selector, pageFnString [, args...] [, cb])``
 
-* ``frame.click(selector [, cb])``,
-  ``frame.type(selector, text [, cb])``,
+* ``frame.click(selector [, options] [, cb])``,
+  ``frame.type(selector, text [, options] [, cb])``,
   ``frame.focus(selector [, cb])``,
   ``frame.hover(selector [, cb])`` - like the ``page.*``
-  versions, but use synthetic DOM events (mouse coordinates would
-  be relative to the iframe rather than the viewport).
+  versions.
 
 * ``frame.select(selector, value1, ... [, cb])``
 
@@ -1605,16 +1624,20 @@ the page; the reference is released by ``.dispose()``.
 * ``handle.screenshot([options] [, cb])`` - Page screenshot
   clipped to this element's bounding box.
 
-* ``handle.click([cb])``, ``handle.focus([cb])``,
-  ``handle.hover([cb])``
+* ``handle.click([options] [, cb])``, ``handle.focus([cb])``,
+  ``handle.hover([cb])`` - like the ``page.*`` versions.  (Through
+  version 0.8.4, ``handle.click()`` and ``frame.click()`` did what
+  ``{jsClick: true}`` does now, and ``hover()`` sent events without
+  moving the mouse.)
 
-* ``handle.type(text [, cb])`` - Sets value and fires
-  ``input``/``change``.
+* ``handle.type(text [, options] [, cb])`` - Like ``page.type``.  To
+  replace the value, empty it first with ``handle.evaluate("function(el) { el.value = ''; }")``.
 
 * ``handle.press(key [, opts] [, cb])`` - Focus the element, then
   dispatch a real key press.
 
-* ``handle.tap([cb])`` - Touch-emulated tap via
+* ``handle.tap([cb])`` - Scroll to the element if needed, then a
+  touch-emulated tap via
   ``Input.dispatchTouchEvent``.
 
 * ``handle.select(value1 [, value2, ...] [, cb])`` - Set a
@@ -1718,9 +1741,12 @@ Accessed as ``page.keyboard``.  Dispatches real CDP
 * ``page.keyboard.press(key [, opts] [, cb])`` -
   ``opts.delay`` (ms) between down and up.
 
-* ``page.keyboard.type(text [, opts] [, cb])`` - Fast by default
-  (uses ``Input.insertText``).  Pass ``{delay: ms}`` to
-  interleave a per-character delay.
+* ``page.keyboard.type(text [, opts] [, cb])`` - Press and release
+  a key for each character, into whatever has the focus.  A character
+  that is not on a US keyboard is inserted without key events.
+  ``opts.delay`` is how long each key is held, in ms.
+  ``{direct: true}`` inserts all of the text at once, without key
+  events.
 
 * ``page.keyboard.sendCharacter(char [, cb])``
 
