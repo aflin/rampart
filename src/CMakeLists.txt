@@ -1998,7 +1998,8 @@ install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/modu
 install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/modules/rampart-whatwg.so\")")
 install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/modules/rampart-intl.so\")")
 install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/modules/rampart-graphicsmagick.so\")")
-install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/lib/$<TARGET_FILE_NAME:rp_gm_lib>\")")
+# a literal name: install(CODE) does not expand $<...> below CMake policy CMP0087
+install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/lib/libGraphicsMagick-rampart.so\")")
 install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/bin/rampart\")")
 install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/bin/tsql\")")
 install(CODE "execute_process(COMMAND ${RP_STRIP} \"${CMAKE_INSTALL_PREFIX}/bin/addtable\")")
